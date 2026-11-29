@@ -36,7 +36,7 @@ xattr -dr com.apple.quarantine "灵动岛.app"
 
 ## 安装
 
-不想编译就直接装 DMG：到 [Releases](https://github.com/OneStudiocore/dynamic-island/releases) 下 `灵动岛-1.0.dmg`，双击打开后把 `灵动岛.app` 拖进「应用程序」。首次启动如果被系统拦下，执行一次：
+不想编译就直接装 DMG：**[下载 灵动岛 1.3（DynamicIsland-1.3.dmg，8.0 MB）](https://github.com/OneStudiocore/dynamic-island/releases/download/v1.3/DynamicIsland-1.3.dmg)**，双击打开后把 `灵动岛.app` 拖进「应用程序」。首次启动如果被系统拦下，执行一次：
 
 ```bash
 xattr -dr com.apple.quarantine "/Applications/灵动岛.app"
