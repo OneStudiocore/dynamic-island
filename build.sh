@@ -55,11 +55,20 @@ else
 fi
 
 echo "==> 编译 Swift 源码"
-swiftc \
-  -O \
-  -target arm64-apple-macos26.0 \
-  -o "$APP_DIR/Contents/MacOS/$EXEC_NAME" \
-  src/*.swift src/Services/*.swift src/Pet/*.swift src/Welcome/*.swift
+# 优先走 Package.swift + swift build：增量编译，改一个文件只重编那一个（全量 swiftc 每次 1~2 分钟）
+# 包描述坏了 / 没有 SwiftPM 时自动退回原来的全量 swiftc
+if [ -f Package.swift ] && command -v swift >/dev/null 2>&1 \
+   && swift build -c release --disable-sandbox --package-path "$PWD" >/tmp/island-spm-build.log 2>&1; then
+  echo "    用 SwiftPM 构建成功"
+  cp ".build/release/$EXEC_NAME" "$APP_DIR/Contents/MacOS/$EXEC_NAME"
+else
+  echo "    SwiftPM 构建失败（日志 /tmp/island-spm-build.log），退回 swiftc 全量编译"
+  swiftc \
+    -O \
+    -target arm64-apple-macos26.0 \
+    -o "$APP_DIR/Contents/MacOS/$EXEC_NAME" \
+    src/*.swift src/Services/*.swift src/Pet/*.swift src/Welcome/*.swift
+fi
 
 echo "==> 生成 PkgInfo"
 printf 'APPL????' > "$APP_DIR/Contents/PkgInfo"

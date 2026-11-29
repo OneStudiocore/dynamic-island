@@ -16,7 +16,7 @@ struct LauncherPanel: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 10 * s))
                     .foregroundColor(.white.opacity(0.4))
-                TextField("搜索应用", text: Binding(
+                TextField(L("搜索应用"), text: Binding(
                     get: { model.launcherQuery },
                     set: { model.launcherQuery = $0 }
                 ))
@@ -98,7 +98,7 @@ struct LauncherPanel: View {
             }
 
             if model.filteredApps.isEmpty {
-                Text("没有匹配的应用")
+                Text(L("没有匹配的应用"))
                     .font(.system(size: 9 * s))
                     .foregroundColor(.white.opacity(0.3))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -135,7 +135,7 @@ struct FilesPanel: View {
 
             HStack(spacing: 6 * s) {
                 Button { model.revealStashFolder() } label: {
-                    Text("打开暂存目录")
+                    Text(L("打开暂存目录"))
                         .font(.system(size: 8.5 * s, weight: .medium))
                         .foregroundColor(.white.opacity(0.85))
                         .padding(.horizontal, 8 * s)
@@ -148,7 +148,7 @@ struct FilesPanel: View {
 
                 if !model.stashedFiles.isEmpty {
                     Button { model.clearStashed() } label: {
-                        Text("清空")
+                        Text(L("清空"))
                             .font(.system(size: 8.5 * s, weight: .medium))
                             .foregroundColor(.white.opacity(0.8))
                             .padding(.horizontal, 8 * s)
@@ -166,10 +166,10 @@ struct FilesPanel: View {
             Image(systemName: model.dropTargeted ? "tray.and.arrow.down.fill" : "tray.and.arrow.down")
                 .font(.system(size: 13 * s, weight: .medium))
                 .foregroundColor(.white.opacity(model.dropTargeted ? 0.95 : 0.5))
-            Text("文件")
+            Text(L("文件"))
                 .font(.system(size: 9.5 * s, weight: .semibold))
                 .foregroundColor(.white.opacity(0.85))
-            Text("拖入或点选")
+            Text(L("拖入或点选"))
                 .font(.system(size: 7.5 * s))
                 .foregroundColor(.white.opacity(0.3))
         }
@@ -194,10 +194,10 @@ struct FilesPanel: View {
             Image(systemName: "rader")
                 .font(.system(size: 13 * s, weight: .semibold))
                 .foregroundColor(Color(red: 0.05, green: 0.22, blue: 0.45))
-            Text("隔空投送")
+            Text(L("隔空投送"))
                 .font(.system(size: 9.5 * s, weight: .semibold))
                 .foregroundColor(Color(red: 0.05, green: 0.22, blue: 0.45))
-            Text("把文件拖到这里")
+            Text(L("把文件拖到这里"))
                 .font(.system(size: 7.5 * s))
                 .foregroundColor(Color(red: 0.05, green: 0.22, blue: 0.45).opacity(0.7))
         }

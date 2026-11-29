@@ -39,12 +39,12 @@ enum SnapshotMode {
         model.diskFree = "412 GB"
         model.volume = 0.55
         model.weather = WeatherNow(temp: 13, code: 2, high: 16, low: 4, hours: [
-            WeatherHour(label: "14时", temp: 1, code: 2),
-            WeatherHour(label: "15时", temp: 2, code: 2),
-            WeatherHour(label: "16时", temp: 3, code: 1),
-            WeatherHour(label: "17时", temp: 2, code: 3),
-            WeatherHour(label: "18时", temp: 1, code: 3),
-            WeatherHour(label: "19时", temp: 0, code: 3)
+            WeatherHour(label: L("14时"), temp: 1, code: 2),
+            WeatherHour(label: L("15时"), temp: 2, code: 2),
+            WeatherHour(label: L("16时"), temp: 3, code: 1),
+            WeatherHour(label: L("17时"), temp: 2, code: 3),
+            WeatherHour(label: L("18时"), temp: 1, code: 3),
+            WeatherHour(label: L("19时"), temp: 0, code: 3)
         ], city: "沈阳")
         model.notes = [QuickNote(text: "给灵动岛加一个文件暂存面板", date: Date())]
         model.noteDraft = "顺手把设置窗口也做了"

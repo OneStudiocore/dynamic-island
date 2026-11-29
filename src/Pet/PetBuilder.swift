@@ -24,7 +24,7 @@ struct PetAsset: Codable {
 
 enum PetStyle: String, CaseIterable {
     case normal, pixel
-    var title: String { self == .normal ? "正常风格" : "像素风格" }
+    var title: String { self == .normal ? L("正常风格") : L("像素风格") }
 }
 
 enum PetBuilder {

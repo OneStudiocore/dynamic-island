@@ -67,7 +67,7 @@ struct TimerPill: View {
                 .font(.system(size: 12 * s, weight: .semibold, design: .rounded).monospacedDigit())
                 .foregroundColor(.white.opacity(0.94))
 
-            Text(model.timer.running ? "计时中" : "已暂停")
+            Text(model.timer.running ? L("计时中") : L("已暂停"))
                 .font(.system(size: 10 * s, weight: .medium))
                 .foregroundColor(.white.opacity(0.38))
 
@@ -122,7 +122,7 @@ struct ClipboardToast: View {
                 .font(.system(size: 11 * s, weight: .semibold))
                 .foregroundColor(model.effectiveAccent)
 
-            Text("已复制")
+            Text(L("已复制"))
                 .font(.system(size: 11.5 * s, weight: .semibold))
                 .foregroundColor(.white.opacity(0.9))
 
@@ -150,7 +150,7 @@ struct TimerDoneView: View {
                 .font(.system(size: 13 * s, weight: .semibold))
                 .foregroundColor(model.effectiveAccent)
 
-            Text("时间到")
+            Text(L("时间到"))
                 .font(.system(size: 12.5 * s, weight: .semibold))
                 .foregroundColor(.white)
 

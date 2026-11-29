@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - 展开容器
 
@@ -15,6 +16,8 @@ struct ExpandedView: View {
         // 20 多张卡片一起重排就是那种"明显卡掉"的顿挫。
         // 内容尺寸本来就是固定的目标几何，hoverBox 也应固定在目标位置上。
         content(model.hitRect)
+            // 点按钮后 macOS 会画一圈蓝色焦点环，看着像"小蓝圈"，整个面板直接关掉焦点效果
+            .focusEffectDisabled()
     }
 
     private func content(_ box: CGRect) -> some View {
@@ -64,7 +67,7 @@ struct ExpandedView: View {
             Spacer(minLength: 4 * s)
 
             if model.showHeaderDate {
-                Text(Self.dateFormatter.string(from: Date()))
+                Text(model.dateText())
                     .font(.system(size: Tokens.FS.micro * s, weight: .medium))
                     .foregroundColor(.white.opacity(Tokens.A.tertiary))
                     .lineLimit(1)
@@ -72,15 +75,15 @@ struct ExpandedView: View {
                     .padding(.trailing, 2 * s)
             }
 
-            iconButton(symbol: "camera", help: "摄像头镜子") {
+            iconButton(symbol: "camera", help: L("摄像头镜子")) {
                 model.headerMenu = .none
                 model.openCameraMirror()
             }
-            iconButton(symbol: "gearshape", help: "设置") {
+            iconButton(symbol: "gearshape", help: L("设置")) {
                 model.headerMenu = .none
                 model.openSettings()
             }
-            iconButton(symbol: "xmark", help: "收起") {
+            iconButton(symbol: "xmark", help: L("收起")) {
                 model.headerMenu = .none
                 model.collapse()
             }
@@ -107,15 +110,15 @@ struct ExpandedView: View {
                     }
                 }
             case .actions:
-                menuRow(symbol: "camera", title: "摄像头镜子") {
+                menuRow(symbol: "camera", title: L("摄像头镜子")) {
                     model.headerMenu = .none
                     model.openCameraMirror()
                 }
-                menuRow(symbol: "gearshape", title: "设置") {
+                menuRow(symbol: "gearshape", title: L("设置")) {
                     model.headerMenu = .none
                     model.openSettings()
                 }
-                menuRow(symbol: "power", title: "退出灵动岛", danger: true) {
+                menuRow(symbol: "power", title: L("退出灵动岛"), danger: true) {
                     model.quit()
                 }
             case .none:
@@ -228,13 +231,6 @@ struct ExpandedView: View {
         case .notes: NotesPanel(model: model)
         }
     }
-
-    private static let dateFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "M月d日 EEEE"
-        return f
-    }()
 }
 
 // MARK: - 音乐面板
@@ -302,10 +298,10 @@ struct MusicPanel: View {
             HStack(spacing: 12 * s) {
                 ArtworkView(image: nil, size: 56 * s, radius: 14 * s, accent: model.effectiveAccent)
                 VStack(alignment: .leading, spacing: 4 * s) {
-                    Text("没有正在播放的内容")
+                    Text(L("没有正在播放的内容"))
                         .font(.system(size: 13.5 * s, weight: .semibold))
                         .foregroundColor(.white.opacity(0.88))
-                    Text("打开音乐 App，播放后这里会自动接管")
+                    Text(L("打开音乐 App，播放后这里会自动接管"))
                         .font(.system(size: 10 * s))
                         .foregroundColor(.white.opacity(0.35))
                 }
@@ -313,7 +309,7 @@ struct MusicPanel: View {
                 Button {
                     model.openApp(path: "/System/Applications/Music.app")
                 } label: {
-                    Text("打开音乐")
+                    Text(L("打开音乐"))
                         .font(.system(size: 10.5 * s, weight: .semibold))
                         .foregroundColor(.white)
                         .padding(.horizontal, 11 * s)
@@ -366,7 +362,7 @@ struct TimerPanel: View {
                     Text(timeString(model.timer.remaining))
                         .font(.system(size: 21 * s, weight: .semibold, design: .rounded).monospacedDigit())
                         .foregroundColor(.white)
-                    Text(model.timer.running ? "计时中" : "已暂停")
+                    Text(model.timer.running ? L("计时中") : L("已暂停"))
                         .font(.system(size: 8.5 * s, weight: .medium))
                         .foregroundColor(.white.opacity(0.34))
                 }
@@ -374,7 +370,7 @@ struct TimerPanel: View {
             .frame(width: 88 * s, height: 88 * s)
 
             VStack(alignment: .leading, spacing: 8 * s) {
-                Text("快捷计时")
+                Text(L("快捷计时"))
                     .font(.system(size: 9.5 * s, weight: .semibold))
                     .foregroundColor(.white.opacity(0.3))
 
@@ -396,7 +392,7 @@ struct TimerPanel: View {
                         HStack(spacing: 5 * s) {
                             Image(systemName: model.timer.running ? "pause.fill" : "play.fill")
                                 .font(.system(size: 9.5 * s, weight: .semibold))
-                            Text(model.timer.running ? "暂停" : "开始")
+                            Text(model.timer.running ? L("暂停") : L("开始"))
                                 .font(.system(size: 10.5 * s, weight: .semibold))
                         }
                         .foregroundColor(.white)
@@ -410,7 +406,7 @@ struct TimerPanel: View {
                     Button {
                         model.resetTimer()
                     } label: {
-                        Text("重置")
+                        Text(L("重置"))
                             .font(.system(size: 10.5 * s, weight: .medium))
                             .foregroundColor(.white.opacity(0.6))
                             .padding(.horizontal, 10 * s)
@@ -447,7 +443,7 @@ struct ClipboardPanel: View {
                     Image(systemName: "doc.on.clipboard")
                         .font(.system(size: 12 * s))
                         .foregroundColor(.white.opacity(0.25))
-                    Text("复制任意文本，这里会保留最近 6 条记录")
+                    Text(L("复制任意文本，这里会保留最近 6 条记录"))
                         .font(.system(size: 10.5 * s))
                         .foregroundColor(.white.opacity(0.3))
                 }
@@ -482,7 +478,7 @@ struct ClipboardPanel: View {
                     }
                     .buttonStyle(.plain)
                 }
-                Text("点击任一条目即可重新复制 · 自动保留最近 6 条")
+                Text(L("点击任一条目即可重新复制 · 自动保留最近 6 条"))
                     .font(.system(size: 8.5 * s, weight: .medium))
                     .foregroundColor(.white.opacity(0.22))
                     .padding(.top, 3 * s)
@@ -499,13 +495,27 @@ struct ClipboardPanel: View {
 
 struct LlamaPanel: View {
     @ObservedObject var model: IslandModel
+
     private var s: CGFloat { model.screenScale }
+
+    /// 强度滑块的开合由 model 拿着，避免用 @State（本机编译环境没接 SwiftUI 宏插件）
+    private var reasoningPanelBinding: Binding<Bool> {
+        Binding(get: { model.showReasoningPanel }, set: { model.showReasoningPanel = $0 })
+    }
 
     private var draftBinding: Binding<String> {
         Binding(get: { model.chatDraft }, set: { model.chatDraft = $0 })
     }
     private var endpointBinding: Binding<String> {
         Binding(get: { model.llamaEndpoint }, set: { model.llamaEndpoint = $0 })
+    }
+
+    /// 状态灯旁的实时文字：在线给毫秒，离线写「离线」，还没探过写「检测中」
+    private var healthLabel: String {
+        if model.usingCloudChat { return model.chatBusy ? L("生成中") : L("云端") }
+        if model.chatBusy { return "生成中" }
+        if !model.llamaHealthChecked { return "检测中" }
+        return model.llamaConnected ? "\(model.llamaLatencyMs)ms" : "离线"
     }
 
     private var statusColor: Color {
@@ -607,27 +617,57 @@ struct LlamaPanel: View {
     // 第一行：状态灯 + 模型选择 + 工具按钮
     private var topRow: some View {
         HStack(spacing: 7 * s) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 6 * s, height: 6 * s)
-                .shadow(color: statusColor.opacity(0.8), radius: 3 * s)
+            // 真探活出来的状态：绿点 + 实时往返延迟，Ollama 一退出这里立刻变橙并写「离线」
+            HStack(spacing: 4 * s) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 6 * s, height: 6 * s)
+                    .shadow(color: statusColor.opacity(0.8), radius: 3 * s)
+
+                Text(healthLabel)
+                    .font(.system(size: 8 * s, weight: .medium, design: .monospaced))
+                    .foregroundColor(.white.opacity(model.chatBusy ? 0.42 : 0.62))
+            }
+            .help(model.usingCloudChat
+                  ? "云端对话：\(model.activeCloudProvider?.name ?? "")"
+                  : "本机 Ollama \(model.llamaEndpoint) · \(healthLabel)")
 
             modelSelector
 
             if model.chatBusy {
-                Text("生成中")
+                Text(L("生成中"))
                     .font(.system(size: 8.5 * s, weight: .medium))
                     .foregroundColor(model.effectiveAccent.opacity(0.8))
             }
 
             Spacer(minLength: 2 * s)
 
-            iconButton("clock.badge.checkmark", hint: "定时 / 持续任务") {
+            iconButton("clock.badge.checkmark", hint: L("定时 / 持续任务")) {
                 withAnimation(IslandModel.quick) { model.showTaskShelf.toggle() }
             }
-            iconButton("arrow.clockwise", hint: "重新拉取模型列表") { model.refreshLlamaModels() }
-            iconButton("gearshape", hint: "修改后端地址") { model.editingEndpoint.toggle() }
-            iconButton("trash", hint: "清空对话") { model.clearChat() }
+            iconButton("square.and.pencil", hint: L("新对话")) {
+                withAnimation(IslandModel.quick) { model.startNewChat() }
+            }
+            iconButton("arrow.clockwise", hint: L("重新拉取模型列表")) { model.refreshLlamaModels() }
+            // 有审批单没处理时，图标带一枚红点
+            iconButton(model.pendingApproval.isEmpty ? "gearshape" : "checkmark.shield.fill",
+                       hint: model.pendingApproval.isEmpty ? "修改后端地址" : "有 \(model.pendingApproval.count) 步待批准") {
+                if model.pendingApproval.isEmpty {
+                    model.editingEndpoint.toggle()
+                } else {
+                    withAnimation(IslandModel.quick) { model.showTaskShelf.toggle() }
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if !model.pendingApproval.isEmpty {
+                    Circle()
+                        .fill(Color(red: 1.0, green: 0.27, blue: 0.27))
+                        .frame(width: 5 * s, height: 5 * s)
+                        .offset(x: 1.5 * s, y: -1 * s)
+                        .transition(.scale.combined(with: .opacity))
+                }
+            }
+            iconButton("trash", hint: L("清空对话")) { model.clearChat() }
         }
     }
 
@@ -677,7 +717,7 @@ struct LlamaPanel: View {
             VStack(alignment: .leading, spacing: 3 * s) {
                 pickerSectionTitle("本地模型")
                 if model.llamaModels.isEmpty {
-                    pickerRow(title: "刷新模型列表", cloud: false, selected: false) {
+                    pickerRow(title: L("刷新模型列表"), cloud: false, selected: false) {
                         model.refreshLlamaModels()
                     }
                 } else {
@@ -781,7 +821,7 @@ struct LlamaPanel: View {
                 .background(Capsule().fill(Tokens.S.sunken))
                 .onSubmit { model.saveEndpoint(model.llamaEndpoint) }
 
-            Button("连接") { model.saveEndpoint(model.llamaEndpoint) }
+            Button(L("连接")) { model.saveEndpoint(model.llamaEndpoint) }
                 .buttonStyle(.plain)
                 .font(.system(size: 9.5 * s, weight: .semibold))
                 .foregroundColor(.white)
@@ -810,6 +850,26 @@ struct LlamaPanel: View {
             .onChange(of: model.chatTurns.last?.text) { _, _ in follow(proxy) }
             .onChange(of: model.chatTurns.last?.thought) { _, _ in follow(proxy) }
         }
+        .onDrop(of: [.image], isTargeted: $model.dropImagesInside) { providers in
+            model.addImages(from: providers)
+            return true
+        }
+        .overlay {
+            if model.dropImagesInside {
+                RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous)
+                    .strokeBorder(model.effectiveAccent.opacity(0.85), style: StrokeStyle(lineWidth: 1.2, dash: [5, 4]))
+                    .background(
+                        RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous)
+                            .fill(model.effectiveAccent.opacity(0.10))
+                    )
+                    .overlay(
+                        Text(L("松手就加进待发送"))
+                            .font(.system(size: 10 * s, weight: .medium))
+                            .foregroundColor(.white.opacity(0.9))
+                    )
+                    .allowsHitTesting(false)
+            }
+        }
         .padding(.horizontal, 8 * s)
         .padding(.vertical, 6 * s)
         .background(
@@ -829,7 +889,7 @@ struct LlamaPanel: View {
                 .font(.system(size: 15 * s, weight: .medium))
                 .foregroundColor(.white.opacity(Tokens.A.tertiary))
 
-            Text(model.llamaError == nil ? "想做点什么？" : "连不上后端")
+            Text(model.llamaError == nil ? L("我们要构建什么？") : L("连不上后端"))
                 .font(.system(size: Tokens.FS.title * s, weight: .semibold))
                 .foregroundColor(.white.opacity(model.llamaError == nil ? Tokens.A.primary : 0.9))
 
@@ -887,6 +947,22 @@ struct LlamaPanel: View {
                     .textSelection(.enabled)
                 Spacer(minLength: 0)
             }
+            if turn.failed, model.chatCanRetry, turn.id == model.chatTurns.last?.id {
+                Button { model.retryLast() } label: {
+                    HStack(spacing: 3 * s) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 8.5 * s, weight: .semibold))
+                        Text(L("重试"))
+                            .font(.system(size: 9.5 * s, weight: .medium))
+                    }
+                    .foregroundColor(.white.opacity(0.72))
+                    .padding(.horizontal, 8 * s)
+                    .padding(.vertical, 3.5 * s)
+                    .background(Capsule().fill(Color.white.opacity(0.10)))
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 1 * s)
+            }
         }
     }
 
@@ -914,10 +990,10 @@ struct LlamaPanel: View {
     private var attachMenuRow: some View {
         VStack(spacing: 1 * s) {
             attachItem(icon: "photo.on.rectangle.angled",
-                       title: "选择图片…（最多 3 张）",
+                       title: L("选择图片…（最多 3 张）"),
                        enabled: true) { model.pickImageFiles() }
             attachItem(icon: "doc.on.clipboard",
-                       title: model.clipboardHasImage ? "用剪贴板里的图" : "剪贴板里没有图片",
+                       title: model.clipboardHasImage ? L("用剪贴板里的图") : L("剪贴板里没有图片"),
                        enabled: model.clipboardHasImage) { model.attachFromPasteboard() }
         }
         .padding(4 * s)
@@ -973,7 +1049,7 @@ struct LlamaPanel: View {
                     .offset(x: 3 * s, y: -3 * s)
                 }
             }
-            Text(model.followUpsLoading ? "正在想追问…" : "发送时一起带上")
+            Text(model.followUpsLoading ? L("正在想追问…") : L("发送时一起带上"))
                 .font(.system(size: 9 * s))
                 .foregroundColor(.white.opacity(0.3))
             Spacer(minLength: 0)
@@ -998,7 +1074,7 @@ struct LlamaPanel: View {
             Image(systemName: "arrow.turn.down.right")
                 .font(.system(size: 8 * s, weight: .semibold))
                 .foregroundColor(.white.opacity(0.18))
-            Text("正在想你可能想问的…")
+            Text(L("正在想你可能想问的…"))
                 .font(.system(size: 9 * s))
                 .foregroundColor(.white.opacity(0.26))
             Spacer(minLength: 0)
@@ -1058,7 +1134,7 @@ struct LlamaPanel: View {
                 .padding(.vertical, 5 * s)
                 .overlay(alignment: .leading) {
                     if model.chatDraft.isEmpty {
-                        Text("问点什么… 回车发送")
+                        Text(L("问点什么… 回车发送"))
                             .font(.system(size: Tokens.FS.strong * s))
                             .foregroundColor(.white.opacity(Tokens.A.faint))
                             .padding(.leading, 9 * s)
@@ -1069,17 +1145,44 @@ struct LlamaPanel: View {
                 .overlay(Capsule().strokeBorder(Tokens.S.stroke, lineWidth: 0.6))
                 .onSubmit { model.sendChat() }
 
-            Button { model.sendChat() } label: {
-                Image(systemName: model.chatBusy ? "hourglass" : "arrow.up")
-                    .font(.system(size: 11 * s, weight: .bold))
-                    .foregroundColor(.white.opacity(model.chatDraft.isEmpty ? 0.35 : 1))
-                    .frame(width: 26 * s, height: 26 * s)
-                    .background(Circle().fill(model.chatBusy || model.chatDraft.isEmpty
-                                              ? Color(white: 0.18)
-                                              : model.effectiveAccent))
+            Button { model.showReasoningPanel.toggle() } label: {
+                ContextOrb(usedTokens: model.chatContextTokens,
+                           limitTokens: Double(model.aiNumCtx),
+                           level: model.reasoningIndex,
+                           busy: model.chatBusy,
+                           scale: s)
             }
             .buttonStyle(.plain)
-            .disabled(model.chatBusy || model.chatDraft.isEmpty)
+            .padding(.leading, 1 * s)
+            .padding(.trailing, 1 * s)
+            .popover(isPresented: reasoningPanelBinding, arrowEdge: .top) {
+                ReasoningPanel(model: model, scale: s)
+            }
+
+            if model.chatBusy {
+                // 生成中：同一位置变成停止键，点一下就断（已生成的部分保留）
+                Button { model.stopChat() } label: {
+                    Image(systemName: "square.fill")
+                        .font(.system(size: 9 * s, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 26 * s, height: 26 * s)
+                        .background(Circle().fill(Color(white: 0.22)))
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.escape, modifiers: [])
+            } else {
+                Button { model.sendChat() } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 11 * s, weight: .bold))
+                        .foregroundColor(.white.opacity(model.chatDraft.isEmpty ? 0.35 : 1))
+                        .frame(width: 26 * s, height: 26 * s)
+                        .background(Circle().fill(model.chatDraft.isEmpty
+                                                  ? Color(white: 0.18)
+                                                  : model.effectiveAccent))
+                }
+                .buttonStyle(.plain)
+                .disabled(model.chatDraft.isEmpty)
+            }
         }
     }
 }

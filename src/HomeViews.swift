@@ -74,10 +74,10 @@ struct HomePanel: View {
                          label: "CPU", scale: s)
                     .frame(maxWidth: .infinity)
                 StatChip(symbol: "memorychip", value: "\(Int((model.memory * 100).rounded()))%",
-                         label: "内存", scale: s)
+                         label: L("内存"), scale: s)
                     .frame(maxWidth: .infinity)
                 StatChip(symbol: "internaldrive", value: Self.shortDisk(model.diskFree),
-                         label: "磁盘", scale: s)
+                         label: L("磁盘"), scale: s)
                     .frame(maxWidth: .infinity)
                 NetChip(down: model.netDown, up: model.netUp, scale: s)
                     .frame(maxWidth: .infinity)
@@ -170,10 +170,10 @@ struct WeatherCard: View {
                         .foregroundColor(wdesc.symbol.contains("sun") && !nightNow
                                          ? Color(red: 1, green: 0.78, blue: 0.35)
                                          : .white.opacity(0.82))
-                    Text(model.weatherCity)
+                    Text(model.cityText)
                         .font(.system(size: 10 * s, weight: .medium))
                         .foregroundColor(.white.opacity(0.72))
-                    Text(WeatherCode.describe(model.weather?.code ?? 0).text)
+                    Text(WeatherCode.text(model.weather?.code ?? 0))
                         .font(.system(size: 9 * s))
                         .foregroundColor(.white.opacity(0.36))
                     Spacer()
@@ -184,24 +184,24 @@ struct WeatherCard: View {
 
                 HStack(alignment: .firstTextBaseline, spacing: 2 * s) {
                     if let w = model.weather {
-                        Text("\(w.temp)".replacingOccurrences(of: "-", with: "−"))
+                        Text(model.tempValue(w.temp))
                             .font(.system(size: 27 * s, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                             .tracking(-0.5 * s)
                             .foregroundColor(.white)
-                        Text("℃")
+                        Text(model.tempUnitSymbol)
                             .font(.system(size: 16 * s, weight: .semibold))
                             .foregroundColor(.white.opacity(0.55))
                         Spacer()
-                        Text("最高 \(w.high)°  最低 \(w.low)°".replacingOccurrences(of: "-", with: "−"))
+                        Text(L("最高") + " \(model.tempValue(w.high))°  " + L("最低") + " \(model.tempValue(w.low))°")
                             .font(.system(size: 8.5 * s))
                             .foregroundColor(.white.opacity(0.34))
                     } else {
-                        Text("—℃")
+                        Text("—\(model.tempUnitSymbol)")
                             .font(.system(size: 27 * s, weight: .semibold, design: .rounded))
                             .foregroundColor(.white.opacity(0.5))
                         Spacer()
-                        Text("正在获取天气")
+                        Text(L("正在获取天气"))
                             .font(.system(size: 8.5 * s))
                             .foregroundColor(.white.opacity(0.3))
                     }
@@ -211,7 +211,7 @@ struct WeatherCard: View {
                     HStack(spacing: 0) {
                         ForEach(Array(w.hours.enumerated()), id: \.offset) { _, hour in
                             VStack(spacing: 2 * s) {
-                                Text(hour.label)
+                                Text(model.hourText(hour.label))
                                     .font(.system(size: 8 * s))
                                     .foregroundColor(.white.opacity(0.35))
                                 let hSymbol = WeatherCode.describe(hour.code).symbol
@@ -220,7 +220,7 @@ struct WeatherCard: View {
                                       ? "moon.stars.fill" : hSymbol)
                                     .font(.system(size: 8.5 * s))
                                     .foregroundColor(.white.opacity(0.55))
-                                Text("\(hour.temp)°".replacingOccurrences(of: "-", with: "−"))
+                                Text("\(model.tempValue(hour.temp))°")
                                     .font(.system(size: 8.5 * s, weight: .medium))
                                     .foregroundColor(.white.opacity(0.62))
                             }
@@ -277,7 +277,7 @@ struct PomodoroCard: View {
                             .monospacedDigit()
                             .tracking(-0.3 * s)
                             .foregroundColor(.white)
-                        Text(model.timer.running ? "专注中" : "番茄钟")
+                        Text(model.timer.running ? L("专注中") : L("番茄钟"))
                             .font(.system(size: 7.5 * s))
                             .foregroundColor(.white.opacity(0.4))
                     }
@@ -291,14 +291,14 @@ struct PomodoroCard: View {
                 }
 
                 HStack(spacing: 4 * s) {
-                    PomodoroButton(text: model.timer.running ? "暂停" : "\(Int(model.pomodoroDefaultMinutes)) 分", scale: s) {
+                    PomodoroButton(text: model.timer.running ? L("暂停") : "\(Int(model.pomodoroDefaultMinutes)) " + L("分"), scale: s) {
                         if model.timer.running {
                             model.toggleTimer()
                         } else {
                             model.startTimer(minutes: model.pomodoroDefaultMinutes)
                         }
                     }
-                    PomodoroButton(text: "\(Int(model.pomodoroBreakMinutes)) 分", scale: s) {
+                    PomodoroButton(text: "\(Int(model.pomodoroBreakMinutes)) " + L("分"), scale: s) {
                         model.startTimer(minutes: model.pomodoroBreakMinutes)
                     }
                 }
@@ -343,7 +343,7 @@ struct NoteCard: View {
                 .font(.system(size: 9.5 * s, weight: .semibold))
                 .foregroundColor(.white.opacity(0.42))
 
-            TextField("记下此刻想到的一点…", text: Binding(
+            TextField(L("记下此刻想到的一点…"), text: Binding(
                 get: { model.noteDraft },
                 set: { model.noteDraft = $0 }
             ))
@@ -439,11 +439,11 @@ struct TodoMiniWidget: View {
                     Image(systemName: "checklist")
                         .font(.system(size: 9.5 * s, weight: .medium))
                         .foregroundColor(.white.opacity(0.42))
-                    Text("待办")
+                    Text(L("待办"))
                         .font(.system(size: 9.5 * s, weight: .medium))
                         .foregroundColor(.white.opacity(0.5))
                     Spacer(minLength: 0)
-                    Text("\(open.count) 项")
+                    Text("\(open.count) " + L("项"))
                         .font(.system(size: 8.5 * s))
                         .foregroundColor(.white.opacity(0.32))
                 }
@@ -453,7 +453,7 @@ struct TodoMiniWidget: View {
                         Image(systemName: "checklist")
                             .font(.system(size: 13 * s, weight: .light))
                             .foregroundColor(.white.opacity(0.22))
-                        Text("还没有待办")
+                        Text(L("还没有待办"))
                             .font(.system(size: 9.5 * s))
                             .foregroundColor(.white.opacity(0.38))
                     }
@@ -477,7 +477,7 @@ struct TodoMiniWidget: View {
                     }
 
                     if open.count > model.todoVisibleCount {
-                        Text("还有 \(open.count - model.todoVisibleCount) 项")
+                        Text(L("还有") + " \(open.count - model.todoVisibleCount) " + L("项"))
                             .font(.system(size: 8 * s))
                             .foregroundColor(.white.opacity(0.28))
                     }
@@ -500,7 +500,7 @@ struct ClipboardMiniWidget: View {
                     Image(systemName: "doc.on.clipboard")
                         .font(.system(size: 9.5 * s, weight: .medium))
                         .foregroundColor(.white.opacity(0.42))
-                    Text("剪贴板")
+                    Text(L("剪贴板"))
                         .font(.system(size: 9.5 * s, weight: .medium))
                         .foregroundColor(.white.opacity(0.5))
                     Spacer(minLength: 0)
@@ -510,7 +510,7 @@ struct ClipboardMiniWidget: View {
                             pb.clearContents()
                             pb.setString(text, forType: .string)
                         } label: {
-                            Text("复制")
+                            Text(L("复制"))
                                 .font(.system(size: 8.5 * s))
                                 .foregroundColor(.white.opacity(0.6))
                                 .padding(.horizontal, 7 * s)
@@ -539,7 +539,7 @@ struct ClipboardMiniWidget: View {
                         Image(systemName: "doc.on.clipboard")
                             .font(.system(size: 13 * s, weight: .light))
                             .foregroundColor(.white.opacity(0.22))
-                        Text("复制文字就会出现在这")
+                        Text(L("复制文字就会出现在这"))
                             .font(.system(size: 9.5 * s))
                             .foregroundColor(.white.opacity(0.38))
                     }
@@ -562,7 +562,7 @@ struct MusicMiniWidget: View {
                     Image(systemName: "music.note")
                         .font(.system(size: 9.5 * s, weight: .medium))
                         .foregroundColor(.white.opacity(0.42))
-                    Text("正在播放")
+                    Text(L("正在播放"))
                         .font(.system(size: 9.5 * s, weight: .medium))
                         .foregroundColor(.white.opacity(0.5))
                     Spacer(minLength: 0)
@@ -585,14 +585,14 @@ struct MusicMiniWidget: View {
                     }
                     .padding(.top, 1 * s)
                 } else {
-                    Text("没有在播放")
+                    Text(L("没有在播放"))
                         .font(.system(size: 9 * s))
                         .foregroundColor(.white.opacity(0.3))
                         .padding(.top, 8 * s)
                     Button {
                         NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Music.app"))
                     } label: {
-                        Text("打开音乐")
+                        Text(L("打开音乐"))
                             .font(.system(size: 8.5 * s))
                             .foregroundColor(.white.opacity(0.55))
                             .padding(.horizontal, 8 * s)
@@ -637,7 +637,7 @@ struct TimerMiniWidget: View {
                 .frame(width: 46 * s, height: 46 * s)
 
                 VStack(alignment: .leading, spacing: 5 * s) {
-                    Text("计时器")
+                    Text(L("计时器"))
                         .font(.system(size: 9.5 * s, weight: .medium))
                         .foregroundColor(.white.opacity(0.5))
                     HStack(spacing: 6 * s) {
@@ -646,7 +646,7 @@ struct TimerMiniWidget: View {
                         MiniButton(symbol: "arrow.counterclockwise", scale: s, size: 20) { model.resetTimer() }
                     }
                     Text(model.timer.running ? "进行中"
-                         : (model.timer.remaining <= 0 ? "已结束" : "待开始"))
+                         : (model.timer.remaining <= 0 ? L("已结束") : L("待开始")))
                         .font(.system(size: 7.5 * s))
                         .foregroundColor(.white.opacity(0.3))
                 }
@@ -673,13 +673,13 @@ struct RecentNotesCard: View {
                     Image(systemName: "text.alignleft")
                         .font(.system(size: 8.5 * s, weight: .semibold))
                         .foregroundColor(.white.opacity(0.45))
-                    Text("最近笔记")
+                    Text(L("最近笔记"))
                         .font(.system(size: 9 * s, weight: .medium))
                         .foregroundColor(.white.opacity(0.5))
                     Spacer()
                     if !model.notes.isEmpty {
                         Button { model.clearNotes() } label: {
-                            Text("清空")
+                            Text(L("清空"))
                                 .font(.system(size: 8 * s))
                                 .foregroundColor(.white.opacity(0.28))
                         }
@@ -692,7 +692,7 @@ struct RecentNotesCard: View {
                         Image(systemName: "text.alignleft")
                             .font(.system(size: 12 * s, weight: .light))
                             .foregroundColor(.white.opacity(0.20))
-                        Text("写下的笔记会排在这")
+                        Text(L("写下的笔记会排在这"))
                             .font(.system(size: 9.5 * s))
                             .foregroundColor(.white.opacity(0.36))
                     }
@@ -731,11 +731,11 @@ struct FilesMiniWidget: View {
                     Image(systemName: "tray.and.arrow.down.fill")
                         .font(.system(size: 9.5 * s, weight: .medium))
                         .foregroundColor(.white.opacity(0.42))
-                    Text("文件暂存")
+                    Text(L("文件暂存"))
                         .font(.system(size: 9.5 * s, weight: .medium))
                         .foregroundColor(.white.opacity(0.5))
                     Spacer(minLength: 0)
-                    Text("\(model.stashedFiles.count) 个")
+                    Text("\(model.stashedFiles.count) " + L("个"))
                         .font(.system(size: 8.5 * s))
                         .foregroundColor(.white.opacity(0.32))
                 }
@@ -745,7 +745,7 @@ struct FilesMiniWidget: View {
                         Image(systemName: "tray.and.arrow.down.fill")
                             .font(.system(size: 12 * s, weight: .light))
                             .foregroundColor(.white.opacity(0.20))
-                        Text("拖文件进岛就存这")
+                        Text(L("拖文件进岛就存这"))
                             .font(.system(size: 9.5 * s))
                             .foregroundColor(.white.opacity(0.36))
                     }
@@ -770,7 +770,7 @@ struct FilesMiniWidget: View {
                         .buttonStyle(.plain)
                     }
                     if model.stashedFiles.count > model.fileVisibleCount {
-                        Text("还有 \(model.stashedFiles.count - model.fileVisibleCount) 个")
+                        Text(L("还有") + " \(model.stashedFiles.count - model.fileVisibleCount) " + L("个"))
                             .font(.system(size: 8 * s))
                             .foregroundColor(.white.opacity(0.28))
                     }
@@ -800,7 +800,7 @@ struct LauncherMiniWidget: View {
                     Image(systemName: "square.grid.2x2.fill")
                         .font(.system(size: 9.5 * s, weight: .medium))
                         .foregroundColor(.white.opacity(0.42))
-                    Text("启动台")
+                    Text(L("启动台"))
                         .font(.system(size: 9.5 * s, weight: .medium))
                         .foregroundColor(.white.opacity(0.5))
                     Spacer(minLength: 0)

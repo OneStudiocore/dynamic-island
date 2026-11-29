@@ -79,11 +79,11 @@ struct TaskShelf: View {
                 .font(.system(size: 10.5 * s, weight: .semibold))
                 .foregroundColor(accent.opacity(0.9))
 
-            Text("任务岛")
+            Text(L("任务岛"))
                 .font(.system(size: 11.5 * s, weight: .semibold))
                 .foregroundColor(.white.opacity(0.92))
 
-            Text("模型提计划 · 授权单锁范围")
+            Text(L("模型提计划 · 授权单锁范围"))
                 .font(.system(size: 8.5 * s, weight: .medium))
                 .foregroundColor(.white.opacity(0.34))
 
@@ -146,9 +146,9 @@ struct TaskShelf: View {
 
     private var tabBar: some View {
         HStack(spacing: 4 * s) {
-            tabButton("任务列表", count: engine.tasks.count, tab: .list)
-            tabButton("新建", count: nil, tab: .compose)
-            tabButton("问豆包", count: engine.pendingAskCount, tab: .asks)
+            tabButton(L("任务列表"), count: engine.tasks.count, tab: .list)
+            tabButton(L("新建"), count: nil, tab: .compose)
+            tabButton(L("问豆包"), count: engine.pendingAskCount, tab: .asks)
             Spacer(minLength: 0)
             if tab == .list && !engine.tasks.isEmpty {
                 Text("\(engine.tasks.filter { $0.enabled }.count) 个在跑")
@@ -226,7 +226,7 @@ struct TaskShelf: View {
         Group {
             if engine.asks.isEmpty {
                 VStack(alignment: .leading, spacing: 5 * s) {
-                    Text("没有要问的")
+                    Text(L("没有要问的"))
                         .font(.system(size: 10.5 * s, weight: .semibold))
                         .foregroundColor(.white.opacity(0.7))
                     Text("遇到拆不准的说法、跑着跑着越界，它不会硬来，\n而是写一张小纸条挂在这儿。你开对话时，我读同一份清单。")
@@ -281,7 +281,7 @@ struct TaskShelf: View {
 
             if let answer = item.answer, !answer.isEmpty {
                 HStack(alignment: .top, spacing: 4 * s) {
-                    Text("豆包")
+                    Text(L("豆包"))
                         .font(.system(size: 7.5 * s, weight: .bold))
                         .foregroundColor(askTint.opacity(0.95))
                     Text(answer)
@@ -355,7 +355,7 @@ struct TaskShelf: View {
 
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 5 * s) {
-            Text("还没有任务")
+            Text(L("还没有任务"))
                 .font(.system(size: 10.5 * s, weight: .semibold))
                 .foregroundColor(.white.opacity(0.7))
             Text("说一句「每 10 分钟看看下载文件夹」这样的需求，\n本地模型把它拆成步骤，我给它签发一张授权单，照单执行。")
@@ -365,7 +365,7 @@ struct TaskShelf: View {
             Button {
                 withAnimation(IslandModel.quick) { engine.shelfTab = .compose }
             } label: {
-                Text("建第一个任务")
+                Text(L("建第一个任务"))
                     .font(.system(size: 9 * s, weight: .semibold))
                     .foregroundColor(.white.opacity(0.85))
                     .padding(.horizontal, 9 * s)
@@ -383,12 +383,12 @@ struct TaskShelf: View {
 
     private var riskLegend: some View {
         VStack(alignment: .leading, spacing: 3.5 * s) {
-            Text("动作按风险分三层")
+            Text(L("动作按风险分三层"))
                 .font(.system(size: 8 * s, weight: .semibold))
                 .foregroundColor(.white.opacity(0.35))
-            legendRow("读", Color(red: 0.30, green: 0.80, blue: 0.62), "列目录、读文件、读剪贴板 —— 授权单内自动执行")
-            legendRow("写", Color(red: 1.0, green: 0.68, blue: 0.28), "移动文件、打开 App —— 只按单子里的范围执行")
-            legendRow("删", Color(red: 1.0, green: 0.42, blue: 0.40), "删除、脚本、shell —— 永不自动，一律挂起等人")
+            legendRow(L("读"), Color(red: 0.30, green: 0.80, blue: 0.62), "列目录、读文件、读剪贴板 —— 授权单内自动执行")
+            legendRow(L("写"), Color(red: 1.0, green: 0.68, blue: 0.28), "移动文件、打开 App —— 只按单子里的范围执行")
+            legendRow(L("删"), Color(red: 1.0, green: 0.42, blue: 0.40), "删除、脚本、shell —— 永不自动，一律挂起等人")
         }
         .padding(7 * s)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -463,13 +463,13 @@ struct TaskShelf: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(task.enabled ? "暂停" : "继续")
+                .help(task.enabled ? L("暂停") : L("继续"))
             }
 
             if open {
                 VStack(alignment: .leading, spacing: 4 * s) {
                     HStack(spacing: 4 * s) {
-                        Text("步骤")
+                        Text(L("步骤"))
                             .font(.system(size: 8 * s, weight: .semibold))
                             .foregroundColor(.white.opacity(0.4))
                         ForEach(task.steps) { step in
@@ -486,7 +486,7 @@ struct TaskShelf: View {
                                 .font(.system(size: 8 * s))
                                 .foregroundColor(.white.opacity(0.32))
                             if g.revoked {
-                                Text("已吊销").font(.system(size: 8 * s, weight: .semibold)).foregroundColor(.red.opacity(0.8))
+                                Text(L("已吊销")).font(.system(size: 8 * s, weight: .semibold)).foregroundColor(.red.opacity(0.8))
                             }
                         }
                     }
@@ -511,7 +511,7 @@ struct TaskShelf: View {
                             .lineLimit(1)
                         Spacer(minLength: 0)
                         Button { engine.remove(task.id) } label: {
-                            Text("删除")
+                            Text(L("删除"))
                                 .font(.system(size: 8 * s, weight: .medium))
                                 .foregroundColor(.red.opacity(0.65))
                         }
@@ -565,7 +565,7 @@ struct TaskShelf: View {
                 Image(systemName: "text.cursor")
                     .font(.system(size: 9 * s))
                     .foregroundColor(.white.opacity(0.3))
-                TextField("比如：每 10 分钟看看下载文件夹", text: Binding(
+                TextField(L("比如：每 10 分钟看看下载文件夹"), text: Binding(
                     get: { engine.draft },
                     set: { engine.draft = $0 }
                 ))
@@ -595,7 +595,7 @@ struct TaskShelf: View {
                 Button {
                     engine.submitDraft()
                 } label: {
-                    Text("签发授权单并创建")
+                    Text(L("签发授权单并创建"))
                         .font(.system(size: 9.5 * s, weight: .semibold))
                         .foregroundColor(.white.opacity(0.92))
                         .padding(.horizontal, 10 * s)
@@ -636,7 +636,7 @@ struct TaskShelf: View {
         let root = plan.steps.compactMap { $0.path.map { PathGuard.rootFor($0) } }.first
         return VStack(alignment: .leading, spacing: 4 * s) {
             HStack(spacing: 4 * s) {
-                Text("计划")
+                Text(L("计划"))
                     .font(.system(size: 8 * s, weight: .semibold))
                     .foregroundColor(.white.opacity(0.35))
                 Text(plan.triggerText)
@@ -664,7 +664,7 @@ struct TaskShelf: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                Text("这句拆得清，签发即按单执行")
+                Text(L("这句拆得清，签发即按单执行"))
                     .font(.system(size: 8 * s))
                     .foregroundColor(Color(red: 0.30, green: 0.80, blue: 0.62).opacity(0.75))
             }
@@ -711,7 +711,7 @@ struct TaskShelf: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 9 * s))
                     .foregroundColor(Color(red: 1.0, green: 0.62, blue: 0.25))
-                Text("越界，已挂起")
+                Text(L("越界，已挂起"))
                     .font(.system(size: 9.5 * s, weight: .semibold))
                     .foregroundColor(.white.opacity(0.9))
                 Text(d.taskTitle)
@@ -725,9 +725,9 @@ struct TaskShelf: View {
                 .lineLimit(2)
 
             HStack(spacing: 5 * s) {
-                decisionButton("跳过这次", tint: Color.white.opacity(0.35)) { engine.skipOnce(d) }
-                decisionButton("本次允许", tint: Color(red: 1.0, green: 0.68, blue: 0.28)) { engine.approveOnce(d) }
-                decisionButton("停掉任务", tint: Color(red: 1.0, green: 0.42, blue: 0.4)) { engine.stopTask(d) }
+                decisionButton(L("跳过这次"), tint: Color.white.opacity(0.35)) { engine.skipOnce(d) }
+                decisionButton(L("本次允许"), tint: Color(red: 1.0, green: 0.68, blue: 0.28)) { engine.approveOnce(d) }
+                decisionButton(L("停掉任务"), tint: Color(red: 1.0, green: 0.42, blue: 0.4)) { engine.stopTask(d) }
             }
         }
         .padding(7 * s)

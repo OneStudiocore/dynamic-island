@@ -53,7 +53,7 @@ struct IslandRootView: View {
         .animation(.spring(response: 0.34, dampingFraction: 0.72), value: model.hovered)
         .onTapGesture { if !model.expanded { model.toggleExpanded() } }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("灵动岛")
+        .accessibilityLabel(L("灵动岛"))
         .accessibilityHint("点一下展开，再点收起")
         .accessibilityAddTraits(.isButton)
         .overlay(alignment: .bottomTrailing) {
@@ -87,8 +87,8 @@ struct IslandRootView: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help(model.locked ? "已锁定：点一下解锁" : "点一下锁定，灵动岛不会消失")
-        .accessibilityLabel(model.locked ? "解锁" : "锁定")
+        .help(model.locked ? L("已锁定：点一下解锁") : L("点一下锁定，灵动岛不会消失"))
+        .accessibilityLabel(model.locked ? L("解锁") : L("锁定"))
     }
 
     /// 上半死黑、下半化开成液态玻璃；AI 面板更高，黑色区域也相应下移

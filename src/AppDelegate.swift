@@ -133,7 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let text = String(ask.dropFirst("--ask=".count))
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [model] in
                 MainActor.assumeIsolated {
-                    model.panel = .chat
+                    if !CommandLine.arguments.contains("--keep-panel") { model.panel = .chat }
                     model.pinned = true
                     model.hovered = true
                     model.chatDraft = text
@@ -141,6 +141,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+
+        if CommandLine.arguments.contains("--no-control") { model.aiAutoControl = false }
 
         model.onOpenSettings = { [weak self] in self?.settings.show() }
         model.onNeedKeyboard = { [weak window] in
@@ -151,12 +153,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         petWindows.attach(model: model)
         model.syncLaunchAtLogin()
         model.refreshLlamaModels()
+        model.startLlamaHealthWatch()
         installStatusItem()
         setupHotKeys()
         startFullScreenDetection()
         startOutsideClickMonitor()
         startAppSwitchMonitor()
         startShiftPeekMonitor()
+        startChatKeyMonitor()
         startActivityMonitor()
 
         // 全屏里被 Shift 叫出来时要立刻把窗口显示出来（而不是等下一次全屏状态变化）
@@ -176,6 +180,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             .store(in: &cancellables)
+
+        // 自检用：问一遍 Ollama 每个模型的 capabilities，把结果写文件核对
+        if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--vision-report") }) {
+            let path = arg.split(separator: "=").dropFirst().first.map(String.init) ?? "/tmp/vision-report.txt"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [model] in
+                Task { @MainActor in
+                    await model.ensureVisionCaps(force: true)
+                    let text = "capsLoaded: \(model.visionCapsLoaded)\nvision: \(model.visionModels.sorted().joined(separator: ", "))"
+                    try? text.write(toFile: path, atomically: true, encoding: .utf8)
+                }
+            }
+        }
+
+        // 自检：展开后报告输入框是否真的拿到键盘焦点
+        if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--focus-report") }) {
+            let path = arg.split(separator: "=").dropFirst().first.map(String.init) ?? "/tmp/focus-report.txt"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                guard let self else { return }
+                let first = self.islandWindow?.firstResponder
+                let key = self.islandWindow?.isKeyWindow ?? false
+                let text = "keyWindow: \(key)\nfirstResponder: \(String(describing: first))"
+                try? text.write(toFile: path, atomically: true, encoding: .utf8)
+            }
+        }
+
+        // 自检用：直接弹出推理强度滑块，方便截图核对
+        if let rpArg = CommandLine.arguments.first(where: { $0.hasPrefix("--reasoning-panel") }) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [model] in
+                MainActor.assumeIsolated {
+                    model.panel = .chat
+                    model.forceExpanded = true
+                    model.hovered = true
+                    model.pinned = true
+                    // 支持 --reasoning-panel=4 直接落到指定档位，方便核对高挡流光
+                    if let eq = rpArg.firstIndex(of: "="), let n = Int(rpArg[rpArg.index(after: eq)...]) {
+                        model.setReasoningIndex(n)
+                    }
+                    model.showReasoningPanel = true
+                }
+            }
+        }
 
         // 自检用：以指定面板的展开态启动，方便截图核对玻璃效果
         if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--start-expanded") }) {
@@ -232,12 +277,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.showModelPicker = true
         }
 
+        // 自检用：启动即拉取某个模型，核对底部进度条
+        if let pullArg = CommandLine.arguments.first(where: { $0.hasPrefix("--pull-model=") }) {
+            let name = String(pullArg.dropFirst("--pull-model=".count))
+            if !name.isEmpty { ModelPullService.shared.pull(name) }
+        }
+
         // 开箱向导：首次启动自动弹，--welcome 强制重看
         if CommandLine.arguments.contains("--welcome") || UsageStore.isFreshInstall {
             DesktopSnapshot.captureIfNeeded()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                WelcomeWindowController.shared.show()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    WelcomeWindowController.shared.show(model: self.model)
+                    // 自检用：--welcome-page=1 直接停在某一页，--welcome-finale 直接进收尾页
+                    if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--welcome-page=") }),
+                       let n = Int(arg.dropFirst("--welcome-page=".count)) {
+                        WelcomeModel.shared.stage = .guide
+                        WelcomeModel.shared.page = min(6, max(0, n))
+                    }
+                    if CommandLine.arguments.contains("--welcome-finale") {
+                        WelcomeModel.shared.stage = .finale
+                    }
+                }
             }
+        }
+
+        // 自检用：--apply-locale=美国,English 直接把地区/语言写进灵动岛（跳过向导）
+        if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--apply-locale=") }) {
+            let raw = String(arg.dropFirst("--apply-locale=".count))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    RegionKit.applyFromCommandLine(raw, island: self.model)
+                }
+            }
+        }
+
+        // 自检用：--pet-frames 记录桌宠每次出帧的真实间隔（毫秒）
+        if CommandLine.arguments.contains("--pet-frames") {
+            FileManager.default.createFile(atPath: "/tmp/pet_frames.txt", contents: nil)
+            PetSwing.frameLog = "/tmp/pet_frames.txt"
+        }
+
+        // 自检用：--pet-debug 把桌宠状态定期写进 /tmp/pet_debug.txt
+        if CommandLine.arguments.contains("--pet-debug") {
+            FileManager.default.createFile(atPath: "/tmp/pet_debug.txt", contents: nil)
+            PetClock.debugPath = "/tmp/pet_debug.txt"
         }
 
         // 自检用：--pet-log=<路径> 记录桌宠摆动触发
@@ -435,6 +521,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// 面板里的键盘直达：⌘↩ 发送、Esc 逐层收起
+    private func startChatKeyMonitor() {
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            var swallow = false
+            MainActor.assumeIsolated { swallow = self?.handleChatKey(event) ?? false }
+            return swallow ? nil : event
+        }
+    }
+
+    private func handleChatKey(_ event: NSEvent) -> Bool {
+        guard model.expanded else { return false }
+
+        // Esc：先关浮层，其次停止生成，最后整个收起
+        if event.keyCode == 53 {
+            if model.dismissTopLayer() { return true }
+            model.forceExpanded = false   // 自检里强制展开时，Esc 也应该能收回
+            model.collapse()
+            return true
+        }
+
+        // ⌘↩ 发送（输入框里按普通回车仍是换行/提交，由 TextField 自己处理）
+        if event.keyCode == 36, event.modifierFlags.contains(.command) {
+            model.sendChat()
+            return true
+        }
+        return false
+    }
+
+    /// 找到 SwiftUI TextField 背后的 NSTextField，把第一响应者交给它
+    private func focusChatInput() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
+            guard let self, let window = self.islandWindow, let root = window.contentView else { return }
+            // 只有真的把 App 拉到前台，NSTextField 才拿得到键盘焦点
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            if let field = Self.firstEditableField(in: root) {
+                window.makeFirstResponder(field)
+            }
+        }
+    }
+
+    private static func firstEditableField(in view: NSView) -> NSTextField? {
+        if let tf = view as? NSTextField, tf.isEditable, tf.isEnabled,
+           !(tf is NSSecureTextField) {
+            return tf
+        }
+        for sub in view.subviews {
+            if let found = firstEditableField(in: sub) { return found }
+        }
+        return nil
+    }
+
     private func handleShiftPeek(_ event: NSEvent) {
         guard model.peekOnFullScreen else { return }
         if event.type == .keyDown {
@@ -619,6 +757,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if nowExpanded != lastExpanded {
             lastExpanded = nowExpanded
             model.beginMorph()
+            // 展开到聊天面板时把光标直接放进输入框，抬手就能打字
+            if nowExpanded, model.panel == .chat { focusChatInput() }
         }
     }
 

@@ -24,15 +24,15 @@ enum IslandPanel: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .home: return "主页"
-        case .launcher: return "应用启动台"
-        case .files: return "文件暂存"
-        case .music: return "正在播放"
-        case .timer: return "计时器"
-        case .clipboard: return "剪贴板"
-        case .chat: return "本地 AI"
-        case .todo: return "待办事项"
-        case .notes: return "速记"
+        case .home: return L("主页")
+        case .launcher: return L("应用启动台")
+        case .files: return L("文件暂存")
+        case .music: return L("正在播放")
+        case .timer: return L("计时器")
+        case .clipboard: return L("剪贴板")
+        case .chat: return L("本地 AI")
+        case .todo: return L("待办事项")
+        case .notes: return L("速记")
         }
     }
 
@@ -125,6 +125,7 @@ final class IslandModel: ObservableObject {
 
     init() {
         taskEngine.requestKeyboard = { [weak self] in self?.onNeedKeyboard?() }
+        loadChatHistory()
         // 调试入口：带这个环境变量启动就直接落在任务层
         if ProcessInfo.processInfo.environment["ISLAND_TASKS"] == "1" {
             pinned = true
@@ -200,6 +201,39 @@ final class IslandModel: ObservableObject {
     }
 
     /// 显式收起（触控关闭按钮 / 岛外点击共用）：锁住时不收起
+    private var healthTimer: Timer?
+
+    /// 每 5 秒真去问一次 Ollama 在不在，界面上那个点不再是"上次成功过就绿着"
+    func startLlamaHealthWatch() {
+        guard healthTimer == nil else { return }
+        Task { @MainActor in await probeLlamaHealth() }
+        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.probeLlamaHealth() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        healthTimer = timer
+    }
+
+    func probeLlamaHealth() async {
+        guard !chatBusy else { return }          // 正在生成时不掺一脚，免得抢连接
+        guard let base = LlamaService.baseURL(llamaEndpoint) else {
+            llamaConnected = false
+            llamaHealthChecked = true
+            return
+        }
+        let result = await LlamaService.ping(baseURL: base)
+        llamaHealthChecked = true
+        llamaLatencyMs = result.ms
+        if llamaConnected != result.ok {
+            llamaConnected = result.ok
+            if result.ok {
+                if llamaError != nil { llamaError = nil }
+            } else {
+                llamaError = "Ollama 没在响应"
+            }
+        }
+    }
+
     func collapse() {
         guard !locked else { return }
         collapseWork?.cancel()
@@ -209,6 +243,17 @@ final class IslandModel: ObservableObject {
             hovered = false
             pinned = false
         }
+    }
+
+    /// Esc：先关最上面一层浮层；都关掉了返回 false，让调用方去收起岛
+    func dismissTopLayer() -> Bool {
+        if showModelPicker { showModelPicker = false; return true }
+        if showReasoningPanel { showReasoningPanel = false; return true }
+        if showAttachMenu { showAttachMenu = false; return true }
+        if showTaskShelf { showTaskShelf = false; return true }
+        if editingEndpoint { editingEndpoint = false; return true }
+        if chatBusy { stopChat(); return true }
+        return false
     }
 
     /// 全屏时快速双击 Shift：第一次把岛叫出来并展开，再双击收回。
@@ -293,18 +338,33 @@ final class IslandModel: ObservableObject {
     @Published var artworkVersion = 0
 
     // MARK: 本地 llama 后端
-    struct ChatTurn: Identifiable, Equatable {
-        let id = UUID()
+    struct ChatTurn: Identifiable, Equatable, Codable {
+        var id = UUID()
         var role: String      // "user" / "assistant"
         var text: String
         var thought: String = ""
         /// 这一轮用户发的图（data URL），只用于回看缩略图
         var images: [String] = []
+        /// 这一轮生成失败（断网 / 模型挂了 / 被手动停止），气泡上给重试入口
+        var failed: Bool = false
     }
 
     @Published var llamaEndpoint: String =
         UserDefaults.standard.string(forKey: "llamaEndpoint") ?? "http://127.0.0.1:11434"
     @Published var llamaModels: [String] = []
+    /// Ollama capabilities 里带 vision 的模型名（真实判定，不靠名字猜）
+    @Published var visionModels: Set<String> = []
+    @Published var visionCapsLoaded = false
+    /// Ollama 回报的真实用量（prompt+eval），用来校准上下文环
+    @Published var measuredContextTokens: Double = 0
+    /// 上一次回复失败，气泡上"重试"可用
+    @Published var chatCanRetry = false
+    /// 有图正拖在对话区上方
+    @Published var dropImagesInside = false
+    /// 探活结果：Ollama 一次往返多少毫秒
+    @Published var llamaLatencyMs: Int = 0
+    /// 至少探过一次，界面上不再显示"检测中"
+    @Published var llamaHealthChecked = false
     @Published var llamaModel: String = UserDefaults.standard.string(forKey: "llamaModel") ?? ""
     @Published var llamaConnected = false
     @Published var llamaError: String?
@@ -312,6 +372,11 @@ final class IslandModel: ObservableObject {
     @Published var chatDraft: String = ""
     @Published var chatBusy = false
     @Published var editingEndpoint = false
+
+    /// 正在跑的回复任务，用来支持「停止生成」
+    private var chatTask: Task<Void, Never>?
+    /// 上一次失败的请求，原样重放（不重复插入用户气泡）
+    private var lastFailed: (text: String, images: [String], request: ([ChatMessage]) async throws -> Void)?
 
     /// 待发送的图片（最多 3 张，data URL）
     @Published var pendingImages: [String] = []
@@ -322,6 +387,22 @@ final class IslandModel: ObservableObject {
     @Published var showAttachMenu = false
     /// 发图时若当前模型不带视觉，会自动换成视觉模型，这里留一句说明给界面
     @Published var visionNotice: String?
+
+    // MARK: 电脑操控
+    /// 内置 AI 是否自动判断「这句话要不要动电脑」
+    @Published var aiAutoControl: Bool =
+        (UserDefaults.standard.object(forKey: "ai.autoControl") as? Bool) ?? true
+    /// 攒着等用户点头的步骤（跑命令、跑脚本）
+    @Published var pendingApproval: [ControlStep] = []
+    /// 点小圆弹出来的推理强度滑块
+    @Published var showReasoningPanel = false
+    /// 防止「判定完再走聊天」时又进一次判定
+    private var controlCheckDone = false
+    /// 最近一次操控指令原文，审批通过后写进 MD
+    private var lastControlRequest = ""
+    /// 当前挂着的审批单 / 盯批复的定时器
+    private var pendingTicket: ApprovalTicket?
+    private var approvalTimer: Timer?
 
     // MARK: 云端 AI
     @Published var cloudProviders: [CloudProvider] = IslandModel.loadCloudProviders()
@@ -467,6 +548,62 @@ final class IslandModel: ObservableObject {
         UserDefaults.standard.object(forKey: "weather.lat") as? Double ?? 41.80
     @Published var weatherLon: Double =
         UserDefaults.standard.object(forKey: "weather.lon") as? Double ?? 123.43
+
+    // MARK: 地区与语言（由开箱向导写入，决定日期写法、温度单位、天气城市）
+    /// ISO 3166-1 地区代码
+    @Published var regionCode: String =
+        UserDefaults.standard.string(forKey: "locale.region") ?? "CN"
+    /// ISO 639 语言代码
+    @Published var languageCode: String =
+        UserDefaults.standard.string(forKey: "locale.lang") ?? "zh"
+
+    /// 界面所用 Locale：语言_地区，例如 zh_CN / ja_JP / en_US
+    var appLocale: Locale { Locale(identifier: "\(languageCode)_\(regionCode)") }
+
+    /// 温度单位符号
+    var tempUnitSymbol: String { temperatureUnit == 0 ? "℃" : "℉" }
+
+    /// 摄氏度 → 当前单位下的整数字符串
+    func tempValue(_ celsius: Int) -> String {
+        let v = temperatureUnit == 0 ? celsius : Int((Double(celsius) * 9 / 5 + 32).rounded())
+        return "\(v)".replacingOccurrences(of: "-", with: "−")
+    }
+
+    /// 天气城市名（存中文，按界面语言显示）
+    var cityText: String { L10n.city(weatherCity) }
+
+    /// 天气小时标签：中文「07时」、日文「07時」、英文「7AM」
+    func hourText(_ label: String) -> String {
+        let digits = label.filter { $0.isNumber }
+        guard let h = Int(digits) else { return label }
+        switch languageCode {
+        case "zh": return String(format: "%02d时", h)
+        case "ja": return String(format: "%02d時", h)
+        case "en":
+            if h == 0 { return "12AM" }
+            if h < 12 { return "\(h)AM" }
+            if h == 12 { return "12PM" }
+            return "\(h - 12)PM"
+        default: return String(format: "%02d時", h)
+        }
+    }
+
+    /// 顶栏日期：中文/日文写「11月28日 星期六」「11月28日 土曜日」，其余按该语言习惯
+    private static var dateCache: (key: String, fmt: DateFormatter)?
+    func dateText(_ date: Date = Date()) -> String {
+        let key = "\(languageCode)_\(regionCode)"
+        if let c = Self.dateCache, c.key == key { return c.fmt.string(from: date) }
+        let locale = appLocale
+        let f = DateFormatter()
+        f.locale = locale
+        if languageCode == "zh" || languageCode == "ja" {
+            f.dateFormat = "M月d日 EEEE"
+        } else {
+            f.dateFormat = "EEEE, MMM d"
+        }
+        Self.dateCache = (key, f)
+        return f.string(from: date)
+    }
     @Published var aiNumCtx: Int =
         UserDefaults.standard.object(forKey: "ai.numCtx") as? Int ?? 4096
     @Published var aiTemperature: Double =
@@ -556,6 +693,33 @@ final class IslandModel: ObservableObject {
         UserDefaults.standard.object(forKey: "tune.textSize") as? Double ?? 1.0
 
     /// 实际生效的强调色（跟随封面或手动预设）
+    /// 推理强度五档，档位就是温度
+    static let reasoningTemps: [Double] = [0.10, 0.30, 0.60, 0.90, 1.20]
+    static let reasoningNames = ["Off", "Low", "Medium", "High", "Max"]
+
+    /// 当前温度落在哪一档
+    var reasoningIndex: Int {
+        var best = 0
+        for (i, v) in Self.reasoningTemps.enumerated() {
+            if abs(v - aiTemperature) < abs(Self.reasoningTemps[best] - aiTemperature) { best = i }
+        }
+        return best
+    }
+
+    func setReasoningIndex(_ i: Int) {
+        let idx = max(0, min(Self.reasoningTemps.count - 1, i))
+        aiTemperature = Self.reasoningTemps[idx]
+        UserDefaults.standard.set(aiTemperature, forKey: "ai.temperature")
+    }
+
+    /// 粗估当前对话占了多少 token（中文约两字一 token，折中按 2 字符算）
+    var chatContextTokens: Double {
+        if measuredContextTokens > 0 { return measuredContextTokens }
+        // 还没有真实用量时先估：中文约 1.3 字/token，这里取保守的 1.5 字/token
+        let chars = chatTurns.reduce(0.0) { $0 + Double($1.text.count + $1.thought.count) }
+        return chars / 1.5
+    }
+
     var effectiveAccent: Color {
         if customAccent == 0 { return accent }
         return Self.accentPresets[min(max(customAccent - 1, 0), Self.accentPresets.count - 1)]
@@ -966,6 +1130,7 @@ final class IslandModel: ObservableObject {
                 }
                 llamaConnected = true
                 llamaError = nil
+                Task { @MainActor [weak self] in await self?.ensureVisionCaps() }
             } catch {
                 llamaConnected = false
                 llamaError = "连不上 \(llamaEndpoint)"
@@ -999,14 +1164,85 @@ final class IslandModel: ObservableObject {
         guard (!text.isEmpty || !images.isEmpty), !chatBusy else { return }
         visionNotice = nil
 
+        // 有待审批的步骤：先看这句是点头还是放弃
+        if !pendingApproval.isEmpty, !text.isEmpty {
+            if ComputerControl.isApproval(text) {
+                resolveApproval()
+                return
+            }
+            if ComputerControl.isCancel(text) {
+                if pendingTicket != nil {
+                    cancelApproval()
+                } else {
+                    pendingApproval.removeAll()
+                    chatDraft = ""
+                    appendAssistant("已取消，那些动作没有执行。")
+                }
+                return
+            }
+        }
+
+        // 先自己判断：这句是要我操作电脑，还是普通聊天
+        if aiAutoControl, !text.isEmpty, !controlCheckDone {
+            // 用户这句话立刻上屏，别让人以为消息没发出去
+            chatDraft = ""
+            pendingImages.removeAll()
+            showAttachMenu = false
+            followUps.removeAll()
+            followUpsLoading = false
+            pinned = true
+            chatTurns.append(.init(role: "user", text: text, images: images))
+            // 判定在后台跑，界面上不写"正在判断"，只留一个空的回复位
+            chatTurns.append(.init(role: "assistant", text: ""))
+
+            let base = LlamaService.baseURL(llamaEndpoint)
+            let chosen = llamaModel.isEmpty ? (llamaModels.first ?? "") : llamaModel
+            chatBusy = true
+            Task {
+                var verdict = ComputerControl.ruleJudge(text)
+                // 规则已经定死要执行、且动作拆得出来，就不再多问模型
+                if !verdict.isControl || verdict.steps.isEmpty {
+                    if let base, !chosen.isEmpty,
+                       let mv = await ComputerControl.modelJudge(text, baseURL: base, model: chosen) {
+                        if mv.isControl || !verdict.isControl { verdict = mv }
+                    }
+                }
+                await MainActor.run {
+                    self.controlCheckDone = false
+                    self.chatBusy = false
+                    if verdict.isControl {
+                        self.runControl(text: text, images: images, verdict: verdict, alreadyAppended: true)
+                    } else {
+                        self.plainChat(prompt: text, images: images, alreadyAppended: true)
+                    }
+                }
+            }
+            return
+        }
+        controlCheckDone = false
+
         // 只发图不打字时给一句默认问法，避免空 prompt
         let prompt = text.isEmpty ? "看看这张图，你看到什么？" : text
+        plainChat(prompt: prompt, images: images)
+    }
 
-        // 云端分支
+    /// 普通聊天：云端优先，否则打本机模型。带图且还没查过能力时，先问一遍 Ollama 再发
+    private func plainChat(prompt: String, images: [String], alreadyAppended: Bool = false) {
+        if images.isEmpty || visionCapsLoaded {
+            plainChatNow(prompt: prompt, images: images, alreadyAppended: alreadyAppended)
+            return
+        }
+        Task { @MainActor [weak self] in
+            await self?.ensureVisionCaps()
+            self?.plainChatNow(prompt: prompt, images: images, alreadyAppended: alreadyAppended)
+        }
+    }
+
+    private func plainChatNow(prompt: String, images: [String], alreadyAppended: Bool = false) {
         if let cloud = activeCloudProvider {
-            guard !cloud.apiKey.isEmpty else { llamaError = "先填 API Key"; return }
-            guard !cloud.model.isEmpty else { llamaError = "先选或填一个模型"; return }
-            runChat(text: prompt, images: images) { history in
+            guard !cloud.apiKey.isEmpty else { chatDraft = prompt; llamaError = "先填 API Key"; return }
+            guard !cloud.model.isEmpty else { chatDraft = prompt; llamaError = "先选或填一个模型"; return }
+            runChat(text: prompt, images: images, alreadyAppended: alreadyAppended) { history in
                 try await CloudChatService.chat(
                     provider: cloud, messages: history, temperature: self.aiTemperature,
                     onDelta: { delta in
@@ -1017,7 +1253,6 @@ final class IslandModel: ObservableObject {
             return
         }
 
-        // 本地 llama 分支
         guard let base = LlamaService.baseURL(llamaEndpoint) else { return }
         var chosen = llamaModel.isEmpty ? (llamaModels.first ?? "") : llamaModel
         guard !chosen.isEmpty else {
@@ -1025,21 +1260,24 @@ final class IslandModel: ObservableObject {
             return
         }
         // 带图但当前模型看不了图时，自动换成列表里的视觉模型，别让模型瞎编
-        if !images.isEmpty, !Self.isVisionModel(chosen) {
-            if let vision = llamaModels.first(where: { Self.isVisionModel($0) }) {
+        if !images.isEmpty, !canSeeImages(chosen) {
+            if let vision = pickVisionModel(excluding: chosen) {
                 visionNotice = "已临时改用视觉模型 \(vision)"
                 chosen = vision
             } else {
-                visionNotice = "当前模型看不了图，装一个带 vl 的模型就能识图"
+                visionNotice = "当前的模型没有视觉投影层（缺 mmproj），装一个带 vision 的模型就能识图"
             }
         }
-        runChat(text: prompt, images: images) { history in
+        runChat(text: prompt, images: images, alreadyAppended: alreadyAppended) { history in
             try await LlamaService.chat(
                 baseURL: base, model: chosen, messages: history,
                 numCtx: self.aiNumCtx, temperature: self.aiTemperature,
                 onDelta: { delta in
                     guard let idx = self.chatTurns.indices.last else { return }
                     self.chatTurns[idx].text += delta
+                },
+                onMetrics: { promptTokens, evalTokens in
+                    self.measuredContextTokens = Double(promptTokens + evalTokens)
                 },
                 onThinking: { thought in
                     guard let idx = self.chatTurns.indices.last else { return }
@@ -1050,7 +1288,207 @@ final class IslandModel: ObservableObject {
         }
     }
 
-    /// 名字里带 vl / vision / llava 的才算能看图
+    // MARK: 电脑操控
+
+    /// 判定为「要动电脑」后走这里：先写审批单，谁都没批之前一步都不执行
+    private func runControl(text: String, images: [String], verdict: ControlVerdict, alreadyAppended: Bool = false) {
+        lastControlRequest = text
+        chatDraft = ""
+        pendingImages.removeAll()
+        showAttachMenu = false
+        followUps.removeAll()
+        followUpsLoading = false
+        pinned = true
+        if alreadyAppended {
+            if let idx = chatTurns.indices.last { chatTurns[idx].text = "" }
+        } else {
+            chatTurns.append(.init(role: "user", text: text, images: images))
+            chatTurns.append(.init(role: "assistant", text: ""))
+        }
+
+        // 参数不像真命令的步骤先剔掉，免得审批单里全是废话
+        let steps = verdict.steps.filter { step in
+            switch step.action {
+            case .shell:       return ComputerControl.looksLikeCommand(step.arg)
+            case .applescript: return !step.arg.trimmingCharacters(in: .whitespaces).isEmpty
+            case .openURL:     return URL(string: step.arg)?.scheme != nil
+            case .openApp:     return !step.arg.trimmingCharacters(in: .whitespaces).isEmpty
+            default:           return true
+            }
+        }
+
+        guard !steps.isEmpty else {
+            if let idx = chatTurns.indices.last {
+                chatTurns[idx].text = "判断是要动电脑，但拿不出能执行的东西。说细点：打开哪个 App、音量调到多少、跑哪条命令。"
+            }
+            chatBusy = false
+            return
+        }
+
+        let ticket = ApprovalTicket(
+            id: ApprovalBridge.newID(),
+            createdAt: ApprovalBridge.nowText(),
+            request: text,
+            reason: verdict.reason,
+            steps: steps.map { ApprovalStep(action: $0.action.rawValue, arg: $0.arg,
+                                           intent: $0.intent, needsApproval: $0.needsApproval) },
+            status: "pending")
+        pendingTicket = ticket
+        pendingApproval = steps
+        let mdURL = ApprovalBridge.submit(ticket)
+        NotifyService.approvalPending(count: steps.count, reason: verdict.reason)
+
+        var lines: [String] = ["先没动手。我把它打算做的 \(steps.count) 步写成了审批单，等批复："]
+        for (i, s) in steps.enumerated() {
+            let arg = s.arg.isEmpty ? "" : "（参数：\(s.arg)）"
+            let need = s.needsApproval ? " · 要人手点头" : ""
+            lines.append("\(i + 1). \(s.action.title) — \(s.intent)\(arg)\(need)")
+        }
+        if let mdURL {
+            lines.append("")
+            lines.append("审批单：\(mdURL.path)")
+        }
+        lines.append("")
+        lines.append("把单子发给豆包（它能直接读这个文件夹），批了我就自动照办；在这儿回「批准」也算你本人放行，回「取消」就作废。")
+        if let idx = chatTurns.indices.last {
+            chatTurns[idx].text = lines.joined(separator: "\n")
+        }
+        chatBusy = false
+        startApprovalWatch()
+
+        // 自检用：带 --auto-approve 时自己写一份批复，走完整链路
+        if CommandLine.arguments.contains("--auto-approve") {
+            let id = ticket.id
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                ApprovalBridge.writeReply(id: id, approved: true, approver: "自检", note: L("命令行自动批准"))
+            }
+        }
+    }
+
+    /// 盯审批箱：看到批复就照办
+    private func startApprovalWatch() {
+        approvalTimer?.invalidate()
+        approvalTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                guard let ticket = self.pendingTicket else { return }
+                guard let reply = ApprovalBridge.poll(id: ticket.id) else { return }
+                self.approvalTimer?.invalidate()
+                self.approvalTimer = nil
+                self.executeTicket(ticket, reply: reply)
+            }
+        }
+    }
+
+    /// 照批复执行（不批就作废），过程另存一份 MD
+    private func executeTicket(_ ticket: ApprovalTicket, reply: ApprovalReply) {
+        pendingTicket = nil
+        pendingApproval.removeAll()
+
+        guard reply.approved else {
+            appendAssistant("「\(reply.approver)」没批：\(reply.note.isEmpty ? "没写理由" : reply.note)。单子作废，电脑一下都没动。")
+            ApprovalBridge.archive(id: ticket.id)
+            return
+        }
+
+        chatBusy = true
+        chatTurns.append(.init(role: "assistant", text: ""))
+
+        Task {
+            var done: [ControlStep] = []
+            for s in ticket.steps {
+                guard let action = ControlAction(rawValue: s.action) else { continue }
+                let step = ControlStep(action: action, arg: s.arg, intent: s.intent)
+                done.append(await ComputerControl.execute(step, approved: true))
+            }
+            await MainActor.run {
+                let verdict = ControlVerdict(isControl: true, confidence: 1,
+                                             reason: "批复：\(reply.approver)", steps: done)
+                let url = ComputerControl.writeReport(request: ticket.request, verdict: verdict,
+                                                      steps: done, pending: [],
+                                                      note: "\(reply.approver) 批复通过，已执行")
+                var lines: [String] = ["\(reply.approver) 批了，照单执行："]
+                for (i, s) in done.enumerated() {
+                    let mark = s.ok == true ? "✅" : "❌"
+                    lines.append("\(i + 1). \(mark) \(s.intent)\(s.ok == true ? "" : "：\(s.output ?? "没跑成")")")
+                }
+                if let url {
+                    lines.append("")
+                    lines.append("过程 MD：\(url.path)")
+                }
+                if let idx = chatTurns.indices.last {
+                    chatTurns[idx].text = lines.joined(separator: "\n")
+                }
+                chatBusy = false
+                ApprovalBridge.archive(id: ticket.id)
+                collapseIfIdleAndAway()
+            }
+        }
+    }
+
+    /// 用户在本地点「批准」：当成一份本人批复
+    private func resolveApproval() {
+        guard let ticket = pendingTicket else { return }
+        chatDraft = ""
+        approvalTimer?.invalidate()
+        approvalTimer = nil
+        executeTicket(ticket, reply: ApprovalReply(id: ticket.id, approved: true,
+                                                   approver: "用户本人", note: L("聊天里点了批准"),
+                                                   issuedAt: ApprovalBridge.nowText()))
+    }
+
+    /// 用户在本地点「取消」：写一份驳回批复，单子归档
+    private func cancelApproval() {
+        guard let ticket = pendingTicket else { return }
+        chatDraft = ""
+        approvalTimer?.invalidate()
+        approvalTimer = nil
+        executeTicket(ticket, reply: ApprovalReply(id: ticket.id, approved: false,
+                                                   approver: "用户本人", note: L("聊天里取消了"),
+                                                   issuedAt: ApprovalBridge.nowText()))
+    }
+
+    private func appendAssistant(_ text: String) {
+        chatTurns.append(.init(role: "assistant", text: text))
+    }
+
+    /// 逐个问 Ollama：这个模型带不带 vision
+    func ensureVisionCaps(force: Bool = false) async {
+        if visionCapsLoaded && !force { return }
+        guard let base = LlamaService.baseURL(llamaEndpoint) else { return }
+        let models = llamaModels.isEmpty ? ((try? await LlamaService.models(baseURL: base)) ?? []) : llamaModels
+        guard !models.isEmpty else { return }
+        var found: Set<String> = []
+        await withTaskGroup(of: (String, Bool).self) { group in
+            for m in models {
+                group.addTask {
+                    let caps = (try? await LlamaService.capabilities(baseURL: base, model: m)) ?? []
+                    return (m, caps.contains("vision"))
+                }
+            }
+            for await (name, ok) in group where ok { found.insert(name) }
+        }
+        visionModels = found
+        visionCapsLoaded = true
+    }
+
+    /// 这个模型能不能看图：能力表拉到就以能力表为准，没拉到才退回按名字猜
+    func canSeeImages(_ name: String) -> Bool {
+        visionCapsLoaded ? visionModels.contains(name) : Self.isVisionModel(name)
+    }
+
+    /// 挑一个能看图的模型：优先名字带 vl 的专用视觉模型
+    private func pickVisionModel(excluding chosen: String) -> String? {
+        let candidates: [String]
+        if visionCapsLoaded {
+            candidates = llamaModels.filter { visionModels.contains($0) && $0 != chosen }
+        } else {
+            candidates = llamaModels.filter { Self.isVisionModel($0) && $0 != chosen }
+        }
+        return candidates.first { $0.lowercased().contains("vl") } ?? candidates.first
+    }
+
+    /// 名字里带 vl / vision / llava 的才算能看图（拿不到 capabilities 时的兜底）
     static func isVisionModel(_ name: String) -> Bool {
         let lower = name.lowercased()
         // gemma3/4 这类本身也带视觉，一并算进去，免得误报"看不了图"
@@ -1075,6 +1513,7 @@ final class IslandModel: ObservableObject {
 
     /// 聊天的公共流程：追加用户/助手占位、构造历史、执行请求闭包并处理状态
     private func runChat(text: String, images: [String] = [],
+                         alreadyAppended: Bool = false,
                          request: @escaping ([ChatMessage]) async throws -> Void) {
         chatDraft = ""
         pendingImages.removeAll()
@@ -1083,35 +1522,75 @@ final class IslandModel: ObservableObject {
         followUpsLoading = false
         chatBusy = true
         pinned = true
-        chatTurns.append(.init(role: "user", text: text, images: images))
-        chatTurns.append(.init(role: "assistant", text: ""))
+        if alreadyAppended {
+            // 这条用户消息判定前已经上屏了，把「正在判断」那行换成空的回复位
+            if let idx = chatTurns.indices.last { chatTurns[idx].text = "" }
+        } else {
+            chatTurns.append(.init(role: "user", text: text, images: images))
+            chatTurns.append(.init(role: "assistant", text: ""))
+        }
         let history = buildHistory()
+        lastFailed = nil
+        chatCanRetry = false
+        measuredContextTokens = 0
 
-        Task {
+        let task = Task { [weak self] in
+            guard let self else { return }
+            var failure: String?
             do {
                 try await request(history)
-                llamaConnected = true
-                llamaError = nil
+                self.llamaConnected = true
+                self.llamaError = nil
             } catch {
-                llamaConnected = false
-                llamaError = error.localizedDescription
-                if let idx = chatTurns.indices.last, chatTurns[idx].text.isEmpty {
-                    chatTurns[idx].text = "（没有拿到回复）"
+                let cancelled = Task.isCancelled
+                    || (error as? URLError)?.code == .cancelled
+                if !cancelled {
+                    self.llamaConnected = false
+                    self.llamaError = error.localizedDescription
+                }
+                failure = cancelled ? "（已停止生成）" : "（生成失败：\(error.localizedDescription)）"
+            }
+
+            if let idx = self.chatTurns.indices.last {
+                self.chatTurns[idx].failed = (failure != nil)
+                if self.chatTurns[idx].text.isEmpty, let failure {
+                    self.chatTurns[idx].text = failure
                 }
             }
-            chatBusy = false
+            if failure != nil {
+                // 留一份原样的请求，气泡上的「重试」直接重放，不再插一条新的用户消息
+                self.lastFailed = (text, images, request)
+                self.chatCanRetry = true
+            } else {
+                self.chatCanRetry = false
+            }
+            self.chatBusy = false
+            self.chatTask = nil
+            self.persistChatSoon()
 
             // 回复落地后再生成追问，失败静默
-            let answer = chatTurns.last?.text ?? ""
-            if !answer.isEmpty, !answer.hasPrefix("（") {
-                followUpsLoading = true
-                let items = await makeFollowUps(question: text, answer: answer)
+            let answer = self.chatTurns.last?.text ?? ""
+            if failure == nil, !answer.isEmpty, !answer.hasPrefix("（") {
+                self.followUpsLoading = true
+                let items = await self.makeFollowUps(question: text, answer: answer)
                 // 期间若用户又发了新消息，就别把旧追问贴上去
-                if chatTurns.last?.text == answer, !chatBusy { followUps = items }
-                followUpsLoading = false
+                if self.chatTurns.last?.text == answer, !self.chatBusy { self.followUps = items }
+                self.followUpsLoading = false
             }
-            collapseIfIdleAndAway()
+            self.collapseIfIdleAndAway()
         }
+        chatTask = task
+    }
+
+    /// 停止当前生成（气泡保留已生成的部分，可重试）
+    func stopChat() {
+        chatTask?.cancel()
+    }
+
+    /// 重试上一次失败的请求
+    func retryLast() {
+        guard let last = lastFailed, !chatBusy else { return }
+        runChat(text: last.text, images: last.images, alreadyAppended: true, request: last.request)
     }
 
     /// 组历史：system 里带灵动岛实时数据；只有最新一轮保留图片，旧的用占位文字省 token
@@ -1135,11 +1614,13 @@ final class IslandModel: ObservableObject {
     /// 把灵动岛里的东西读成一段话塞进 system：问待办/笔记/暂存/剪贴板/计时器都能直接答
     func islandContextSystem() -> String {
         var parts: [String] = []
-        parts.append("你是「灵动岛」这个 Mac 顶部小工具内置的随身助理。回答用中文，短句，默认控制在 100 字内，除非用户要求展开。")
+        let answerLang = languageCode == "zh" ? "中文"
+            : (Locale(identifier: appLocale.identifier).localizedString(forLanguageCode: languageCode) ?? "中文")
+        parts.append("你是「灵动岛」这个 Mac 顶部小工具内置的随身助理。回答用\(answerLang)，短句，默认控制在 100 字内，除非用户要求展开。")
         parts.append("下面是你现在能直接看到的、用户灵动岛里的实时数据。用户问起这些内容时，直接依据数据回答，不要说看不到，也不要编造数据里没有的东西。")
 
         let now = DateFormatter()
-        now.locale = Locale(identifier: "zh_CN")
+        now.locale = appLocale
         now.dateFormat = "M月d日 EEEE HH:mm"
         parts.append("现在：" + now.string(from: Date()))
 
@@ -1190,7 +1671,7 @@ final class IslandModel: ObservableObject {
 
         // 天气
         if let w = weather, !w.city.isEmpty {
-            parts.append("天气：\(w.city) \(w.temp)°，今天 \(w.low)°~\(w.high)°")
+            parts.append("天气：\(w.city) \(tempValue(w.temp))\(tempUnitSymbol)，今天 \(tempValue(w.low))~\(tempValue(w.high))\(tempUnitSymbol)")
         }
 
         parts.append("用户可能在对话里发图片，先读懂图里的文字和界面再回答。")
@@ -1301,7 +1782,89 @@ final class IslandModel: ObservableObject {
     }
 
     func clearChat() {
+        chatTask?.cancel()
+        chatTurnDown()
         chatTurns.removeAll()
+        lastFailed = nil
+        chatCanRetry = false
+        measuredContextTokens = 0
+        persistChatSoon()
+    }
+
+    private func chatTurnDown() {
+        chatBusy = false
+        followUps.removeAll()
+        followUpsLoading = false
+    }
+
+    // MARK: - 聊天记录落盘
+
+    private static var chatFileURL: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("DynamicIsland", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("chat.json")
+    }
+
+    private var chatSaveWork: DispatchWorkItem?
+
+    /// 聊天变动后延迟落盘，避免每个流式 token 都写一次
+    func persistChatSoon() {
+        chatSaveWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.saveChatNow() }
+        chatSaveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
+    }
+
+    private func saveChatNow() {
+        // 只留最近 40 条；图片的 base64 太大，进盘时换成一句占位
+        let keep = chatTurns.suffix(40).map { turn -> ChatTurn in
+            var t = turn
+            if !t.images.isEmpty {
+                t.text = "〔用户发过一张图片〕\n" + t.text
+                t.images = []
+            }
+            return t
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        guard let data = try? encoder.encode(Array(keep)) else { return }
+        try? data.write(to: Self.chatFileURL, options: .atomic)
+    }
+
+    private func loadChatHistory() {
+        guard let data = try? Data(contentsOf: Self.chatFileURL),
+              let saved = try? JSONDecoder().decode([ChatTurn].self, from: data),
+              !saved.isEmpty else { return }
+        chatTurns = saved
+    }
+
+    /// 新对话：把当前这轮收进历史，清空界面
+    func startNewChat() {
+        guard !chatBusy else { return }
+        chatTask?.cancel()
+        chatTurnDown()
+        chatTurns.removeAll()
+        lastFailed = nil
+        chatCanRetry = false
+        measuredContextTokens = 0
+        persistChatSoon()
+    }
+
+    // MARK: - 图片拖入
+
+    /// 把拖进面板的图片加进待发送列表（最多 3 张）
+    func addImages(from providers: [NSItemProvider]) {
+        let slots = max(0, 3 - pendingImages.count)
+        guard slots > 0 else { return }
+        for provider in providers.prefix(slots) {
+            guard provider.canLoadObject(ofClass: NSImage.self) else { continue }
+            provider.loadObject(ofClass: NSImage.self) { [weak self] obj, _ in
+                guard let image = obj as? NSImage,
+                      let dataURL = ChatImage.dataURL(from: image) else { return }
+                DispatchQueue.main.async { self?.appendPendingImage(dataURL) }
+            }
+        }
     }
 
     // MARK: - 云端服务商管理
@@ -1468,13 +2031,20 @@ final class IslandModel: ObservableObject {
     // MARK: - 系统状态
 
     func refreshStats() {
-        cpu = SystemStats.shared.cpuUsage()
-        memory = SystemStats.shared.memoryUsage()
-        diskFree = SystemStats.shared.diskFree()
+        // 数值没变就不赋值：这几个 @Published 一赋值就会把整个岛重算一遍，
+        // 每秒白刷 5 次正是桌宠偶发掉一帧的来源之一
+        let newCPU = SystemStats.shared.cpuUsage()
+        if abs(newCPU - cpu) > 0.005 { cpu = newCPU }
+        let newMem = SystemStats.shared.memoryUsage()
+        if abs(newMem - memory) > 0.005 { memory = newMem }
+        let newDisk = SystemStats.shared.diskFree()
+        if newDisk != diskFree { diskFree = newDisk }
 
         NetworkStats.shared.sample()
-        netDown = NetworkStats.pretty(NetworkStats.shared.downPerSec)
-        netUp = NetworkStats.pretty(NetworkStats.shared.upPerSec)
+        let nd = NetworkStats.pretty(NetworkStats.shared.downPerSec)
+        if nd != netDown { netDown = nd }
+        let nu = NetworkStats.pretty(NetworkStats.shared.upPerSec)
+        if nu != netUp { netUp = nu }
     }
 
     /// 快捷指令：{clip} 自动带入剪贴板正文，没有内容就用指令原样问
@@ -1751,6 +2321,8 @@ final class IslandModel: ObservableObject {
         d.set(weatherCity, forKey: "weather.city")
         d.set(weatherLat, forKey: "weather.lat")
         d.set(weatherLon, forKey: "weather.lon")
+        d.set(regionCode, forKey: "locale.region")
+        d.set(languageCode, forKey: "locale.lang")
         d.set(aiNumCtx, forKey: "ai.numCtx")
         d.set(aiTemperature, forKey: "ai.temperature")
         d.set(quickPrompts, forKey: "ai.quickPrompts")

@@ -37,9 +37,9 @@ final class PetRoster: ObservableObject {
     }
 
     static func title(of role: String) -> String {
-        if role == "main" { return "主角色" }
+        if role == "main" { return L("主角色") }
         if let n = Int(role.replacingOccurrences(of: "role", with: "")) {
-            return "角色 \(n)"
+            return L("角色") + " \(n)"
         }
         return role
     }

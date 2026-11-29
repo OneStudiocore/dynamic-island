@@ -58,7 +58,7 @@ final class SettingsWindowController {
                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                          backing: .buffered,
                          defer: false)
-        w.title = "灵动岛设置"
+        w.title = L("灵动岛设置")
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
         w.isMovableByWindowBackground = true
@@ -87,17 +87,17 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .general: return "通用"
-        case .tuning: return "精细调节"
-        case .appearance: return "外观与尺寸"
-        case .tabs: return "页签"
-        case .toolbar: return "顶部工具栏"
-        case .widgets: return "主页组件"
-        case .pet: return "桌宠"
-        case .ai: return "本地 AI"
-        case .cloudAI: return "云端 AI"
-        case .storage: return "笔记与暂存"
-        case .about: return "关于"
+        case .general: return L("通用")
+        case .tuning: return L("精细调节")
+        case .appearance: return L("外观与尺寸")
+        case .tabs: return L("页签")
+        case .toolbar: return L("顶部工具栏")
+        case .widgets: return L("主页组件")
+        case .pet: return L("桌宠")
+        case .ai: return L("本地 AI")
+        case .cloudAI: return L("云端 AI")
+        case .storage: return L("笔记与暂存")
+        case .about: return L("关于")
         }
     }
 
@@ -176,7 +176,7 @@ struct SettingsView: View {
                 Image(systemName: "capsule.portrait.fill")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(.white.opacity(0.8))
-                Text("灵动岛")
+                Text(L("灵动岛"))
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(.white.opacity(0.85))
             }
@@ -225,7 +225,7 @@ struct SettingsView: View {
             Spacer()
 
             Button(action: onClose) {
-                Text("关闭")
+                Text(L("关闭"))
                     .font(.system(size: 11))
                     .foregroundColor(.white.opacity(0.4))
                     .padding(.horizontal, 4)
@@ -389,7 +389,7 @@ struct TuningPage: View {
 
     // MARK: 强调色
     private var accentCard: some View {
-        SettingsCard(title: "强调色") {
+        SettingsCard(title: L("强调色")) {
             HStack(spacing: 9) {
                 accentDot(index: 0, color: model.accent)
                 ForEach(Array(IslandModel.accentPresets.enumerated()), id: \.offset) { idx, color in
@@ -406,23 +406,23 @@ struct TuningPage: View {
             .overlay(Circle().strokeBorder(.white, lineWidth: model.customAccent == index ? 2 : 0))
             .overlay(Circle().strokeBorder(.black.opacity(0.35), lineWidth: 0.5))
             .onTapGesture { model.customAccent = index }
-            .accessibilityLabel(index == 0 ? "跟随封面" : "预设强调色 \(index)")
+            .accessibilityLabel(index == 0 ? L("跟随封面") : L("预设强调色") + " \(index)")
     }
 
     // MARK: 玻璃与光影
     private var lightCard: some View {
-        SettingsCard(title: "玻璃与光影") {
+        SettingsCard(title: L("玻璃与光影")) {
             VStack(spacing: 12) {
-                SliderRow(label: "阴影强度", value: model.shadowStrength, range: 0...1, format: "%.2f") {
+                SliderRow(label: L("阴影强度"), value: model.shadowStrength, range: 0...1, format: "%.2f") {
                     model.shadowStrength = $0
                 }
-                SliderRow(label: "边缘描边亮度", value: model.rimBrightness, range: 0...1, format: "%.2f") {
+                SliderRow(label: L("边缘描边亮度"), value: model.rimBrightness, range: 0...1, format: "%.2f") {
                     model.rimBrightness = $0
                 }
-                SliderRow(label: "顶部高光强度", value: model.sheenStrength, range: 0...1, format: "%.2f") {
+                SliderRow(label: L("顶部高光强度"), value: model.sheenStrength, range: 0...1, format: "%.2f") {
                     model.sheenStrength = $0
                 }
-                SliderRow(label: "面板不透明度", value: model.panelOpacity, range: 0.5...1.0, format: "%.2f") {
+                SliderRow(label: L("面板不透明度"), value: model.panelOpacity, range: 0.5...1.0, format: "%.2f") {
                     model.panelOpacity = $0
                 }
             }
@@ -431,39 +431,39 @@ struct TuningPage: View {
 
     // MARK: 动效与字号
     private var motionCard: some View {
-        SettingsCard(title: "动效与字号") {
+        SettingsCard(title: L("动效与字号")) {
             VStack(spacing: 12) {
-                SliderRow(label: "动画速度", value: model.animationSpeed, range: 0.5...1.5, format: "%.2f×") {
+                SliderRow(label: L("动画速度"), value: model.animationSpeed, range: 0.5...1.5, format: "%.2f×") {
                     model.animationSpeed = $0
                 }
-                ToggleRow(label: "减弱动态效果", hint: "用短时长线性过渡替代弹性动画",
+                ToggleRow(label: L("减弱动态效果"), hint: L("用短时长线性过渡替代弹性动画"),
                           isOn: model.reduceMotion) { model.reduceMotion = $0 }
-                menuPicker(label: "收起态圆角",
+                menuPicker(label: L("收起态圆角"),
                            selection: Binding(get: { model.compactRoundStyle },
                                               set: { model.compactRoundStyle = $0 }),
-                           options: [(0, "全圆"), (1, "连续圆角")])
-                menuPicker(label: "字体大小",
+                           options: [(0, L("全圆")), (1, L("连续圆角"))])
+                menuPicker(label: L("字体大小"),
                            selection: Binding(get: { model.textSizeBase },
                                               set: { model.textSizeBase = $0 }),
-                           options: [(0.9, "小"), (1.0, "标准"), (1.15, "大")])
+                           options: [(0.9, L("小")), (1.0, L("标准")), (1.15, L("大"))])
             }
         }
     }
 
     // MARK: 悬停与窗口
     private var windowCard: some View {
-        SettingsCard(title: "悬停与窗口") {
+        SettingsCard(title: L("悬停与窗口")) {
             VStack(spacing: 12) {
-                ToggleRow(label: "显示菜单栏图标", isOn: model.showMenuBarIcon) {
+                ToggleRow(label: L("显示菜单栏图标"), isOn: model.showMenuBarIcon) {
                     model.showMenuBarIcon = $0
                 }
-                ToggleRow(label: "点击岛外自动收起", isOn: model.clickOutsideCollapse) {
+                ToggleRow(label: L("点击岛外自动收起"), isOn: model.clickOutsideCollapse) {
                     model.clickOutsideCollapse = $0
                 }
-                SliderRow(label: "悬停展开延迟", value: model.hoverExpandDelay, range: 0...0.6, format: "%.2f 秒") {
+                SliderRow(label: L("悬停展开延迟"), value: model.hoverExpandDelay, range: 0...0.6, format: "%.2f " + L("秒")) {
                     model.hoverExpandDelay = $0
                 }
-                SliderRow(label: "收起延迟", value: model.collapseDelay, range: 0.2...1.5, format: "%.2f 秒") {
+                SliderRow(label: L("收起延迟"), value: model.collapseDelay, range: 0.2...1.5, format: "%.2f " + L("秒")) {
                     model.collapseDelay = $0
                 }
             }
@@ -472,21 +472,21 @@ struct TuningPage: View {
 
     // MARK: 剪贴板与番茄钟
     private var clipPomoCard: some View {
-        SettingsCard(title: "剪贴板与番茄钟") {
+        SettingsCard(title: L("剪贴板与番茄钟")) {
             VStack(spacing: 12) {
-                SliderRow(label: "剪贴板历史条数",
-                          value: Double(model.clipboardMaxCount), range: 3...20, format: "%.0f 条") {
+                SliderRow(label: L("剪贴板历史条数"),
+                          value: Double(model.clipboardMaxCount), range: 3...20, format: "%.0f " + L("条")) {
                     model.clipboardMaxCount = Int($0)
                 }
-                ToggleRow(label: "剪贴板自动去重", isOn: model.clipboardDedup) {
+                ToggleRow(label: L("剪贴板自动去重"), isOn: model.clipboardDedup) {
                     model.clipboardDedup = $0
                 }
-                SliderRow(label: "番茄钟默认专注",
-                          value: model.pomodoroDefaultMinutes, range: 5...60, format: "%.0f 分") {
+                SliderRow(label: L("番茄钟默认专注"),
+                          value: model.pomodoroDefaultMinutes, range: 5...60, format: "%.0f " + L("分")) {
                     model.pomodoroDefaultMinutes = $0
                 }
-                SliderRow(label: "短休息时长",
-                          value: model.pomodoroBreakMinutes, range: 1...20, format: "%.0f 分") {
+                SliderRow(label: L("短休息时长"),
+                          value: model.pomodoroBreakMinutes, range: 1...20, format: "%.0f " + L("分")) {
                     model.pomodoroBreakMinutes = $0
                 }
             }
@@ -495,31 +495,31 @@ struct TuningPage: View {
 
     // MARK: 提示音与单位
     private var soundUnitCard: some View {
-        SettingsCard(title: "提示音与单位") {
+        SettingsCard(title: L("提示音与单位")) {
             VStack(spacing: 12) {
-                ToggleRow(label: "计时结束播放提示音", isOn: model.timerSoundEnabled) {
+                ToggleRow(label: L("计时结束播放提示音"), isOn: model.timerSoundEnabled) {
                     model.timerSoundEnabled = $0
                 }
-                menuPicker(label: "提示音",
+                menuPicker(label: L("提示音"),
                            selection: Binding(get: { model.timerSoundName },
                                               set: { model.timerSoundName = $0 }),
                            options: IslandModel.timerSoundOptions.map { ($0, $0) })
-                ToggleRow(label: "音量 HUD 显示百分比", isOn: model.volumeShowPercent) {
+                ToggleRow(label: L("音量 HUD 显示百分比"), isOn: model.volumeShowPercent) {
                     model.volumeShowPercent = $0
                 }
-                menuPicker(label: "温度单位",
+                menuPicker(label: L("温度单位"),
                            selection: Binding(get: { model.temperatureUnit },
                                               set: { model.temperatureUnit = $0 }),
-                           options: [(0, "摄氏度 °C"), (1, "华氏度 °F")])
-                ToggleRow(label: "使用 24 小时制", isOn: model.use24Hour) {
+                           options: [(0, L("摄氏度 °C")), (1, L("华氏度 °F"))])
+                ToggleRow(label: L("使用 24 小时制"), isOn: model.use24Hour) {
                     model.use24Hour = $0
                 }
-                SliderRow(label: "天气自动刷新间隔",
-                          value: Double(model.weatherRefreshMinutes), range: 15...120, format: "%.0f 分") {
+                SliderRow(label: L("天气自动刷新间隔"),
+                          value: Double(model.weatherRefreshMinutes), range: 15...120, format: "%.0f " + L("分")) {
                     model.weatherRefreshMinutes = Int($0)
                 }
-                SliderRow(label: "AI 保留对话轮数",
-                          value: Double(model.aiHistoryTurns), range: 2...20, format: "%.0f 轮") {
+                SliderRow(label: L("AI 保留对话轮数"),
+                          value: Double(model.aiHistoryTurns), range: 2...20, format: "%.0f " + L("轮")) {
                     model.aiHistoryTurns = Int($0)
                 }
             }
@@ -547,17 +547,17 @@ struct GeneralPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SettingsCard(title: "启动") {
-                ToggleRow(label: "开机自动启动",
-                          hint: "登录 Mac 时自动打开灵动岛，不用每次手动开",
+            SettingsCard(title: L("启动")) {
+                ToggleRow(label: L("开机自动启动"),
+                          hint: L("登录 Mac 时自动打开灵动岛，不用每次手动开"),
                           isOn: model.launchAtLogin) { on in
                     model.setLaunchAtLogin(on)
                 }
             }
 
-            SettingsCard(title: "全局快捷键") {
-                ToggleRow(label: "启用全局快捷键",
-                          hint: "在任何 App 里按一下，都能唤起或收起灵动岛",
+            SettingsCard(title: L("全局快捷键")) {
+                ToggleRow(label: L("启用全局快捷键"),
+                          hint: L("在任何 App 里按一下，都能唤起或收起灵动岛"),
                           isOn: model.hotKeyEnabled) { on in
                     model.hotKeyEnabled = on
                     model.saveSettings()
@@ -592,33 +592,33 @@ struct GeneralPage: View {
                 .opacity(model.hotKeyEnabled ? 1 : 0.4)
             }
 
-            SettingsCard(title: "专注模式") {
-                ToggleRow(label: "全屏 App 时自动隐藏",
-                          hint: "看视频、演示或全屏工作时，灵动岛自动淡出，不挡内容",
+            SettingsCard(title: L("专注模式")) {
+                ToggleRow(label: L("全屏 App 时自动隐藏"),
+                          hint: L("看视频、演示或全屏工作时，灵动岛自动淡出，不挡内容"),
                           isOn: model.hideOnFullScreen) { on in
                     model.hideOnFullScreen = on
                     model.saveSettings()
                 }
-                ToggleRow(label: "全屏时快速双击 Shift 呼出",
-                          hint: "全屏里岛已隐藏，连按两下 Shift 也能把它叫出来；首次使用需在系统设置里允许「输入监控」",
+                ToggleRow(label: L("全屏时快速双击 Shift 呼出"),
+                          hint: L("全屏里岛已隐藏，连按两下 Shift 也能把它叫出来；首次使用需在系统设置里允许「输入监控」"),
                           isOn: model.peekOnFullScreen) { on in
                     model.peekOnFullScreen = on
                     model.saveSettings()
                 }
-                ToggleRow(label: "免打扰时段",
-                          hint: "时段内不自动弹出音量、剪贴板、计时提示",
+                ToggleRow(label: L("免打扰时段"),
+                          hint: L("时段内不自动弹出音量、剪贴板、计时提示"),
                           isOn: model.dndScheduleEnabled) { on in
                     model.dndScheduleEnabled = on
                     model.saveSettings()
                 }
                 HStack(spacing: 10) {
-                    hourPicker(title: "开始", selection: Binding(
+                    hourPicker(title: L("开始"), selection: Binding(
                         get: { model.dndStartHour },
                         set: { model.dndStartHour = $0; model.saveSettings() }))
-                    Text("到")
+                    Text(L("到"))
                         .font(.system(size: 10))
                         .foregroundColor(.white.opacity(0.5))
-                    hourPicker(title: "结束", selection: Binding(
+                    hourPicker(title: L("结束"), selection: Binding(
                         get: { model.dndEndHour },
                         set: { model.dndEndHour = $0; model.saveSettings() }))
                     Spacer()
@@ -627,44 +627,44 @@ struct GeneralPage: View {
                 .disabled(!model.dndScheduleEnabled)
             }
 
-            SettingsCard(title: "提示 HUD") {
-                ToggleRow(label: "音量提示", hint: "调整音量时在顶部弹出",
+            SettingsCard(title: L("提示 HUD")) {
+                ToggleRow(label: L("音量提示"), hint: L("调整音量时在顶部弹出"),
                           isOn: model.showVolumeHUD) { on in
                     model.showVolumeHUD = on; model.saveSettings() }
-                ToggleRow(label: "剪贴板提示", hint: "复制新内容时在顶部弹出",
+                ToggleRow(label: L("剪贴板提示"), hint: L("复制新内容时在顶部弹出"),
                           isOn: model.showClipboardHUD) { on in
                     model.showClipboardHUD = on; model.saveSettings() }
-                ToggleRow(label: "计时结束提示",
-                          hint: "倒计时归零后在顶部弹出（提示音不受影响）",
+                ToggleRow(label: L("计时结束提示"),
+                          hint: L("倒计时归零后在顶部弹出（提示音不受影响）"),
                           isOn: model.showTimerHUD) { on in
                     model.showTimerHUD = on; model.saveSettings() }
-                SliderRow(label: "停留时长", hint: "提示在屏幕上停留多久",
-                          value: model.hudDuration, range: 0.8...4.0, format: "%.1f 秒") { v in
+                SliderRow(label: L("停留时长"), hint: L("提示在屏幕上停留多久"),
+                          value: model.hudDuration, range: 0.8...4.0, format: "%.1f " + L("秒")) { v in
                     model.hudDuration = v; model.saveSettings() }
             }
 
-            SettingsCard(title: "健康提醒") {
-                ToggleRow(label: "喝水提醒", hint: "每隔一段时间提醒你喝水",
+            SettingsCard(title: L("健康提醒")) {
+                ToggleRow(label: L("喝水提醒"), hint: L("每隔一段时间提醒你喝水"),
                           isOn: model.waterReminderOn) { on in
                     model.setWaterReminder(on: on) }
-                SliderRow(label: "喝水间隔", hint: "两次喝水提醒之间的时间",
+                SliderRow(label: L("喝水间隔"), hint: L("两次喝水提醒之间的时间"),
                           value: model.waterReminderInterval, range: 30...180,
-                          format: "%.0f 分钟") { v in
+                          format: "%.0f " + L("分钟")) { v in
                     model.setWaterInterval(v) }
                 .opacity(model.waterReminderOn ? 1 : 0.4)
-                ToggleRow(label: "久坐提醒", hint: "长时间没活动时提醒你起身",
+                ToggleRow(label: L("久坐提醒"), hint: L("长时间没活动时提醒你起身"),
                           isOn: model.sedentaryReminderOn) { on in
                     model.setSedentaryReminder(on: on) }
-                SliderRow(label: "久坐间隔", hint: "多久没活动就提醒",
+                SliderRow(label: L("久坐间隔"), hint: L("多久没活动就提醒"),
                           value: model.sedentaryReminderInterval, range: 25...120,
-                          format: "%.0f 分钟") { v in
+                          format: "%.0f " + L("分钟")) { v in
                     model.setSedentaryInterval(v) }
                 .opacity(model.sedentaryReminderOn ? 1 : 0.4)
             }
 
-            SettingsCard(title: "顶部形态") {
-                ToggleRow(label: "改为刘海",
-                          hint: "打开：按刘海适配，内容向下多让一行半；关闭：按灵动岛适配，让一行",
+            SettingsCard(title: L("顶部形态")) {
+                ToggleRow(label: L("改为刘海"),
+                          hint: L("打开：按刘海适配，内容向下多让一行半；关闭：按灵动岛适配，让一行"),
                           isOn: model.forceNotchMode) { on in
                     model.setForceNotch(on) }
                 Text(currentFormText)
@@ -676,9 +676,9 @@ struct GeneralPage: View {
 
     private var currentFormText: String {
         switch model.effectiveDeviceKind {
-        case .standard: return "当前生效：普通 Mac（无顶部遮挡）"
-        case .notch: return "当前生效：刘海屏，避让 \(String(format: "%.0f", model.notchClearance))px"
-        case .dynamicIsland: return "当前生效：灵动岛，避让 \(String(format: "%.0f", model.notchClearance))px"
+        case .standard: return L("当前生效：普通 Mac（无顶部遮挡）")
+        case .notch: return L("当前生效：刘海屏，避让") + " \(String(format: "%.0f", model.notchClearance))px"
+        case .dynamicIsland: return L("当前生效：灵动岛，避让") + " \(String(format: "%.0f", model.notchClearance))px"
         }
     }
 
@@ -706,61 +706,61 @@ struct AppearancePage: View {
         VStack(alignment: .leading, spacing: 14) {
             preview
 
-            SettingsCard(title: "尺寸") {
-                SliderRow(label: "面板宽度", hint: "基准宽度，启动台 +156、AI +116 在此基础上加宽",
+            SettingsCard(title: L("尺寸")) {
+                SliderRow(label: L("面板宽度"), hint: L("基准宽度，启动台 +156、AI +116 在此基础上加宽"),
                           value: model.panelWidth, range: 340...560, format: "%.0f pt") { v in
                     model.panelWidth = v
                     model.saveSettings()
                 }
-                SliderRow(label: "展开尺寸", hint: "所有展开面板整体放大 / 缩小，1.00 为默认",
+                SliderRow(label: L("展开尺寸"), hint: L("所有展开面板整体放大 / 缩小，1.00 为默认"),
                           value: model.panelScale, range: 0.85...1.25, format: "×%.2f") { v in
                     model.panelScale = v
                     model.saveSettings()
                 }
-                SliderRow(label: "面板圆角", hint: "调小一点，边上的按钮才不会被圆角切到",
+                SliderRow(label: L("面板圆角"), hint: L("调小一点，边上的按钮才不会被圆角切到"),
                           value: model.cornerRadius, range: 10...44, format: "%.0f pt") { v in
                     model.cornerRadius = v
                     model.saveSettings()
                 }
-            SettingsCard(title: "液态玻璃") {
-                SliderRow(label: "玻璃浓度", hint: "官方 glassEffect 的 tint：越大越压暗、越像深色玻璃；越小越清透",
+            SettingsCard(title: L("液态玻璃")) {
+                SliderRow(label: L("玻璃浓度"), hint: L("官方 glassEffect 的 tint：越大越压暗、越像深色玻璃；越小越清透"),
                           value: model.glassStrength, range: 0.0...0.8, format: "%.2f") { v in
                     model.glassStrength = v
                     model.saveSettings()
                 }
             }
 
-            SettingsCard(title: "收起态（非展开）") {
-                SliderRow(label: "距屏幕顶部", hint: "小胶囊离屏幕上沿的距离",
+            SettingsCard(title: L("收起态（非展开）")) {
+                SliderRow(label: L("距屏幕顶部"), hint: L("小胶囊离屏幕上沿的距离"),
                           value: model.compactTopInset, range: 0...24, format: "%.0f pt") { v in
                     model.compactTopInset = v
                     model.saveSettings()
                 }
-                SliderRow(label: "左右长度", hint: "小胶囊的横向长度，两端留白随之变化",
+                SliderRow(label: L("左右长度"), hint: L("小胶囊的横向长度，两端留白随之变化"),
                           value: model.compactWidth, range: 120...320, format: "%.0f pt") { v in
                     model.compactWidth = v
                     model.saveSettings()
                 }
-                SliderRow(label: "厚度", hint: "小胶囊的高度，圆角自动取一半",
+                SliderRow(label: L("厚度"), hint: L("小胶囊的高度，圆角自动取一半"),
                           value: model.compactHeight, range: 24...52, format: "%.0f pt") { v in
                     model.compactHeight = v
                     model.saveSettings()
                 }
             }
 
-                SliderRow(label: "收起态比例", hint: "只影响收起的小胶囊，展开面板不变",
+                SliderRow(label: L("收起态比例"), hint: L("只影响收起的小胶囊，展开面板不变"),
                           value: model.compactRatio, range: 0.6...1.0, format: "%.0f%%", percent: true) { v in
                     model.compactRatio = v
                     model.saveSettings()
                 }
-                SliderRow(label: "玻璃浓度", hint: "展开时下半液态玻璃的 tint 强度",
+                SliderRow(label: L("玻璃浓度"), hint: L("展开时下半液态玻璃的 tint 强度"),
                           value: model.glassStrength, range: 0.0...0.6, format: "%.2f") { v in
                     model.glassStrength = v
                     model.saveSettings()
                 }
 
                 HStack(spacing: 8) {
-                    Text("当前尺寸")
+                    Text(L("当前尺寸"))
                         .font(.system(size: 11))
                         .foregroundColor(.white.opacity(0.45))
                     Spacer()
@@ -781,16 +781,16 @@ struct AppearancePage: View {
                     model.compactHeight = 36
                     model.saveSettings()
                 } label: {
-                    Text("恢复默认")
+                    Text(L("恢复默认"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundColor(Color(red: 0.45, green: 0.72, blue: 1.0))
                 }
                 .buttonStyle(.plain)
             }
 
-            SettingsCard(title: "形态") {
-                SettingRow(label: "贴顶悬浮", hint: "四角全圆，不做仿刘海") { EmptyView() }
-                SettingRow(label: "展开上半死黑", hint: "下半根据玻璃浓度渐变") { EmptyView() }
+            SettingsCard(title: L("形态")) {
+                SettingRow(label: L("贴顶悬浮"), hint: L("四角全圆，不做仿刘海")) { EmptyView() }
+                SettingRow(label: L("展开上半死黑"), hint: L("下半根据玻璃浓度渐变")) { EmptyView() }
             }
         }
     }
@@ -815,11 +815,11 @@ struct AppearancePage: View {
     private var preview: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text("预览")
+                Text(L("预览"))
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundColor(.white.opacity(0.4))
                 Spacer()
-                Text("拖动下面滑杆，这里实时变化")
+                Text(L("拖动下面滑杆，这里实时变化"))
                     .font(.system(size: 9.5))
                     .foregroundColor(.white.opacity(0.26))
             }
@@ -916,7 +916,7 @@ struct TabsPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SettingsCard(title: "显示哪些页签") {
+            SettingsCard(title: L("显示哪些页签")) {
                 ForEach(IslandPanel.allCases) { p in
                     let key = "tabs-" + p.rawValue
                     let hot = hover.key == key
@@ -932,7 +932,7 @@ struct TabsPage: View {
                             Text(p.title)
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundColor(.white.opacity(hot ? 1 : 0.85))
-                            Text(p.tall ? "加高面板" : "标准面板")
+                            Text(p.tall ? L("加高面板") : L("标准面板"))
                                 .font(.system(size: 9.5))
                                 .foregroundColor(.white.opacity(hot ? 0.55 : 0.35))
                         }
@@ -967,8 +967,8 @@ struct ToolbarPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SettingsCard(title: "第一行保留几个页签") {
-                Text("第一行是常用功能的页签，右边固定相机、设置与收起；更次要的功能都在主页小组件里。")
+            SettingsCard(title: L("第一行保留几个页签")) {
+                Text(L("第一行是常用功能的页签，右边固定相机、设置与收起；更次要的功能都在主页小组件里。"))
                     .font(.system(size: 11))
                     .foregroundColor(.white.opacity(0.45))
                     .fixedSize(horizontal: false, vertical: true)
@@ -1006,20 +1006,20 @@ struct ToolbarPage: View {
                     .foregroundColor(.white.opacity(0.35))
             }
 
-            SettingsCard(title: "顶部元素") {
-                ToggleRow(label: "显示日期",
-                          hint: "右对齐的小字日期，关掉后第一行只剩图标",
+            SettingsCard(title: L("顶部元素")) {
+                ToggleRow(label: L("显示日期"),
+                          hint: L("右对齐的小字日期，关掉后第一行只剩图标"),
                           isOn: model.showHeaderDate) { v in
                     model.showHeaderDate = v
                     model.saveSettings()
                 }
             }
 
-            SettingsCard(title: "右侧固定项") {
+            SettingsCard(title: L("右侧固定项")) {
                 HStack(spacing: 10) {
                     Image(systemName: "gearshape")
                         .foregroundColor(.white.opacity(0.45))
-                    Text("齿轮菜单：摄像头镜子 / 设置 / 退出")
+                    Text(L("齿轮菜单：摄像头镜子 / 设置 / 退出"))
                         .font(.system(size: 11))
                         .foregroundColor(.white.opacity(0.55))
                     Spacer()
@@ -1027,7 +1027,7 @@ struct ToolbarPage: View {
                 HStack(spacing: 10) {
                     Image(systemName: "xmark")
                         .foregroundColor(.white.opacity(0.45))
-                    Text("收起灵动岛")
+                    Text(L("收起灵动岛"))
                         .font(.system(size: 11))
                         .foregroundColor(.white.opacity(0.55))
                     Spacer()
@@ -1061,25 +1061,25 @@ struct WidgetsPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SettingsCard(title: "主页组件") {
-                Text("主页固定展示：天气、番茄钟、快速笔记、CPU/内存/磁盘、四个常用 App 入口。")
+            SettingsCard(title: L("主页组件")) {
+                Text(L("主页固定展示：天气、番茄钟、快速笔记、CPU/内存/磁盘、四个常用 App 入口。"))
                     .font(.system(size: 11))
                     .foregroundColor(.white.opacity(0.45))
             }
 
-            SettingsCard(title: "卡片里显示几条") {
-                Text("卡片高度是固定的，条数调多会挤，1–4 条之间比较稳。")
+            SettingsCard(title: L("卡片里显示几条")) {
+                Text(L("卡片高度是固定的，条数调多会挤，1–4 条之间比较稳。"))
                     .font(.system(size: 11))
                     .foregroundColor(.white.opacity(0.45))
 
-                countRow("待办", value: model.todoVisibleCount) { model.todoVisibleCount = $0 }
-                countRow("最近笔记", value: model.noteVisibleCount) { model.noteVisibleCount = $0 }
-                countRow("文件暂存", value: model.fileVisibleCount) { model.fileVisibleCount = $0 }
+                countRow(L("待办"), value: model.todoVisibleCount) { model.todoVisibleCount = $0 }
+                countRow(L("最近笔记"), value: model.noteVisibleCount) { model.noteVisibleCount = $0 }
+                countRow(L("文件暂存"), value: model.fileVisibleCount) { model.fileVisibleCount = $0 }
             }
 
-            SettingsCard(title: "天气") {
+            SettingsCard(title: L("天气")) {
                 HStack(spacing: 10) {
-                    TextField("城市名（仅显示用）", text: Binding(
+                    TextField(L("城市名（仅显示用）"), text: Binding(
                         get: { model.weatherCity }, set: { model.weatherCity = $0 }
                     ))
                     .textFieldStyle(.plain)
@@ -1088,7 +1088,7 @@ struct WidgetsPage: View {
                     .padding(6)
                     .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.07)))
 
-                    TextField("纬度", value: Binding(
+                    TextField(L("纬度"), value: Binding(
                         get: { model.weatherLat }, set: { model.weatherLat = $0 }
                     ), format: .number)
                     .textFieldStyle(.plain)
@@ -1098,7 +1098,7 @@ struct WidgetsPage: View {
                     .padding(6)
                     .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.07)))
 
-                    TextField("经度", value: Binding(
+                    TextField(L("经度"), value: Binding(
                         get: { model.weatherLon }, set: { model.weatherLon = $0 }
                     ), format: .number)
                     .textFieldStyle(.plain)
@@ -1108,13 +1108,13 @@ struct WidgetsPage: View {
                     .padding(6)
                     .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.07)))
 
-                    Button("应用并刷新") {
+                    Button(L("应用并刷新")) {
                         model.saveSettings()
                         model.refreshWeather()
                     }
                     .font(.system(size: 11))
                 }
-                Text("数据来自 Open-Meteo，无需 API key；沈阳默认 41.80 / 123.43")
+                Text(L("数据来自 Open-Meteo，无需 API key；沈阳默认 41.80 / 123.43"))
                     .font(.system(size: 9.5))
                     .foregroundColor(.white.opacity(0.3))
             }
@@ -1128,8 +1128,8 @@ struct AIPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SettingsCard(title: "本机后端") {
-                SettingRow(label: "接口地址", hint: "Ollama 默认 http://127.0.0.1:11434") {
+            SettingsCard(title: L("本机后端")) {
+                SettingRow(label: L("接口地址"), hint: L("Ollama 默认 http://127.0.0.1:11434")) {
                     TextField("http://127.0.0.1:11434", text: Binding(
                         get: { model.llamaEndpoint }, set: { model.llamaEndpoint = $0 }
                     ))
@@ -1141,14 +1141,14 @@ struct AIPage: View {
                     .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.07)))
                 }
 
-                SettingRow(label: "连接状态", hint: model.llamaConnected ? "已连接" : "未连接") {
+                SettingRow(label: L("连接状态"), hint: model.llamaConnected ? L("已连接") : L("未连接")) {
                     Circle()
                         .fill(model.llamaConnected ? Color.green : Color.orange)
                         .frame(width: 8, height: 8)
                 }
 
-                SettingRow(label: "刷新模型列表", hint: "当前 \(model.llamaModels.count) 个模型") {
-                    Button("刷新") {
+                SettingRow(label: L("刷新模型列表"), hint: "当前 \(model.llamaModels.count) 个模型") {
+                    Button(L("刷新")) {
                         model.saveEndpoint(model.llamaEndpoint)
                         model.refreshLlamaModels()
                     }
@@ -1156,36 +1156,36 @@ struct AIPage: View {
                 }
             }
 
-            SettingsCard(title: "生成参数") {
-                SliderRow(label: "上下文长度 num_ctx",
-                          hint: "太长会让思考型模型首字变慢",
+            SettingsCard(title: L("生成参数")) {
+                SliderRow(label: L("上下文长度 num_ctx"),
+                          hint: L("太长会让思考型模型首字变慢"),
                           value: Double(model.aiNumCtx), range: 2048...16384, format: "%.0f") { v in
                     model.aiNumCtx = Int(v)
                     model.saveSettings()
                 }
-                SliderRow(label: "温度 temperature",
-                          hint: "越低越稳定，越高越发散",
+                SliderRow(label: L("温度 temperature"),
+                          hint: L("越低越稳定，越高越发散"),
                           value: model.aiTemperature, range: 0.0...1.5, format: "%.2f") { v in
                     model.aiTemperature = v
                     model.saveSettings()
                 }
             }
 
-            SettingsCard(title: "快捷指令") {
-                ToggleRow(label: "在空白对话里显示",
-                          hint: "对话为空时，AI 面板底部出现前三条指令，点一下直接发送",
+            SettingsCard(title: L("快捷指令")) {
+                ToggleRow(label: L("在空白对话里显示"),
+                          hint: L("对话为空时，AI 面板底部出现前三条指令，点一下直接发送"),
                           isOn: model.showQuickPrompts) { v in
                     model.showQuickPrompts = v
                     model.saveSettings()
                 }
 
-                Text("点击即发送；{clip} 会被替换成剪贴板正文（最多 1500 字）。")
+                Text(L("点击即发送；{clip} 会被替换成剪贴板正文（最多 1500 字）。"))
                     .font(.system(size: 10.5))
                     .foregroundColor(.white.opacity(0.4))
                     .fixedSize(horizontal: false, vertical: true)
 
                 ForEach(model.quickPrompts.indices, id: \.self) { i in
-                    TextField("指令", text: Binding(
+                    TextField(L("指令"), text: Binding(
                         get: { i < model.quickPrompts.count ? model.quickPrompts[i] : "" },
                         set: { if i < model.quickPrompts.count { model.quickPrompts[i] = $0 } }
                     ))
@@ -1197,9 +1197,9 @@ struct AIPage: View {
                 }
 
                 HStack {
-                    Button("保存") { model.saveSettings() }
+                    Button(L("保存")) { model.saveSettings() }
                         .font(.system(size: 11))
-                    Button("恢复默认") {
+                    Button(L("恢复默认")) {
                         model.quickPrompts = IslandModel.defaultQuickPrompts
                         model.saveSettings()
                     }
@@ -1214,6 +1214,7 @@ struct AIPage: View {
 
 struct CloudAIPage: View {
     @ObservedObject var model: IslandModel
+    @ObservedObject private var pull = ModelPullService.shared
 
     // 一行两个，横向排列，不挤在一起
     private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
@@ -1222,8 +1223,8 @@ struct CloudAIPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 // 聊天来源
-                SettingsCard(title: "聊天用哪个") {
-                    sourceRow(title: "本地 llama（Ollama）",
+                SettingsCard(title: L("聊天用哪个")) {
+                    sourceRow(title: L("本地 llama（Ollama）"),
                               isSelected: !model.usingCloudChat) { model.setActiveCloud(nil) }
                     ForEach(model.cloudProviders) { p in
                         sourceRow(title: p.name,
@@ -1233,8 +1234,47 @@ struct CloudAIPage: View {
                     }
                 }
 
+                // 模型下载进度：向导里点了下载，关掉向导也能在这里看百分比
+                if !pull.model.isEmpty {
+                    SettingsCard(title: L("模型下载")) {
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack(spacing: 8) {
+                                Text(pull.model)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundColor(.white.opacity(0.86))
+                                Spacer(minLength: 0)
+                                Text(pull.errorText.isEmpty ? "\(Int(pull.progress * 100))%" : L("失败"))
+                                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                    .foregroundColor(.white.opacity(0.55))
+                            }
+                            GeometryReader { g in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(Color.white.opacity(0.14))
+                                    Capsule().fill(Color(red: 0.30, green: 0.62, blue: 1.0))
+                                        .frame(width: max(2, g.size.width * CGFloat(pull.progress)))
+                                }
+                            }
+                            .frame(height: 5)
+                            .animation(.linear(duration: 0.28), value: pull.progress)
+                            HStack(spacing: 0) {
+                                Text(pull.errorText.isEmpty
+                                     ? [pull.statusText, pull.etaText, pull.speedText].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+                                     : pull.errorText)
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(.white.opacity(0.45))
+                                Spacer(minLength: 8)
+                                Text(pull.bytesText)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundColor(.white.opacity(0.45))
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                    }
+                }
+
                 // 一键添加预设
-                SettingsCard(title: "添加服务商（主流厂商，一键添加）") {
+                SettingsCard(title: L("添加服务商（主流厂商，一键添加）")) {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
                         ForEach(CloudPresets.all) { preset in
                             let added = model.cloudProviders.contains { $0.presetId == preset.id }
@@ -1290,7 +1330,7 @@ struct CloudAIPage: View {
                     Button {
                         model.addCustomProvider()
                     } label: {
-                        Label("自定义服务商（OpenAI 兼容接口）", systemImage: "slider.horizontal.below.square.and.square.filled")
+                        Label(L("自定义服务商（OpenAI 兼容接口）"), systemImage: "slider.horizontal.below.square.and.square.filled")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundColor(.white)
                             .frame(maxWidth: .infinity)
@@ -1303,7 +1343,7 @@ struct CloudAIPage: View {
 
                 // 已添加的服务商
                 if model.cloudProviders.isEmpty {
-                    Text("还没有云端服务商，先从上面添加一个，再填入 API Key。Key 只保存在本机。")
+                    Text(L("还没有云端服务商，先从上面添加一个，再填入 API Key。Key 只保存在本机。"))
                         .font(.system(size: 10.5))
                         .foregroundColor(.white.opacity(0.4))
                         .fixedSize(horizontal: false, vertical: true)
@@ -1354,7 +1394,7 @@ private struct CloudProviderCard: View {
                     BrandLogoView(file: preset.logoFile, fallback: preset.brandIcon, size: 19)
                         .hoverBoost("cloud-" + id.uuidString, scale: 1.28, lift: 0, glow: 0.3)
                 }
-                TextField("名称", text: bind(\.name))
+                TextField(L("名称"), text: bind(\.name))
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundColor(.white)
@@ -1370,7 +1410,7 @@ private struct CloudProviderCard: View {
                 .buttonStyle(.plain).foregroundColor(.white.opacity(0.45))
             }
 
-            labeledField("接口地址") {
+            labeledField(L("接口地址")) {
                 TextField("https://.../v1", text: bind(\.baseURL))
                     .textFieldStyle(.plain)
                     .font(.system(size: 10.5, design: .monospaced))
@@ -1381,10 +1421,10 @@ private struct CloudProviderCard: View {
                 HStack(spacing: 6) {
                     Group {
                         if showKey {
-                            TextField("粘贴 API Key", text: bind(\.apiKey))
+                            TextField(L("粘贴 API Key"), text: bind(\.apiKey))
                                 .textFieldStyle(.plain)
                         } else {
-                            SecureField("粘贴 API Key", text: bind(\.apiKey))
+                            SecureField(L("粘贴 API Key"), text: bind(\.apiKey))
                         }
                     }
                     .font(.system(size: 10.5, design: .monospaced))
@@ -1399,12 +1439,7 @@ private struct CloudProviderCard: View {
                 }
             }
 
-            labeledField("模型") {
-                TextField("模型名，可手动填", text: bind(\.model))
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundColor(.white)
-            }
+            CloudModelRow(provider: provider, model: model, preset: preset)
         }
     }
 
@@ -1440,26 +1475,234 @@ private struct CloudProviderCard: View {
     }
 }
 
+/// 模型一行：实时拉厂商的模型清单，点开在列表里选，不再靠手打名字
+private struct CloudModelRow: View {
+    let provider: CloudProvider
+    @ObservedObject var model: IslandModel
+    let preset: CloudPreset?
+    @ObservedObject var box: CloudModelBox
+
+    init(provider: CloudProvider, model: IslandModel, preset: CloudPreset?) {
+        self.provider = provider
+        self.model = model
+        self.preset = preset
+        self.box = CloudModelBox.registry.box(for: provider.id)
+    }
+
+    private var fallback: [String] { preset?.knownModels ?? [] }
+    private var shown: [String] {
+        let base = box.models.isEmpty ? fallback : box.models
+        guard !box.query.isEmpty else { return base }
+        return base.filter { $0.localizedCaseInsensitiveContains(box.query) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text(L("模型"))
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.white.opacity(0.5))
+                    .frame(width: 52, alignment: .leading)
+
+                Button {
+                    box.query = ""
+                    box.showPicker.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(provider.model.isEmpty ? L("选择模型") : provider.model)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(provider.model.isEmpty ? .white.opacity(0.4) : .white)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.45))
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 26)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.07)))
+                    .overlay(RoundedRectangle(cornerRadius: 7)
+                        .strokeBorder(Color.white.opacity(0.06), lineWidth: 0.6))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $box.showPicker, arrowEdge: .bottom) {
+                    picker.background(PopoverDark())
+                }
+
+                Button {
+                    box.reload(provider)
+                } label: {
+                    Group {
+                        if box.loading {
+                            ProgressView().controlSize(.small).scaleEffect(0.6)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.white.opacity(0.5))
+                        }
+                    }
+                    .frame(width: 24, height: 26)
+                }
+                .buttonStyle(.plain)
+                .disabled(box.loading)
+                .help(L("重新获取模型列表"))
+            }
+
+            Text(statusLine)
+                .font(.system(size: 10))
+                .foregroundColor(box.errorText.isEmpty ? .white.opacity(0.4) : Color(red: 1, green: 0.55, blue: 0.5))
+                .lineLimit(1)
+                .padding(.leading, 62)
+        }
+        .task(id: "\(provider.baseURL)|\(provider.apiKey)|\(box.nonce)") { await box.loadIfNeeded(provider) }
+    }
+
+    private var statusLine: String {
+        if !box.errorText.isEmpty { return box.errorText }
+        if box.loading { return L("正在从厂商获取模型…") }
+        if box.models.isEmpty {
+            return provider.apiKey.isEmpty
+                ? L("填上 API Key 后会自动获取可选模型")
+                : L("没拿到模型列表，点右侧刷新重试")
+        }
+        var s = L("已获取") + " \(box.models.count) " + L("个模型，点开选择")
+        if box.hidden > 0 { s += " · " + L("已过滤") + " \(box.hidden) " + L("个非对话模型") }
+        return s
+    }
+
+    private var picker: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 10))
+                    .foregroundColor(.white.opacity(0.45))
+                TextField(L("搜索模型"), text: $box.query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11))
+                    .foregroundColor(.white)
+                Button { box.showPicker = false } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.45))
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, 6)
+            .frame(height: 30)
+
+            Divider().opacity(0.15)
+
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(shown, id: \.self) { m in
+                        Button {
+                            var p = provider
+                            p.model = m
+                            model.updateProvider(p)
+                            box.showPicker = false
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(m)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(.white.opacity(0.9))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 6)
+                                if m == provider.model {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundColor(Color(red: 0.36, green: 0.66, blue: 1))
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 26)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PickerRowStyle())
+                    }
+                    if shown.isEmpty {
+                        Text(box.models.isEmpty ? L("还没有模型列表") : L("没有匹配的模型"))
+                            .font(.system(size: 11))
+                            .foregroundColor(.white.opacity(0.4))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                    }
+                }
+            }
+            .frame(height: CGFloat(min(max(shown.count, 1), 5)) * 26 + (shown.isEmpty ? 8 : 0))
+
+            Divider().opacity(0.15)
+            HStack(spacing: 6) {
+                Image(systemName: "pencil")
+                    .font(.system(size: 9))
+                    .foregroundColor(.white.opacity(0.4))
+                TextField(L("或直接填模型名"), text: Binding(
+                    get: { provider.model },
+                    set: {
+                        var p = provider
+                        p.model = $0
+                        model.updateProvider(p)
+                    }))
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundColor(.white)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+        }
+        .frame(width: 300)
+        .padding(.vertical, 4)
+        .background(Color(white: 0.115))
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+/// 系统 popover 默认跟系统浅色外观，这里把它的窗口切到深色、去掉材质底板
+private struct PopoverDark: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        DispatchQueue.main.async {
+            guard let w = v.window else { return }
+            w.appearance = NSAppearance(named: .darkAqua)
+            w.isOpaque = true
+            w.backgroundColor = NSColor(white: 0.115, alpha: 1)
+        }
+        return v
+    }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+private struct PickerRowStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(configuration.isPressed ? Color.white.opacity(0.09) : Color.clear)
+    }
+}
+
 struct StoragePage: View {
     @ObservedObject var model: IslandModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SettingsCard(title: "笔记") {
-                SettingRow(label: "已保存 \(model.notes.count) 条", hint: "存在 Application Support/DynamicIsland/notes.json") {
-                    Button("清空笔记") { StashStore.shared.clearNotes(); model.notes = [] }
+            SettingsCard(title: L("笔记")) {
+                SettingRow(label: "已保存 \(model.notes.count) 条", hint: L("存在 Application Support/DynamicIsland/notes.json")) {
+                    Button(L("清空笔记")) { StashStore.shared.clearNotes(); model.notes = [] }
                         .font(.system(size: 11))
                 }
             }
 
-            SettingsCard(title: "文件暂存") {
+            SettingsCard(title: L("文件暂存")) {
                 SettingRow(label: "已暂存 \(model.stashedFiles.count) 项",
-                           hint: "拖到岛上的文件会被记住，随时拖出") {
-                    Button("清空暂存") { model.clearStashed() }
+                           hint: L("拖到岛上的文件会被记住，随时拖出")) {
+                    Button(L("清空暂存")) { model.clearStashed() }
                         .font(.system(size: 11))
                 }
-                SettingRow(label: "显示暂存目录", hint: nil) {
-                    Button("在访达中打开") { model.revealStashFolder() }
+                SettingRow(label: L("显示暂存目录"), hint: nil) {
+                    Button(L("在访达中打开")) { model.revealStashFolder() }
                         .font(.system(size: 11))
                 }
             }
@@ -1472,15 +1715,15 @@ struct AboutPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SettingsCard(title: "灵动岛") {
-                Text("原生 AppKit + SwiftUI，深度模仿 iPhone 灵动岛。")
+            SettingsCard(title: L("灵动岛")) {
+                Text(L("原生 AppKit + SwiftUI，深度模仿 iPhone 灵动岛。"))
                     .font(.system(size: 12))
                     .foregroundColor(.white.opacity(0.7))
-                Text("版本 2026.11.07 · macOS 26+ · 无 Dock 图标")
+                Text(L("版本 2026.11.07 · macOS 26+ · 无 Dock 图标"))
                     .font(.system(size: 10.5))
                     .foregroundColor(.white.opacity(0.4))
                 HStack(spacing: 10) {
-                    Button("退出灵动岛") { model.quit() }
+                    Button(L("退出灵动岛")) { model.quit() }
                         .font(.system(size: 11))
                 }
                 .padding(.top, 4)

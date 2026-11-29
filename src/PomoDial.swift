@@ -28,7 +28,7 @@ struct PomoDialSheet: View {
     var body: some View {
         VStack(spacing: 10 * s) {
             HStack(spacing: 6 * s) {
-                Text(st.mode == 0 ? "专注时长" : "休息时长")
+                Text(st.mode == 0 ? L("专注时长") : L("休息时长"))
                     .font(.system(size: 11 * s, weight: .semibold))
                     .foregroundColor(.white.opacity(0.62))
 
@@ -52,7 +52,7 @@ struct PomoDialSheet: View {
 
             HStack(alignment: .center, spacing: 10 * s) {
                 Button { start() } label: {
-                    Text(st.mode == 0 ? "开始专注" : "开始休息")
+                    Text(st.mode == 0 ? L("开始专注") : L("开始休息"))
                         .font(.system(size: 12.5 * s, weight: .semibold))
                         .foregroundColor(accentOfRun)
                         .padding(.horizontal, 14 * s)

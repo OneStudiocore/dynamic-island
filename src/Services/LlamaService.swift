@@ -7,6 +7,23 @@ enum LlamaService {
         let models: [Model]
     }
 
+    struct OllamaShow: Decodable {
+        let capabilities: [String]?
+    }
+
+    /// 这个模型到底带不带视觉：看 /api/show 的 capabilities 里有没有 vision
+    /// （同一个 gemma 系列有的 tag 带了 mmproj、有的没带，名字上看不出来）
+    static func capabilities(baseURL: URL, model: String) async throws -> [String] {
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/show"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 6
+        req.httpBody = try JSONEncoder().encode(["model": model])
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return [] }
+        return (try? JSONDecoder().decode(OllamaShow.self, from: data))?.capabilities ?? []
+    }
+
     struct Chunk: Decodable {
         struct Message: Decodable {
             let content: String?
@@ -14,6 +31,9 @@ enum LlamaService {
         }
         let message: Message?
         let done: Bool?
+        /// Ollama 在最后一帧回报的真实用量，用来校准上下文环
+        let prompt_eval_count: Int?
+        let eval_count: Int?
     }
 
     static func baseURL(_ raw: String) -> URL? {
@@ -32,6 +52,20 @@ enum LlamaService {
         return tags.models.map(\.name).sorted()
     }
 
+    /// 探活：Ollama 在不在、回一次要多久。失败就返回 ok=false（不抛错）
+    static func ping(baseURL: URL, timeout: TimeInterval = 2.5) async -> (ok: Bool, ms: Int) {
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/version"))
+        req.timeoutInterval = timeout
+        let start = Date()
+        do {
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return (false, 0) }
+            return (true, Int(Date().timeIntervalSince(start) * 1000))
+        } catch {
+            return (false, 0)
+        }
+    }
+
     /// 流式对话：每收到一段增量内容回调一次
     static func chat(
         baseURL: URL,
@@ -40,6 +74,7 @@ enum LlamaService {
         numCtx: Int = 4096,
         temperature: Double = 0.6,
         onDelta: @escaping @MainActor (String) -> Void,
+        onMetrics: (@MainActor (Int, Int) -> Void)? = nil,
         onThinking: @escaping @MainActor (String) -> Void = { _ in }
     ) async throws {
         let req = try makeRequest(baseURL: baseURL, model: model, messages: messages,
@@ -61,6 +96,9 @@ enum LlamaService {
             }
             if let thought = chunk.message?.thinking, !thought.isEmpty {
                 await onThinking(thought)
+            }
+            if let p = chunk.prompt_eval_count, let e = chunk.eval_count, let onMetrics {
+                await onMetrics(p, e)
             }
             if chunk.done == true { break }
         }

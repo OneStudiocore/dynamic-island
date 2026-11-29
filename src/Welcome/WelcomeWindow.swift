@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import CoreText
 
 /// 判断这台机器上有没有「用过的痕迹」：没有任何自己的键、也没有素材/待办存下来，才算真开箱
 enum UsageStore {
@@ -20,24 +21,70 @@ enum UsageStore {
     }
 }
 
-/// 开箱向导的状态：只有页码和两个选择，用 ObservableObject 而不是 @State
+/// 开箱向导的状态：页码与两个选择，用 ObservableObject 而不是 @State
+final class SearchField: ObservableObject {
+    @Published var query = ""
+}
+
 @MainActor
 final class WelcomeModel: ObservableObject {
     static let shared = WelcomeModel()
-    enum Stage { case hello, guide }
+    enum Stage { case hello, guide, finale }
     let clock = HelloClock()
+    let regionSearch = SearchField()
+    let languageSearch = SearchField()
     @Published var stage: Stage = .hello
     @Published var page = 0
     @Published var notch = true
+    @Published var region = RegionKit.regionDisplayName(UserDefaults.standard.string(forKey: "welcome.region") ?? "中国大陆")
+    @Published var language = RegionKit.languageDisplayName(UserDefaults.standard.string(forKey: "welcome.lang") ?? "中文")
+    /// 收尾页那行「已设成 …」的确认文案
+    @Published var activationLine = ""
+    @Published var activated = false
     @Published var finished = false
+    @Published var writeProgress: CGFloat = 0
+    @Published var showDone = false
+    /// 没装 Ollama 就点「继续」时的提示
+    @Published var skipOllamaWarning = false
+}
+
+// MARK: - 浅色规范（沿用设置助理的语言：浅灰画布、白卡、细描边、蓝作为唯一选中色）
+
+private enum WP {
+    static let card       = Color(white: 0.992)
+    static let tile       = Color.white
+    static let well       = Color(white: 0.945)
+    static let title      = Color.black.opacity(0.88)
+    static let body       = Color.black.opacity(0.52)
+    static let tertiary   = Color.black.opacity(0.34)
+    static let hairline   = Color.black.opacity(0.075)
+    static let blue       = Color(red: 0.0, green: 0.45, blue: 0.90)
+    static let totalSteps = 7
+}
+
+// MARK: - 世界数据：国家和地区 / 语言（全部取自系统 Locale，名称按中文）
+
+enum WorldData {
+    /// 清单跟着界面语言变：中文「中国大陆」、英文「China Mainland」、日文「中国本土」
+    @MainActor static var regions: [String] { RegionKit.displayNames().regions }
+    /// ISO 639 里的全部语言（含方言与古语）
+    @MainActor static var languages: [String] { RegionKit.displayNames().languages }
 }
 
 struct WelcomeView: View {
     @ObservedObject var model: WelcomeModel
+    @ObservedObject var island: IslandModel
     @ObservedObject var pet = PetStore.shared
     var onClose: () -> Void
 
-    private let pageCount = 4
+    private let pageCount = WP.totalSteps
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(model: WelcomeModel, island: IslandModel, onClose: @escaping () -> Void) {
+        self.model = model
+        self.island = island
+        self.onClose = onClose
+    }
 
     var body: some View {
         ZStack {
@@ -46,330 +93,949 @@ struct WelcomeView: View {
                     withAnimation(.easeInOut(duration: 0.45)) { model.stage = .guide }
                 })
                 .transition(.opacity)
-            } else {
-                BackdropBlur()
+            } else if model.stage == .guide {
+                // 与哈喽界面同一层磨砂：同一套离屏模糊快照、同一档进度，不再另做一层“浅灰画布”
+                DeskBackdrop(progress: 1.0)
                 card
+                    .transition(.opacity.combined(with: .scale(scale: 0.985)))
+            } else {
+                DeskBackdrop(progress: 1.0)
+                finale
                     .transition(.opacity)
             }
         }
         .ignoresSafeArea()
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(model.stage == .hello ? .dark : .light)
     }
 
     private var card: some View {
-        ZStack {
-            LinearGradient(colors: [Color(white: 0.115), Color(white: 0.065)],
-                           startPoint: .top, endPoint: .bottom)
-                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-            VStack(alignment: .leading, spacing: 0) {
+        ZStack(alignment: .topLeading) {
+            if model.skipOllamaWarning { skipWarningLayer }
+            VStack(spacing: 0) {
                 content
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .id(model.page)
+                    .transition(.opacity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.horizontal, 46)
+                    .padding(.top, 44)
+                    .padding(.bottom, 22)
+                    .blur(radius: model.skipOllamaWarning ? 6 : 0)
+
+                Rectangle().fill(WP.hairline).frame(height: 0.7)
+
                 footer
+                    .padding(.horizontal, 26)
+                    .frame(height: pullStripVisible ? 112 : 56)
+                    .blur(radius: model.skipOllamaWarning ? 6 : 0)
             }
-            .padding(.horizontal, 34)
-            .padding(.top, 30)
-            .padding(.bottom, 22)
+
+            HStack(spacing: 10) {
+                if model.page > 0 {
+                    Button {
+                        withAnimation(ease(0.22)) {
+                            model.page = max(0, model.page - 1)
+                        }
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(WP.title)
+                            .frame(width: 30, height: 30)
+                            .glassEffect(.regular.tint(.white.opacity(0.55)), in: Circle())
+                            .overlay(
+                                Circle().stroke(
+                                    LinearGradient(colors: [.white.opacity(0.9), .white.opacity(0.15)],
+                                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                                    lineWidth: 0.7)
+                            )
+                            .shadow(color: .black.opacity(0.10), radius: 5, x: 0, y: 2)
+                    }
+                    .buttonStyle(SpringGlassStyle())
+                    .focusable(false)
+                    .accessibilityLabel(L("上一步"))
+                }
+            }
+            .padding(.leading, 20)
+            .padding(.top, 18)
         }
-        .frame(width: 620, height: 430)
-        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
-            .stroke(Color.white.opacity(0.13), lineWidth: 1))
-        .shadow(color: .black.opacity(0.55), radius: 46, x: 0, y: 22)
+        .frame(width: 900, height: pullStripVisible ? 664 : 600)
+        .background(Squircle(radius: 72, exponent: 5.0).fill(WP.card))
+        .clipShape(Squircle(radius: 72, exponent: 5.0))
+        .overlay(Squircle(radius: 72, exponent: 5.0).stroke(Color.black.opacity(0.07), lineWidth: 0.8))
+        .shadow(color: .black.opacity(0.22), radius: 40, x: 0, y: 18)
     }
 
     @ViewBuilder
     private var content: some View {
         switch model.page {
-        case 0: pageIntro
-        case 1: pageLook
-        case 2: pagePet
+        case 0: pageRegion
+        case 1: pageLanguage
+        case 2: pageLook
+        case 3: pageHeader
+        case 4: pagePet
+        case 5: pageModel
         default: pageKeys
         }
     }
 
-    // MARK: - 第 1 页
-
-    private var pageIntro: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            IslandCapsule(width: 190, height: 40, glow: true)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.top, 6)
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("灵动岛已经在你屏幕顶上了")
-                    .font(.system(size: 25, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.95))
-                Text("它平时是一颗小小的胶囊，鼠标推到屏幕顶部就会展开。")
-                    .font(.system(size: 12.5))
-                    .foregroundColor(.white.opacity(0.55))
-            }
-
-            HStack(spacing: 10) {
-                capability("timer", "看状态", "倒计时、音乐、天气都在这儿")
-                capability("doc.on.clipboard", "顺手放东西", "文件往上一拖就暂存")
-                capability("sparkles", "随手问 AI", "选中模型，直接聊")
-            }
-            .padding(.top, 4)
-            Spacer(minLength: 0)
-        }
-    }
-
-    private func capability(_ symbol: String, _ title: String, _ note: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Image(systemName: symbol)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundColor(.white.opacity(0.75))
+    // 统一版式：标题居中，下面一块放选项，整块在卡片里垂直居中
+    private func pageShell<Body: View>(_ title: String, @ViewBuilder body: () -> Body) -> some View {
+        VStack(spacing: 28) {
             Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(.white.opacity(0.9))
-            Text(note)
-                .font(.system(size: 10.5))
-                .foregroundColor(.white.opacity(0.42))
-                .fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 30, weight: .semibold))
+                .tracking(0.2)
+                .foregroundColor(WP.title)
+            body()
         }
-        .frame(width: 158, alignment: .leading)
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 13, style: .continuous)
-            .fill(Color.white.opacity(0.055)))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        .padding(.horizontal, 46)
     }
 
-    // MARK: - 第 2 页
+    // MARK: - 1 国家与地区
+
+    private var pageRegion: some View {
+        PickerList(title: L("选择国家或地区"),
+                   unit: L("个国家与地区"),
+                   placeholder: L("搜索国家或地区"),
+                   items: WorldData.regions,
+                   selection: $model.region,
+                   search: model.regionSearch)
+    }
+
+    // MARK: - 2 语言
+
+    private var pageLanguage: some View {
+        PickerList(title: L("选择语言"),
+                   unit: L("种语言"),
+                   placeholder: L("搜索语言"),
+                   items: WorldData.languages,
+                   selection: $model.language,
+                   search: model.languageSearch)
+    }
+
+    private func listShell<Body: View>(height: CGFloat = 248, @ViewBuilder body: () -> Body) -> some View {
+        ScrollView(.vertical, showsIndicators: true) {
+            VStack(spacing: 0) { body() }
+        }
+        .frame(width: 560, height: height)
+        .background(Squircle(radius: 14).fill(WP.tile))
+        .overlay(Squircle(radius: 14).stroke(WP.hairline, lineWidth: 0.8))
+        .clipShape(Squircle(radius: 14))
+    }
+
+    // MARK: - 3 贴法
 
     private var pageLook: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("先挑一个贴合的样子")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundColor(.white.opacity(0.95))
-            Text("有刘海的机器可以完全贴住，看起来像屏幕自己长出来的。这两种随时能在设置里换。")
-                .font(.system(size: 12))
-                .foregroundColor(.white.opacity(0.5))
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 14) {
-                lookCard(title: "贴着刘海", note: "和硬件连成一体", selected: model.notch, notch: true) {
-                    model.notch = true
-                }
-                lookCard(title: "悬空胶囊", note: "离屏幕顶部留一点缝", selected: !model.notch, notch: false) {
-                    model.notch = false
-                }
+        pageShell("它怎么贴在屏幕上") {
+            HStack(spacing: 20) {
+                lookTile(title: L("贴着刘海"), notch: true, selected: model.notch) { model.notch = true }
+                lookTile(title: L("悬空胶囊"), notch: false, selected: !model.notch) { model.notch = false }
             }
-            .padding(.top, 6)
-            Spacer(minLength: 0)
         }
     }
 
-    private func lookCard(title: String, note: String, selected: Bool, notch: Bool, action: @escaping () -> Void) -> some View {
+    private func lookTile(title: String, notch: Bool,
+                          selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 0) {
                 ZStack(alignment: .top) {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.black.opacity(0.55))
-                        .frame(height: 104)
+                    Rectangle().fill(WP.well)
                     VStack(spacing: 0) {
-                        // 一条屏幕顶边，用来交代“贴不贴”
-                        Rectangle()
-                            .fill(Color.white.opacity(0.07))
-                            .frame(height: 7)
-                        if notch {
-                            IslandCapsule(width: 118, height: 24, glow: false)
-                        } else {
-                            Spacer().frame(height: 13)
-                            IslandCapsule(width: 118, height: 24, glow: false)
-                                .shadow(color: .black.opacity(0.9), radius: 8, y: 5)
-                        }
+                        Rectangle().fill(Color.black.opacity(notch ? 0.06 : 0.03)).frame(height: 8)
+                        if !notch { Spacer().frame(height: 14) }
+                        FlatIsland(width: 132, height: 27)
                     }
-                    .frame(height: 104, alignment: .top)
                 }
-                Text(title)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundColor(.white.opacity(selected ? 0.95 : 0.7))
-                Text(note)
-                    .font(.system(size: 10.5))
-                    .foregroundColor(.white.opacity(0.42))
+                .frame(height: 124)
+                .clipShape(Squircle(radius: 10, exponent: 4.0))
+
+                HStack(alignment: .firstTextBaseline) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(WP.title)
+                    Spacer(minLength: 0)
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(WP.blue)
+                        .opacity(selected ? 1 : 0)
+                }
+                .padding(.horizontal, 2)
+                .padding(.top, 15)
+                .padding(.bottom, 4)
             }
-            .padding(12)
-            .frame(width: 258, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .fill(Color.white.opacity(selected ? 0.10 : 0.045)))
-            .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .stroke(Color.white.opacity(selected ? 0.35 : 0.08), lineWidth: 1))
+            .padding(14)
+            .frame(width: 282)
+            .background(Squircle(radius: 14).fill(WP.tile))
+            .overlay(Squircle(radius: 14).stroke(selected ? WP.blue.opacity(0.8) : WP.hairline,
+                                                 lineWidth: selected ? 1.6 : 0.8))
         }
         .buttonStyle(.plain)
         .focusable(false)
     }
 
-    // MARK: - 第 3 页
+    // MARK: - 4 顶栏什么时候出现
+
+    private var pageHeader: some View {
+        pageShell("什么时候让它出现") {
+            VStack(spacing: 0) {
+                switchRow(L("在顶栏显示日期"),
+                          isOn: Binding(get: { island.showHeaderDate ?? false },
+                                        set: { island.showHeaderDate = $0 }))
+                Rectangle().fill(WP.hairline).frame(height: 0.7).padding(.horizontal, 18)
+                switchRow(L("全屏应用时自动隐藏"),
+                          isOn: Binding(get: { island.hideOnFullScreen ?? true },
+                                        set: { island.hideOnFullScreen = $0 }))
+            }
+            .frame(width: 560)
+            .background(Squircle(radius: 14).fill(WP.tile))
+            .overlay(Squircle(radius: 14).stroke(WP.hairline, lineWidth: 0.8))
+        }
+    }
+
+    private func switchRow(_ title: String, isOn: Binding<Bool>) -> some View {
+        HStack(spacing: 20) {
+            Text(title)
+                .font(.system(size: 13.5))
+                .foregroundColor(WP.title)
+            Spacer(minLength: 0)
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(WP.blue)
+        }
+        .padding(.horizontal, 18)
+        .frame(height: 56)
+    }
+
+    // MARK: - 5 桌宠
 
     private var pagePet: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("要不要挂一只小东西")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundColor(.white.opacity(0.95))
-            Text("传一张全身照，它会自己认人、切开四肢，用一根绳子吊在岛下面。鼠标划过去它就晃；点一下直接开对话。")
-                .font(.system(size: 12))
-                .foregroundColor(.white.opacity(0.5))
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 16) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.black.opacity(0.45))
-                        .frame(width: 200, height: 168)
+        pageShell("要不要挂一只小东西") {
+            HStack(alignment: .center, spacing: 30) {
+                ZStack(alignment: .top) {
+                    Rectangle().fill(WP.well)
                     VStack(spacing: 0) {
-                        IslandCapsule(width: 92, height: 22, glow: false)
-                        Rectangle()
-                            .fill(Color(red: 0.48, green: 0.30, blue: 0.15))
-                            .frame(width: 2, height: 28)
+                        FlatIsland(width: 96, height: 22)
+                        Rectangle().fill(Color.black.opacity(0.35))
+                            .frame(width: 1.5, height: 26)
                         figure
                             .rotationEffect(.degrees(7), anchor: .top)
                     }
+                    .padding(.top, 14)
                 }
-                VStack(alignment: .leading, spacing: 10) {
+                .frame(width: 236, height: 200)
+                .clipShape(Squircle(radius: 10, exponent: 4.0))
+
+                VStack(alignment: .leading, spacing: 18) {
+                    Text(pet.asset == nil ? L("还没有桌宠") : L("已经挂上了一只"))
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(WP.title)
+
                     Button(action: pickPhotos) {
-                        Text(pet.asset == nil ? "挑一张照片" : "换一张")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(.white.opacity(0.92))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(Color.white.opacity(0.12)))
+                        Text(pet.asset == nil ? L("挑照片…") : L("换一张…"))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundColor(WP.title)
+                            .padding(.horizontal, 18)
+                            .frame(height: 30)
+                            .background(Squircle(radius: 8).fill(Color.white))
+                            .overlay(Squircle(radius: 8).stroke(Color.black.opacity(0.14), lineWidth: 0.8))
                     }
                     .buttonStyle(.plain)
+                    .focusable(false)
                     .disabled(pet.busy)
-                    Text(pet.asset == nil ? "最多 5 张，同一个角色的不同角度更好。照片只留在本机。"
-                                          : "已经挂上了。想换就再挑一张，或者直接下一步。")
-                        .font(.system(size: 10.5))
-                        .foregroundColor(.white.opacity(0.42))
-                        .fixedSize(horizontal: false, vertical: true)
-                    ToggleRow(label: "挂在岛下面", hint: nil, isOn: pet.enabled) { pet.enabled = $0 }
+
+                    Toggle(isOn: Binding(get: { pet.enabled }, set: { pet.enabled = $0 })) {
+                        Text(L("挂在岛下面"))
+                            .font(.system(size: 12.5))
+                            .foregroundColor(WP.title)
+                    }
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .tint(WP.blue)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.leading, 60)
+        }
+    }
+
+    /// 桌宠示意：一个能认出是人形的小剪影（浅色底上用实心深灰，不描阴影）
+    private var figure: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .fill(Color.black.opacity(0.42))
+                .frame(width: 6, height: 26)
+                .rotationEffect(.degrees(-24), anchor: .top)
+                .offset(x: -17, y: 24)
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .fill(Color.black.opacity(0.42))
+                .frame(width: 6, height: 26)
+                .rotationEffect(.degrees(24), anchor: .top)
+                .offset(x: 17, y: 24)
+            VStack(spacing: 3) {
+                Circle().fill(Color.black.opacity(0.55)).frame(width: 18, height: 18)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.black.opacity(0.52))
+                    .frame(width: 27, height: 38)
+                HStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(Color.black.opacity(0.40)).frame(width: 7, height: 22)
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(Color.black.opacity(0.40)).frame(width: 7, height: 22)
+                }
+            }
+        }
+    }
+
+    // MARK: - 6 本地模型
+
+    private var pageModel: some View {
+        pageShell(L("AI 用哪个模型")) {
+            VStack(spacing: 14) {
+                ollamaCard
+
+                if installer.phase == .missing || isFailed {
+                    modelHint
+                } else if !isBusy {
+                    if !downloadable.isEmpty { catalogRow }
+                    modelList
+                }
+            }
+        }
+        .onAppear {
+            installer.check()
+            island.refreshLlamaModels()
+        }
+        .onChange(of: pull.finished) { _, done in
+            if done { island.refreshLlamaModels() }
+        }
+    }
+
+    @ObservedObject private var installer = OllamaInstaller.shared
+    @ObservedObject private var pull = ModelPullService.shared
+
+    private var pullStripVisible: Bool { pull.isRunning || pull.finished || !pull.errorText.isEmpty }
+
+    private var isFailed: Bool {
+        if case .failed = installer.phase { return true }
+        return false
+    }
+
+    private var isBusy: Bool {
+        switch installer.phase {
+        case .preparing, .downloading, .unpacking, .installing, .done: return true
+        default: return false
+        }
+    }
+
+    // MARK: Ollama 状态卡
+
+    @ViewBuilder
+    private var ollamaCard: some View {
+        switch installer.phase {
+        case .checking:
+            statusCard(dot: WP.tertiary, title: L("正在检查本机的 Ollama"), subtitle: "", trailing: nil)
+
+        case .found(_, let place):
+            statusCard(dot: Color(red: 0.20, green: 0.72, blue: 0.35),
+                       title: L("已检测到 Ollama"),
+                       subtitle: L("位置：") + place,
+                       trailing: nil)
+
+        case .missing, .failed:
+            statusCard(dot: Color(red: 0.95, green: 0.62, blue: 0.12),
+                       title: L("未检测到 Ollama"),
+                       subtitle: isFailed ? failedText : L("本机模型要靠它来跑，需要先下载"),
+                       trailing: AnyView(
+                           Button {
+                               installer.startDownload()
+                           } label: {
+                               Text(L("下载") + " · " + L("约 232 MB"))
+                                   .font(.system(size: 12.5, weight: .semibold))
+                                   .foregroundColor(.white)
+                                   .padding(.horizontal, 18)
+                                   .frame(height: 32)
+                                   .background(Capsule().fill(WP.blue))
+                           }
+                           .buttonStyle(SpringGlassStyle())
+                           .focusable(false)
+                       ))
+
+        case .preparing, .downloading, .unpacking, .installing, .done:
+            updateCard
+        }
+    }
+
+    private var failedText: String {
+        if case .failed(let why) = installer.phase { return why }
+        return ""
+    }
+
+    /// 真图标：直接取本机 Ollama.app 的图标；没装时退回占位
+    private var ollamaBadge: some View {
+        Group {
+            if let icon = OllamaIcon.image {
+                Image(nsImage: icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 40, height: 40)
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color(white: 0.94))
+                    Image(systemName: "cylinder.split.1x2")
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundColor(Color.black.opacity(0.6))
+                }
+                .frame(width: 40, height: 40)
+            }
+        }
+    }
+
+    private func statusCard(dot: Color, title: String, subtitle: String, trailing: AnyView?) -> some View {
+        HStack(spacing: 14) {
+            ollamaBadge
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 7) {
+                    Circle().fill(dot).frame(width: 7, height: 7)
+                    Text(title)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(WP.title)
+                }
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundColor(WP.body)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            if let trailing { trailing }
+        }
+        .padding(.horizontal, 16)
+        .frame(width: 560, height: 74)
+        .background(Squircle(radius: 14).fill(WP.tile))
+        .overlay(Squircle(radius: 14).stroke(WP.hairline, lineWidth: 0.8))
+        .clipShape(Squircle(radius: 14))
+    }
+
+    // MARK: 下载 / 安装进度卡（照系统软件更新的那套）
+
+    private var updateCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 14) {
+                ollamaBadge
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(updateTitle)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(WP.title)
+                    Text(updateSubtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(WP.body)
+                }
+                Spacer(minLength: 0)
+                Text("\(Int(installer.progress * 100))%")
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .foregroundColor(WP.body)
+            }
+
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.black.opacity(0.09))
+                    Capsule().fill(WP.blue)
+                        .frame(width: max(2, g.size.width * CGFloat(installer.progress)))
+                }
+            }
+            .frame(height: 5)
+            .animation(.linear(duration: 0.28), value: installer.progress)
+            .padding(.top, 14)
+
+            HStack(spacing: 0) {
+                Text(installer.etaText.isEmpty ? " " : installer.etaText)
+                Spacer()
+                Text(installer.speedText.isEmpty ? installer.receivedText
+                        : installer.receivedText + "  ·  " + installer.speedText)
+            }
+            .font(.system(size: 11.5))
+            .foregroundColor(WP.tertiary)
+            .padding(.top, 8)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .frame(width: 560)
+        .background(Squircle(radius: 14).fill(WP.tile))
+        .overlay(Squircle(radius: 14).stroke(WP.hairline, lineWidth: 0.8))
+        .clipShape(Squircle(radius: 14))
+        .onChange(of: installer.phase) { _, new in
+            if case .done = new { island.refreshLlamaModels() }
+        }
+    }
+
+    private var updateTitle: String {
+        switch installer.phase {
+        case .preparing: return L("正在准备下载")
+        case .downloading: return L("正在下载 Ollama")
+        case .unpacking: return L("正在解压 Ollama")
+        case .installing: return L("正在安装 Ollama")
+        case .done: return L("Ollama 已安装")
+        default: return "Ollama"
+        }
+    }
+
+    private var updateSubtitle: String {
+        switch installer.phase {
+        case .preparing: return L("正在连接国内镜像…")
+        case .downloading: return L("从国内镜像下载安装包")
+        case .unpacking: return L("展开安装包")
+        case .installing: return L("拷贝到「应用程序」，比原位置更快启动")
+        case .done:
+            if case .done(let p) = installer.phase { return L("已安装到") + " " + p }
+            return ""
+        default: return ""
+        }
+    }
+
+    // MARK: 模型清单（检测不到时给一句说明）
+
+    private var modelHint: some View {
+        Text(L("下载完成后就能挑模型了；也可以稍后在设置里再选。"))
+            .font(.system(size: 12.5))
+            .foregroundColor(WP.body)
+            .frame(width: 560, alignment: .leading)
+            .padding(.horizontal, 2)
+    }
+
+    private var catalogRow: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(L("可以现在就下载"))
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(WP.tertiary)
+            HStack(spacing: 8) {
+                ForEach(downloadable, id: \.name) { item in
+                    Button { pull.pull(item.name) } label: {
+                        HStack(spacing: 6) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.name)
+                                    .font(.system(size: 13, weight: .medium, design: .monospaced))
+                                    .foregroundColor(WP.title)
+                                Text(item.size)
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(WP.tertiary)
+                            }
+                            Image(systemName: "arrow.down.circle")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundColor(WP.blue)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Squircle(radius: 8).fill(WP.tile))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressScaleStyle())
+                    .focusable(false)
+                    .disabled(pull.isRunning)
                 }
                 Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
         }
+        .frame(width: 560)
     }
 
-    // MARK: - 第 4 页
+    private var downloadable: [(name: String, size: String, note: String)] {
+        let installed = Set(island.llamaModels.map { $0 })
+        return ModelPullService.catalog.filter { !installed.contains($0.name) }
+    }
+
+    private var modelList: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 0) {
+                if !island.llamaModels.isEmpty {
+                    ForEach(Array(island.llamaModels.enumerated()), id: \.element) { idx, name in
+                        modelRow(name, selected: island.llamaModel == name) {
+                            island.llamaModel = name
+                        }
+                        if idx < island.llamaModels.count - 1 {
+                            Rectangle().fill(WP.hairline).frame(height: 0.7).padding(.leading, 18)
+                        }
+                    }
+                } else {
+                    Text(L("本机还没读到模型列表"))
+                        .font(.system(size: 13))
+                        .foregroundColor(WP.body)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 18)
+                        .frame(height: 48)
+                }
+
+            }
+        }
+        .frame(width: 560, height: pullStripVisible ? 203 : 244)
+        .background(Squircle(radius: 14).fill(WP.tile))
+        .overlay(Squircle(radius: 14).stroke(WP.hairline, lineWidth: 0.8))
+        .clipShape(Squircle(radius: 14))
+        .mask(
+            LinearGradient(stops: [
+                .init(color: .black, location: 0),
+                .init(color: .black, location: 0.92),
+                .init(color: .clear, location: 1)
+            ], startPoint: .top, endPoint: .bottom)
+        )
+    }
+
+    private func modelRow(_ name: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Text(name)
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundColor(WP.title)
+                Spacer(minLength: 0)
+                Image(systemName: "checkmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(WP.blue)
+                    .opacity(selected ? 1 : 0)
+            }
+            .padding(.horizontal, 18)
+            .frame(height: 40)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowPressStyle())
+        .focusable(false)
+    }
+
+    // MARK: - 7 快捷键
 
     private var pageKeys: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("最后，记住这一个键")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundColor(.white.opacity(0.95))
-            Text("不管你在哪个 App 里，按一下就能把岛叫出来；再按一下收回去。")
-                .font(.system(size: 12))
-                .foregroundColor(.white.opacity(0.5))
-
-            HStack(spacing: 10) {
-                ForEach(["⌥", "⌘", "I"], id: \.self) { k in
-                    Text(k)
-                        .font(.system(size: 20, weight: .medium))
-                        .foregroundColor(.white.opacity(0.9))
-                        .frame(width: 46, height: 46)
-                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(Color.white.opacity(0.08)))
-                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .stroke(Color.white.opacity(0.14), lineWidth: 1))
+        pageShell("记住这一个键") {
+            VStack(spacing: 26) {
+                HStack(spacing: 10) {
+                    ForEach(["⌥", "⌘", "I"], id: \.self) { k in
+                        Text(k)
+                            .font(.system(size: 21, weight: .medium))
+                            .foregroundColor(WP.title)
+                            .frame(width: 52, height: 52)
+                            .background(Squircle(radius: 10, exponent: 4.0).fill(Color.white))
+                            .overlay(Squircle(radius: 10, exponent: 4.0)
+                                .stroke(Color.black.opacity(0.14), lineWidth: 0.9))
+                    }
                 }
-                Text("展开 / 收起")
-                    .font(.system(size: 11.5))
-                    .foregroundColor(.white.opacity(0.45))
-                    .padding(.leading, 6)
-            }
-            .padding(.top, 8)
 
-            Text("其他设置都在菜单栏图标和设置窗口里，随时能找到。")
-                .font(.system(size: 10.5))
-                .foregroundColor(.white.opacity(0.35))
-                .padding(.top, 4)
-            Spacer(minLength: 0)
+                switchRow(L("启用全局快捷键"),
+                          isOn: Binding(get: { island.hotKeyEnabled ?? true },
+                                        set: { island.hotKeyEnabled = $0 }))
+                    .frame(width: 560)
+                    .background(Squircle(radius: 14).fill(WP.tile))
+                    .overlay(Squircle(radius: 14).stroke(WP.hairline, lineWidth: 0.8))
+            }
         }
     }
+
+    // MARK: - 收尾：像 Hello 那面一样，只有一句「欢迎使用」
+
+    private var finale: some View {
+        GeometryReader { geo in
+            ZStack {
+                Color.black.opacity(0.34).ignoresSafeArea()
+
+                VStack(spacing: 18) {
+                    SkeletalText(text: "欢迎使用",
+                                 progress: 1, autoAnimate: true)
+                        .shadow(color: .black.opacity(0.30), radius: 26, x: 0, y: 10)
+
+                    Text(model.activated ? "已设为 \(model.activationLine)" : "正在按你的选择设置灵动岛…")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(.white.opacity(model.activated ? 0.92 : 0.62))
+                        .shadow(color: .black.opacity(0.35), radius: 6, x: 0, y: 2)
+                        .opacity(model.writeProgress > 0.6 ? 1 : 0)
+                        .animation(.easeOut(duration: 0.35), value: model.activated)
+                }
+                .offset(y: -34)
+
+                VStack {
+                    Spacer()
+                    Button(action: finish) {
+                        Text(L("完成"))
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundColor(WP.title)
+                            .padding(.horizontal, 54)
+                            .frame(height: 42)
+                            .background(Capsule().fill(Color.white.opacity(0.90)))
+                            .glassEffect(.regular.interactive(), in: Capsule())
+                            .overlay(
+                                Capsule().stroke(
+                                    LinearGradient(colors: [.white.opacity(0.92), .white.opacity(0.16)],
+                                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                                    lineWidth: 0.7)
+                            )
+                            .shadow(color: .black.opacity(0.18), radius: 12, x: 0, y: 5)
+                    }
+                    .buttonStyle(SpringGlassStyle())
+                    .focusable(false)
+                    .keyboardShortcut(.return, modifiers: [])
+                    .opacity(model.showDone ? 1 : 0)
+                    .scaleEffect(model.showDone ? 1 : 0.92)
+                    .allowsHitTesting(model.showDone)
+                    .padding(.bottom, 108)
+                }
+            }
+        }
+        .onAppear {
+            model.writeProgress = 0
+            model.showDone = false
+            DispatchQueue.main.async {
+                withAnimation(.linear(duration: 1.5)) { model.writeProgress = 1 }
+            }
+            // 写完「欢迎使用」后开始激活：把地区/语言写进灵动岛
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.85) {
+                activate()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.95) {
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.68)) { model.showDone = true }
+            }
+        }
+    }
+
 
     // MARK: - 底栏
 
-    private var footer: some View {
-        HStack(spacing: 8) {
-            ForEach(0..<pageCount, id: \.self) { i in
-                Circle()
-                    .fill(Color.white.opacity(i == model.page ? 0.55 : 0.16))
-                    .frame(width: 5, height: 5)
+    private var skipWarningLayer: some View {
+        ZStack {
+            Color.white.opacity(0.72)
+                .contentShape(Rectangle())
+                .onTapGesture {}
+
+            VStack(alignment: .leading, spacing: 0) {
+                Text(L("没有检测到 Ollama"))
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(WP.title)
+                    .padding(.bottom, 8)
+
+                Text(L("没有 Ollama，AI 功能可能会受限：本地模型暂时用不了，AI 面板会显示不可用。"))
+                    .font(.system(size: 13.5))
+                    .foregroundColor(WP.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .lineSpacing(3)
+                    .padding(.bottom, 20)
+
+                HStack(spacing: 10) {
+                    Spacer()
+                    Button(L("仍然继续")) {
+                        withAnimation(ease(0.16)) { model.skipOllamaWarning = false }
+                        advancePast()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 13))
+                    .foregroundColor(WP.body)
+                    .padding(.horizontal, 18)
+                    .frame(height: 36)
+                    .background(Squircle(radius: 10).fill(WP.well))
+                    .keyboardShortcut(.cancelAction)
+
+                    Button(L("去下载")) {
+                        withAnimation(ease(0.16)) { model.skipOllamaWarning = false }
+                        installer.startDownload()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 24)
+                    .frame(height: 36)
+                    .background(Capsule().fill(WP.blue))
+                    .keyboardShortcut(.defaultAction)
+                }
             }
-            Spacer()
-            ghostButton(model.page == 0 ? "跳过" : "上一页") {
-                if model.page == 0 {
-                    model.notch = true
-                    model.page = 3
-                } else {
-                    model.page = max(0, model.page - 1)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 22)
+            .frame(width: 396)
+            .background(
+                Squircle(radius: 22).fill(Color.white)
+                    .shadow(color: .black.opacity(0.22), radius: 34, x: 0, y: 10)
+            )
+            .overlay(Squircle(radius: 22).stroke(Color.black.opacity(0.06), lineWidth: 0.8))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .transition(.opacity)
+        .zIndex(3)
+    }
+
+    private var footer: some View {
+        VStack(spacing: 0) {
+            if pullStripVisible { pullStrip }
+            footerRow
+        }
+    }
+
+    // 底部拉长的一小段：进度条 + 剩余时间 + 后台说明
+    private var pullStrip: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Text(pull.errorText.isEmpty
+                     ? L("正在下载") + " " + pull.model
+                     : L("下载失败") + " " + (pull.errorText.isEmpty ? "" : "· " + pull.errorText))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(pull.errorText.isEmpty ? WP.title : Color(red: 0.82, green: 0.22, blue: 0.18))
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if pull.isRunning {
+                    Button(L("取消")) { pull.cancel() }
+                        .buttonStyle(SpringGlassStyle())
+                        .font(.system(size: 11.5))
+                        .foregroundColor(WP.tertiary)
+                        .padding(.horizontal, 8)
+                        .frame(height: 24)
+                        .fixedSize()
+                        .focusable(false)
+                }
+                if pull.errorText.isEmpty, let pct = progressPercent {
+                    Text(pct).font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundColor(WP.body)
                 }
             }
 
-            Button(action: advance) {
-                Text(model.page == 3 ? "开始用" : "继续")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.95))
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 8)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.white.opacity(0.16)))
+            if pull.errorText.isEmpty {
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.black.opacity(0.12))
+                        Capsule().fill(WP.blue)
+                            .frame(width: max(2, g.size.width * CGFloat(pull.progress)))
+                    }
+                }
+                .frame(height: 5)
+                .animation(.linear(duration: 0.28), value: pull.progress)
+
+                HStack(spacing: 0) {
+                    Text([pull.etaText, pull.bytesText, pull.speedText]
+                            .filter { !$0.isEmpty }.joined(separator: "  ·  "))
+                        .font(.system(size: 11.5))
+                        .foregroundColor(WP.tertiary)
+                    Spacer(minLength: 8)
+                    Text(L("后台继续下载，可在设置里查看进度"))
+                        .font(.system(size: 11.5))
+                        .foregroundColor(WP.tertiary)
+                }
+            } else {
+                Text(L("可以稍后再试；模型列表不受影响"))
+                    .font(.system(size: 11.5))
+                    .foregroundColor(WP.tertiary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .buttonStyle(.plain)
+        }
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+    }
+
+    private var progressPercent: String? {
+        guard pull.isRunning || pull.finished else { return nil }
+        return "\(Int(pull.progress * 100))%"
+    }
+
+    private var footerRow: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 5) {
+                ForEach(0..<pageCount, id: \.self) { i in
+                    Circle()
+                        .fill(Color.black.opacity(i == model.page ? 0.42 : 0.10))
+                        .frame(width: 6, height: 6)
+                }
+            }
+
+            if model.page == 0 {
+                Button(L("跳过")) {
+                    withAnimation(.easeInOut(duration: 0.35)) {
+                        model.stage = .finale
+                    }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12))
+                .foregroundColor(WP.body)
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .padding(.leading, 14)
+            }
+
+            Spacer()
+
+            Button(action: advance) {
+                Text(L("继续"))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 27)
+                    .frame(height: 34)
+                    .background(Capsule().fill(WP.blue))
+                    .background(Capsule().fill(Color.white.opacity(0.001)))
+                    .glassEffect(.regular.interactive(), in: Capsule())
+                    .overlay(
+                        Capsule().stroke(
+                            LinearGradient(colors: [.white.opacity(0.45), .white.opacity(0.04)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing),
+                            lineWidth: 0.8)
+                    )
+                    .shadow(color: WP.blue.opacity(0.28), radius: 8, x: 0, y: 3)
+            }
+            .buttonStyle(SpringGlassStyle())
             .focusable(false)
-            .padding(.leading, 6)
+            .padding(.leading, 10)
         }
     }
 
     private func ghostButton(_ title: String, action: @escaping () -> Void) -> some View {
         Text(title)
-            .font(.system(size: 11.5))
-            .foregroundColor(.white.opacity(0.42))
+            .font(.system(size: 12))
+            .foregroundColor(WP.body)
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .frame(height: 28)
             .contentShape(Rectangle())
             .onTapGesture(perform: action)
     }
 
+    private func ease(_ d: Double) -> Animation? {
+        reduceMotion ? nil : .easeInOut(duration: d)
+    }
+
     private func advance() {
-        if model.page < 3 {
-            model.page += 1
+        // 模型页：没装 Ollama（也没在下载）就点继续，先提示 AI 会受限
+        if model.page == 5, !isBusy {
+            switch installer.phase {
+            case .missing, .failed:
+                withAnimation(ease(0.18)) { model.skipOllamaWarning = true }
+                return
+            default:
+                break
+            }
+        }
+        advancePast()
+    }
+
+    private func advancePast() {
+        if model.page < pageCount - 1 {
+            withAnimation(ease(0.22)) { model.page += 1 }
         } else {
-            model.finished = true
-            UserDefaults.standard.set(true, forKey: "welcome.done")
-            onClose()
+            withAnimation(.easeInOut(duration: 0.35)) { model.stage = .finale }
         }
     }
 
-    /// 桌宠示意：一个能认出是人形的小剪影，比灰色方块诚实
-    private var figure: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(Color.white.opacity(0.26))
-                .frame(width: 7, height: 28)
-                .rotationEffect(.degrees(-24), anchor: .top)
-                .offset(x: -19, y: 26)
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(Color.white.opacity(0.26))
-                .frame(width: 7, height: 28)
-                .rotationEffect(.degrees(24), anchor: .top)
-                .offset(x: 19, y: 26)
-            VStack(spacing: 3) {
-                Circle()
-                    .fill(Color.white.opacity(0.32))
-                    .frame(width: 21, height: 21)
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.white.opacity(0.30))
-                    .frame(width: 30, height: 42)
-                HStack(spacing: 7) {
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(Color.white.opacity(0.24))
-                        .frame(width: 8, height: 24)
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(Color.white.opacity(0.24))
-                        .frame(width: 8, height: 24)
-                }
-            }
+    /// 激活：地区 → 语言 → 温度单位 / 默认城市 / 日期写法 / 12-24 小时制 / AI 回答语言
+    private func activate() {
+        // 先把前面几页选的形态与偏好落盘（之前只是改了内存里的值，没写盘）
+        island.setForceNotch(model.notch)
+        if !island.llamaModel.isEmpty {
+            UserDefaults.standard.set(island.llamaModel, forKey: "llamaModel")
         }
+        island.saveSettings()
+
+        let line = RegionKit.activate(region: model.region,
+                                      language: model.language,
+                                      island: island)
+        model.activationLine = line
+        withAnimation(.easeOut(duration: 0.35)) { model.activated = true }
+    }
+
+    private func finish() {
+        if !model.activated { activate() }
+        model.finished = true
+        UserDefaults.standard.set(true, forKey: "welcome.done")
+        onClose()
     }
 
     private func pickPhotos() {
@@ -384,79 +1050,358 @@ struct WelcomeView: View {
     }
 }
 
-/// 自绘的岛示意：黑胶囊 + 一点内侧反光，比贴图省事也不用素材
-struct IslandCapsule: View {
+// MARK: - 2D 示意件
+
+/// 超椭圆（squircle）：苹果图标/卡片的连续曲率，而不是四段圆弧硬拼
+struct Squircle: Shape {
+    var radius: CGFloat = 16
+    /// 苹果连续曲率近似：n≈4.5，越大越方
+    var exponent: CGFloat = 4.5
+
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        let r = min(radius, min(rect.width, rect.height) / 2)
+        let n = exponent
+        let seg = 24
+
+        func corner(_ cx: CGFloat, _ cy: CGFloat, _ sx: CGFloat, _ sy: CGFloat, _ t: CGFloat) -> CGPoint {
+            CGPoint(x: cx + pow(abs(cos(t)), 2 / n) * r * sx,
+                    y: cy + pow(abs(sin(t)), 2 / n) * r * sy)
+        }
+
+        p.move(to: CGPoint(x: rect.minX + r, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
+        // 右上
+        for i in 0...seg {
+            let t = (1 - CGFloat(i) / CGFloat(seg)) * .pi / 2
+            p.addLine(to: corner(rect.maxX - r, rect.minY + r, 1, -1, t))
+        }
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
+        // 右下
+        for i in 0...seg {
+            let t = CGFloat(i) / CGFloat(seg) * .pi / 2
+            p.addLine(to: corner(rect.maxX - r, rect.maxY - r, 1, 1, t))
+        }
+        p.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
+        // 左下
+        for i in 0...seg {
+            let t = (1 - CGFloat(i) / CGFloat(seg)) * .pi / 2
+            p.addLine(to: corner(rect.minX + r, rect.maxY - r, -1, 1, t))
+        }
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
+        // 左上
+        for i in 0...seg {
+            let t = CGFloat(i) / CGFloat(seg) * .pi / 2
+            p.addLine(to: corner(rect.minX + r, rect.minY + r, -1, -1, t))
+        }
+        p.closeSubpath()
+        return p
+    }
+}
+
+/// 液态玻璃的按压回弹：按下缩一点，松开用弹簧回到原位
+struct RowPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(Color.black.opacity(configuration.isPressed ? 0.045 : 0))
+    }
+}
+
+struct PressScaleStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.88 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+@MainActor
+enum OllamaIcon {
+    static let image: NSImage? = {
+        guard let hit = OllamaInstaller.locate() else { return nil }
+        let base = NSWorkspace.shared.icon(forFile: hit.path)
+        guard let copy = base.copy() as? NSImage else { return base }
+        copy.size = NSSize(width: 512, height: 512)
+        return copy
+    }()
+}
+
+struct SpringGlassStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .animation(.spring(response: 0.28, dampingFraction: 0.52, blendDuration: 0),
+                       value: configuration.isPressed)
+    }
+}
+
+
+// MARK: - 苹果原生描边字体 Macintosh Skeletal
+
+enum SkeletalFont {
+    static let font: CTFont? = {
+        let url = URL(fileURLWithPath: "/System/Library/PrivateFrameworks/SetupAssistantSupportUI.framework/Versions/A/Resources/MacintoshSkeletal.otf")
+        if FileManager.default.fileExists(atPath: url.path) {
+            CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+            return CTFontCreateWithName("MacintoshSkeletal-Regular" as CFString, 100, nil)
+        }
+        return nil
+    }()
+}
+
+/// 用系统里那个「只在开机/激活时出现」的 Macintosh Skeletal 字体。
+/// 不再按 CFF 轮廓描边（那串点把多笔画首尾硬连成一条线，会多出一条假连接），
+/// 而是读 strk 表：每笔独立的中心线 + 逐点半径，填成真正的管状笔画。
+final class SkeletalGlyphView: NSView {
+    var text: String = "欢迎使用" { didSet { if text != oldValue { needsDisplay = true } } }
+    /// 有官方 Hello/<code>.json 的语言就用那份数据（笔画已接好），否则退回字体
+    var code: String? { didSet { if code != oldValue { needsDisplay = true } } }
+    var progress: Double = 1 { didSet { needsDisplay = true } }
+    /// 线宽倍率：擦除带扫过时笔画先鼓起 19.5% 再平复（官方开机动效）
+    var widthBoost: CGFloat = 1 { didSet { if widthBoost != oldValue { needsDisplay = true } } }
+    private var timer: Timer?
+    private var startedAt = Date()
+
+    struct Layered {
+        var stroke: SkeletalInk.Stroke
+        var offset: CGPoint
+        var length: CGFloat
+    }
+
+    private static var inkCache: [String: (items: [Layered], box: CGRect)] = [:]
+
+    /// 整行文本的笔画：多字形按各自位置拼在一起，中/日/韩是单个连写字形，拉丁语是逐字母
+    static func ink(_ text: String, code: String?) -> (items: [Layered], box: CGRect)? {
+        let key = (code ?? "-") + "|" + text
+        if let hit = inkCache[key] { return hit }
+
+        if let c = code, let official = HelloInk.strokes(code: c) {
+            var items: [Layered] = []
+            var minX = CGFloat.greatestFiniteMagnitude, minY = CGFloat.greatestFiniteMagnitude
+            var maxX = -CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
+            for st in official {
+                var len: CGFloat = 0
+                for k in 1..<st.points.count {
+                    len += hypot(st.points[k].x - st.points[k-1].x, st.points[k].y - st.points[k-1].y)
+                }
+                items.append(Layered(stroke: SkeletalInk.Stroke(points: st.points, radii: st.radii, closed: false),
+                                     offset: .zero, length: max(len, 0.001)))
+                for (j, p) in st.points.enumerated() {
+                    let r = st.radii[j]
+                    minX = min(minX, p.x - r); maxX = max(maxX, p.x + r)
+                    minY = min(minY, p.y - r); maxY = max(maxY, p.y + r)
+                }
+            }
+            guard !items.isEmpty, maxX > minX else { return nil }
+            let out = (items: items, box: CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY))
+            inkCache[key] = out
+            return out
+        }
+
+        guard let base = SkeletalFont.font else { return nil }
+        let font = CTFontCreateCopyWithAttributes(base, 1000, nil, nil)
+        let line = CTLineCreateWithAttributedString(
+            NSAttributedString(string: text, attributes: [.font: font]))
+        let runs = CTLineGetGlyphRuns(line) as! [CTRun]
+        var items: [Layered] = []
+        var minX = CGFloat.greatestFiniteMagnitude, minY = CGFloat.greatestFiniteMagnitude
+        var maxX = -CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
+        for run in runs {
+            let n = CTRunGetGlyphCount(run)
+            guard n > 0 else { continue }
+            var glyphs = [CGGlyph](repeating: 0, count: n)
+            CTRunGetGlyphs(run, CFRange(location: 0, length: n), &glyphs)
+            var pos = [CGPoint](repeating: .zero, count: n)
+            CTRunGetPositions(run, CFRange(location: 0, length: n), &pos)
+            for i in 0..<n {
+                let strokes = SkeletalInk.strokes(for: glyphs[i])
+                let off = CGPoint(x: pos[i].x / 1000, y: pos[i].y / 1000)
+                for s in strokes {
+                    var len: CGFloat = 0
+                    for k in 1..<max(1, s.points.count) {
+                        len += hypot(s.points[k].x - s.points[k-1].x, s.points[k].y - s.points[k-1].y)
+                    }
+                    items.append(Layered(stroke: s, offset: off, length: max(len, 0.001)))
+                    for (j, p) in s.points.enumerated() {
+                        let r = s.radii[j] * SkeletalInk.radiusBoost
+                        let x = p.x + off.x, y = p.y + off.y
+                        minX = min(minX, x - r); maxX = max(maxX, x + r)
+                        minY = min(minY, y - r); maxY = max(maxY, y + r)
+                    }
+                }
+            }
+        }
+        guard !items.isEmpty, maxX > minX else { return nil }
+
+        // 连接：strk 每笔的 start/end 带 target 与 tangency，同一字形里相邻两笔、
+        // 以及连写字母之间，端点其实是同一个点。按端点重合把它们接成一笔连续画，
+        // 否则两头各盖一个圆帽，接缝处会鼓出一颗疙瘩。
+        var chained: [Layered] = []
+        for it in items {
+            if var last = chained.last,
+               let lp = last.stroke.points.last,
+               let fp = it.stroke.points.first,
+               let lr = last.stroke.radii.last,
+               let fr = it.stroke.radii.first {
+                let ax = lp.x + last.offset.x, ay = lp.y + last.offset.y
+                let bx = fp.x + it.offset.x, by = fp.y + it.offset.y
+                if hypot(ax - bx, ay - by) < 0.012 {
+                    let shift = CGPoint(x: it.offset.x - last.offset.x, y: it.offset.y - last.offset.y)
+                    var pts = last.stroke.points
+                    var rs = last.stroke.radii
+                    for (k, p) in it.stroke.points.enumerated() {
+                        pts.append(CGPoint(x: p.x + shift.x, y: p.y + shift.y))
+                        rs.append(it.stroke.radii[k])
+                    }
+                    last.stroke = SkeletalInk.Stroke(points: pts, radii: rs, closed: last.stroke.closed || it.stroke.closed)
+                    last.length += it.length
+                    _ = (lr, fr)
+                    chained[chained.count - 1] = last
+                    continue
+                }
+            }
+            chained.append(it)
+        }
+
+        let out = (items: chained, box: CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY))
+        inkCache[key] = out
+        return out
+    }
+
+    override var isFlipped: Bool { true }
+
+    /// 逐笔写出来：60fps 推进，全程 duration 秒
+    func animateWrite(delay: Double = 0.55, duration: Double = 2.0) {
+        timer?.invalidate()
+        progress = 0
+        startedAt = Date().addingTimeInterval(delay)
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] t in
+            guard let self else { t.invalidate(); return }
+            let p = max(0, min(1, Date().timeIntervalSince(self.startedAt) / duration))
+            self.progress = p
+            if p >= 1 { t.invalidate() }
+        }
+        RunLoop.main.add(timer!, forMode: .common)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext,
+              let ink = Self.ink(text, code: code) else { return }
+        let box = ink.box
+        guard box.width > 0.001, box.height > 0.001 else { return }
+        let inset: CGFloat = 24
+        // 所有语言统一按字高定大小：短词不会被放大成巨字，长词才按宽度收
+        let targetH = (bounds.height - inset * 2) * 0.66
+        var scale = targetH / box.height
+        let maxW = bounds.width - inset * 2
+        if box.width * scale > maxW { scale = maxW / box.width }
+        ctx.saveGState()
+        ctx.translateBy(x: (bounds.width - box.width * scale) / 2,
+                        y: (bounds.height + box.height * scale) / 2)
+        ctx.scaleBy(x: scale, y: -scale)
+        ctx.translateBy(x: -box.minX, y: -box.minY)
+
+        let white = CGColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ctx.setFillColor(white)
+        ctx.setStrokeColor(white)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        // 每一笔：strk 的中心线按长度截断，再用该笔的半径描边；圆头由 CG 负责
+        let total = max(1, ink.items.count)
+        let head = progress >= 1 ? total : Int(progress * Double(total))
+        for (i, item) in ink.items.enumerated() {
+            if i > head { break }
+            let frac: CGFloat = (i < head || progress >= 1)
+                ? 1
+                : CGFloat(progress * Double(total) - Double(head))
+            let s = SkeletalInk.truncate(SkeletalInk.densify(item.stroke), fraction: frac)
+            let (path, width) = SkeletalInk.centerline(s, offset: item.offset, unit: 1)
+            guard !path.isEmpty else { continue }
+            if width <= 0 {
+                ctx.addPath(path); ctx.fillPath()
+            } else {
+                ctx.setLineWidth(width * widthBoost)
+                ctx.addPath(path); ctx.strokePath()
+            }
+        }
+        ctx.restoreGState()
+    }
+}
+
+struct SkeletalText: View {
+    var text: String
+    var progress: Double
+    var box: CGSize = CGSize(width: 640, height: 250)
+    var code: String? = nil
+    var widthBoost: CGFloat = 1
+    var autoAnimate: Bool = true
+
+    var body: some View {
+        SkeletalRepresentable(text: text, progress: progress, code: code,
+                              widthBoost: widthBoost, autoAnimate: autoAnimate)
+            .frame(width: box.width, height: box.height)
+    }
+}
+
+struct SkeletalRepresentable: NSViewRepresentable {
+    var text: String
+    var progress: Double
+    var code: String? = nil
+    var widthBoost: CGFloat = 1
+    /// 由外部推进进度（问候轮播）时不要再自己跑一遍动画，否则两边打架会闪
+    var autoAnimate: Bool = true
+    func makeNSView(context: Context) -> SkeletalGlyphView {
+        let v = SkeletalGlyphView()
+        v.text = text
+        v.code = code
+        v.widthBoost = widthBoost
+        v.progress = autoAnimate ? 0 : progress
+        if autoAnimate { DispatchQueue.main.async { v.animateWrite() } }
+        return v
+    }
+    func updateNSView(_ v: SkeletalGlyphView, context: Context) {
+        if v.text != text || v.code != code {
+            v.text = text
+            v.code = code
+            if autoAnimate { v.animateWrite() }
+        }
+        v.widthBoost = widthBoost
+        if !autoAnimate { v.progress = progress }
+    }
+}
+
+/// 纯平的岛示意：一块实心黑胶囊，一条浅边。没有渐变、没有内发光、没有投影。
+struct FlatIsland: View {
     var width: CGFloat = 160
     var height: CGFloat = 34
-    var glow: Bool = false
 
     var body: some View {
         RoundedRectangle(cornerRadius: height / 2, style: .continuous)
-            .fill(LinearGradient(colors: [Color(white: 0.03), Color.black],
-                                 startPoint: .top, endPoint: .bottom))
+            .fill(Color.black)
             .frame(width: width, height: height)
-            .overlay(
-                RoundedRectangle(cornerRadius: height / 2, style: .continuous)
-                    .stroke(Color.white.opacity(0.16), lineWidth: 0.9)
-            )
-            .overlay {
-                // 洞里那点冷光，是它“活着”的唯一暗示
-                Circle()
-                    .fill(RadialGradient(colors: [Color(red: 0.55, green: 0.70, blue: 1.0).opacity(glow ? 0.30 : 0.12),
-                                                  .clear],
-                                         center: .center, startRadius: 0, endRadius: height * 0.9))
-                    .frame(width: height * 0.32, height: height * 0.32)
-            }
-            .overlay(alignment: .top) {
-                RoundedRectangle(cornerRadius: height / 2, style: .continuous)
-                    .fill(Color.white.opacity(glow ? 0.10 : 0.05))
-                    .frame(height: height * 0.32)
-                    .padding(.horizontal, height * 0.35)
-                    .padding(.top, 1.5)
-            }
-            .shadow(color: .black.opacity(0.6), radius: 12, y: 6)
+            .overlay(RoundedRectangle(cornerRadius: height / 2, style: .continuous)
+                .stroke(Color.white.opacity(0.10), lineWidth: 0.6))
     }
 }
 
-/// 全屏背后的虚化层：一片毛玻璃 + 一层压暗，让桌面退到后面去
-struct BackdropBlur: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        let v = NSVisualEffectView()
-        v.material = .hudWindow
-        v.blendingMode = .behindWindow
-        v.state = .active
-        let tint = NSView()
-        tint.wantsLayer = true
-        tint.layer?.backgroundColor = NSColor(white: 0, alpha: 0.36).cgColor
-        tint.translatesAutoresizingMaskIntoConstraints = false
-        v.addSubview(tint)
-        NSLayoutConstraint.activate([
-            tint.leadingAnchor.constraint(equalTo: v.leadingAnchor),
-            tint.trailingAnchor.constraint(equalTo: v.trailingAnchor),
-            tint.topAnchor.constraint(equalTo: v.topAnchor),
-            tint.bottomAnchor.constraint(equalTo: v.bottomAnchor)
-        ])
-        return v
-    }
-    func updateNSView(_ nsView: NSView, context: Context) {}
-}
-
-/// 首次开箱：全屏虚化 + 中央一张向导卡。App 是 LSUIElement，所以自己铺一层覆盖窗
+/// 首次开箱：桌面磨砂 + 中央向导卡。App 是 LSUIElement，所以自己铺一层覆盖窗
 @MainActor
 final class WelcomeWindowController {
     static let shared = WelcomeWindowController()
     private var window: NSWindow?
 
-    func show() {
+    func show(model island: IslandModel) {
         if let w = window {
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
         guard let screen = NSScreen.main else { return }
-        let w = NSWindow(contentRect: screen.frame,
-                         styleMask: [.borderless],
-                         backing: .buffered, defer: false)
+        let w = WelcomeWindow(contentRect: screen.frame,
+                              styleMask: [.borderless],
+                              backing: .buffered, defer: false)
         w.title = ""
         w.isOpaque = false
         w.hasShadow = false
@@ -473,17 +1418,21 @@ final class WelcomeWindowController {
 
         let model = WelcomeModel.shared
         model.page = 0
+        if CommandLine.arguments.contains("--welcome-guide") {
+            model.stage = .guide
+        }
+        if CommandLine.arguments.contains("--welcome-finale") {
+            model.stage = .finale
+        }
         if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--welcome-page=") }),
            let n = Int(arg.dropFirst("--welcome-page=".count)) {
-            model.page = min(max(n, 0), 3)
+            model.page = min(max(n, 0), WP.totalSteps - 1)
+            model.stage = .guide
         }
 
-        let root = ZStack {
-            BackdropBlur()
-            WelcomeView(model: model, onClose: { [weak w] in
-                w?.close()
-            })
-        }
+        let root = WelcomeView(model: model, island: island, onClose: { [weak w] in
+            w?.close()
+        })
 
         let host = NSHostingView(rootView: root)
         host.frame = NSRect(origin: .zero, size: screen.frame.size)
@@ -503,4 +1452,176 @@ final class WelcomeWindowController {
         NSApp.activate(ignoringOtherApps: true)
         window = w
     }
+}
+
+/// 带搜索框的长列表：标题 + 总数 + 搜索 + 可滚动的选择列表
+private struct PickerList: View {
+    var title: String
+    var unit: String
+    var placeholder: String
+    var items: [String]
+    @Binding var selection: String
+    @ObservedObject var search: SearchField
+
+    private var query: String { search.query }
+
+    private var filtered: [String] {
+        let q = search.query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return items }
+        return items.filter { $0.localizedCaseInsensitiveContains(q) }
+    }
+
+    var body: some View {
+        VStack(spacing: 20) {
+            VStack(spacing: 7) {
+                Text(title)
+                    .font(.system(size: 30, weight: .semibold))
+                    .tracking(0.2)
+                    .foregroundColor(WP.title)
+                Text(L("共") + " \(items.count) " + unit)
+                    .font(.system(size: 12.5))
+                    .foregroundColor(WP.tertiary)
+            }
+
+            VStack(spacing: 0) {
+                searchField
+                Rectangle().fill(WP.hairline).frame(height: 0.7)
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        LazyVStack(spacing: 0) {
+                            ForEach(filtered, id: \.self) { name in
+                                row(name)
+                                if name != filtered.last {
+                                    Rectangle().fill(WP.hairline)
+                                        .frame(height: 0.7)
+                                        .padding(.leading, 18)
+                                }
+                            }
+                            if filtered.isEmpty {
+                                Text("没有找到“\(search.query)”")
+                                    .font(.system(size: 12.5))
+                                    .foregroundColor(WP.tertiary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 30)
+                            }
+                        }
+                    }
+                    .frame(height: 330)
+                    // 顶部淡出一点，滚动到半行时不会露出被切掉的字
+                    .overlay(alignment: .top) {
+                        LinearGradient(colors: [WP.tile, WP.tile.opacity(0)],
+                                       startPoint: .top, endPoint: .bottom)
+                            .frame(height: 12)
+                            .allowsHitTesting(false)
+                    }
+                    .onAppear {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                            proxy.scrollTo(selection, anchor: .center)
+                        }
+                    }
+                }
+            }
+            .frame(width: 560)
+            .background(Squircle(radius: 14).fill(WP.tile))
+            .overlay(Squircle(radius: 14).stroke(WP.hairline, lineWidth: 0.8))
+            .clipShape(Squircle(radius: 14))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        .padding(.horizontal, 46)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(WP.tertiary)
+            AppKitTextField(text: $search.query, placeholder: placeholder)
+            if !search.query.isEmpty {
+                Button {
+                    search.query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundColor(WP.tertiary)
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+            }
+        }
+        .padding(.horizontal, 15)
+        .frame(height: 41)
+    }
+
+    private func row(_ name: String) -> some View {
+        Button {
+            selection = name
+        } label: {
+            HStack(spacing: 12) {
+                Text(name)
+                    .font(.system(size: 13.5, weight: selection == name ? .medium : .regular))
+                    .foregroundColor(WP.title)
+                Spacer(minLength: 0)
+                Image(systemName: "checkmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(WP.blue)
+                    .opacity(selection == name ? 1 : 0)
+            }
+            .padding(.horizontal, 18)
+            .frame(height: 40)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .id(name)
+    }
+}
+
+/// 无边框窗口里的 SwiftUI TextField 拿不到键盘焦点，这里换成 AppKit 的输入框，
+/// 出现时直接把 first responder 抢过来，用户一进来就能打字搜索
+private struct AppKitTextField: NSViewRepresentable {
+    @Binding var text: String
+    var placeholder: String
+
+    final class Coord: NSObject, NSTextFieldDelegate {
+        var binding: Binding<String>
+        init(_ b: Binding<String>) { binding = b }
+        func controlTextDidChange(_ n: Notification) {
+            guard let f = n.object as? NSTextField else { return }
+            binding.wrappedValue = f.stringValue
+        }
+    }
+
+    func makeCoordinator() -> Coord { Coord($text) }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let f = NSTextField()
+        f.isBordered = false
+        f.drawsBackground = false
+        f.focusRingType = .none
+        f.font = .systemFont(ofSize: 13)
+        f.textColor = NSColor.black.withAlphaComponent(0.88)
+        f.placeholderAttributedString = NSAttributedString(
+            string: placeholder,
+            attributes: [
+                .foregroundColor: NSColor.black.withAlphaComponent(0.34),
+                .font: NSFont.systemFont(ofSize: 13)
+            ])
+        f.delegate = context.coordinator
+        DispatchQueue.main.async {
+            if let w = f.window { w.makeFirstResponder(f) }
+        }
+        return f
+    }
+
+    func updateNSView(_ f: NSTextField, context: Context) {
+        if f.stringValue != text { f.stringValue = text }
+        context.coordinator.binding = $text
+    }
+}
+
+/// 无边框窗口默认 canBecomeKey = false，键盘事件（搜索框、Esc）全都会被丢掉
+final class WelcomeWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
 }

@@ -14,7 +14,7 @@ struct TodoPanel: View {
                 Image(systemName: "plus.circle.fill")
                     .font(.system(size: 11 * s))
                     .foregroundColor(.white.opacity(0.4))
-                TextField("添加一项待办，回车确认", text: Binding(
+                TextField(L("添加一项待办，回车确认"), text: Binding(
                     get: { model.todoDraft },
                     set: { model.todoDraft = $0 }
                 ))
@@ -36,7 +36,7 @@ struct TodoPanel: View {
                     Image(systemName: "checkmark.circle")
                         .font(.system(size: 18 * s))
                         .foregroundColor(.white.opacity(0.22))
-                    Text("还没有待办，先加一条吧")
+                    Text(L("还没有待办，先加一条吧"))
                         .font(.system(size: 9.5 * s))
                         .foregroundColor(.white.opacity(0.3))
                 }
@@ -59,7 +59,7 @@ struct TodoPanel: View {
                 Spacer()
                 if doneCount > 0 {
                     Button { model.clearDoneTodos() } label: {
-                        Text("清除已完成")
+                        Text(L("清除已完成"))
                             .font(.system(size: 8.5 * s, weight: .medium))
                             .foregroundColor(.white.opacity(0.8))
                             .padding(.horizontal, 8 * s)
@@ -121,13 +121,13 @@ struct NotesPanel: View {
                 Image(systemName: "square.and.pencil")
                     .font(.system(size: 10 * s, weight: .semibold))
                     .foregroundColor(.white.opacity(0.55))
-                Text("速记 · 自动保存")
+                Text(L("速记 · 自动保存"))
                     .font(.system(size: 9.5 * s, weight: .medium))
                     .foregroundColor(.white.opacity(0.55))
                 Spacer()
                 if !model.scratchpad.isEmpty {
                     Button { model.updateScratchpad("") } label: {
-                        Text("清空")
+                        Text(L("清空"))
                             .font(.system(size: 8.5 * s))
                             .foregroundColor(.white.opacity(0.5))
                     }
@@ -173,7 +173,7 @@ struct CameraMirrorView: View {
                 Image(systemName: "camera.fill")
                     .font(.system(size: 10 * s, weight: .semibold))
                     .foregroundColor(.white.opacity(0.6))
-                Text("镜子")
+                Text(L("镜子"))
                     .font(.system(size: 9.5 * s, weight: .medium))
                     .foregroundColor(.white.opacity(0.6))
                 Spacer()
@@ -216,14 +216,14 @@ struct CameraMirrorView: View {
             Image(systemName: "camera.metering.unknown")
                 .font(.system(size: 20 * s))
                 .foregroundColor(.white.opacity(0.5))
-            Text("无法使用摄像头")
+            Text(L("无法使用摄像头"))
                 .font(.system(size: 11 * s, weight: .semibold))
                 .foregroundColor(.white.opacity(0.85))
-            Text("请在系统设置里允许灵动岛访问摄像头")
+            Text(L("请在系统设置里允许灵动岛访问摄像头"))
                 .font(.system(size: 9 * s))
                 .foregroundColor(.white.opacity(0.5))
             Button { model.openCameraPrivacySettings() } label: {
-                Text("打开隐私设置")
+                Text(L("打开隐私设置"))
                     .font(.system(size: 9.5 * s, weight: .medium))
                     .foregroundColor(.white)
                     .padding(.horizontal, 12 * s)

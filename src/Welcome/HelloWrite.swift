@@ -164,6 +164,72 @@ final class HelloClock: ObservableObject {
         ticker = tm
     }
     func stop() { ticker?.invalidate(); ticker = nil }
+
+    // MARK: - 写完之后轮播各语言的「你好」
+
+    /// 字体里真能描出来的问候语：逐字验过字形路径，阿拉伯语那串路径全空所以没放
+    static let greetings: [String] = [
+        "你好", "こんにちは", "안녕하세요", "Bonjour", "Hallo", "Hola", "Ciao", "Olá",
+        "Привет", "Привіт", "Γειά", "Merhaba", "Hej", "Cześć", "Ahoj", "Bok",
+        "Halló", "Szia", "Salut", "Halo", "สวัสดี", "שלום", "नमस्ते", "Xin chào"
+    ]
+    /// 当前这一条问候（整个词一次性画好，不再一格一格重写）
+    @Published var greetText: String? = nil
+    /// 正在被擦掉的上一词（擦除带扫过时和 greetText 叠在一起）
+    @Published var greetPrev: String? = nil
+    /// 擦除带进度 0…1，从左往右
+    @Published var greetWipe: Double = 1
+    /// 手写 hello 的 Canvas 是否还留在画面上
+    @Published var canvasVisible = true
+    private var greetTask: Task<Void, Never>?
+    private var stopped = false
+
+    /// 按钮亮起后 1.5 秒没人点，就换一个国家的问候：
+    /// 按官方开机动效，之后的语言不再逐笔重写，而是一条擦除带从左扫过、把上一词换掉
+    func startGreetingLoop() {
+        stopped = false
+        greetTask?.cancel()
+        greetTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            while !self.showButton {
+                if self.stopped { return }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            var next = 0
+            while !self.stopped {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                if self.stopped { return }
+                let text = Self.greetings[next % Self.greetings.count]
+                next += 1
+
+                if self.greetText != nil {
+                    self.greetPrev = self.greetText
+                } else {
+                    // 第一条：手写 hello 淡走
+                    withAnimation(.easeInOut(duration: 0.45)) { self.canvasVisible = false }
+                }
+                self.greetText = text
+                self.greetWipe = 0
+
+                // 擦除带扫过：0.55 秒，帧率跟屏幕一样
+                let steps = 33
+                for k in 1...steps {
+                    if self.stopped { return }
+                    try? await Task.sleep(nanoseconds: UInt64(1_000_000_000 / 60))
+                    self.greetWipe = Double(k) / Double(steps)
+                }
+                self.greetPrev = nil
+                self.greetWipe = 1
+            }
+        }
+    }
+
+    func stopAll() {
+        stopped = true
+        greetTask?.cancel()
+        greetTask = nil
+        stop()
+    }
     deinit { ticker?.invalidate() }
 }
 
@@ -775,6 +841,7 @@ struct HelloWriteView: View {
     @ObservedObject var clock: HelloClock
     var onDone: () -> Void
 
+
     var body: some View {
         GeometryReader { geo in
             content(size: geo.size)
@@ -790,6 +857,24 @@ struct HelloWriteView: View {
                 var c = ctx
                 HelloGeom.draw(&c, size: size, t: clock.t)
             }
+            .opacity(clock.canvasVisible ? 1 : 0)
+
+            // 擦除带：上一词被扫掉、下一词被扫出来。官方口径是笔画先鼓起 19.5% 再消失，
+            // 所以给两层的线宽都挂一点鼓包，擦到哪儿哪儿变粗，过去了就平复
+            if let prev = clock.greetPrev {
+                SkeletalText(text: prev, progress: 1,
+                             box: greetBox(size), code: HelloInk.code(for: prev),
+                             widthBoost: 1 + 0.195 * CGFloat(sin(Double.pi * clock.greetWipe)),
+                             autoAnimate: false)
+                    .mask(WipeBand(progress: clock.greetWipe, revealing: false))
+            }
+            if let gt = clock.greetText {
+                SkeletalText(text: gt, progress: 1,
+                             box: greetBox(size), code: HelloInk.code(for: gt),
+                             widthBoost: 1 + 0.195 * CGFloat(max(0, 1 - clock.greetWipe * 2.5)),
+                             autoAnimate: false)
+                    .mask(WipeBand(progress: clock.greetWipe, revealing: true))
+            }
 
             VStack {
                 Spacer()
@@ -800,36 +885,70 @@ struct HelloWriteView: View {
         .ignoresSafeArea()
         .onAppear {
             clock.start()
+            // 写完没人继续，就一直换语言重写（录 hello 循环的模式下不轮播）
+            if !HelloClock.loop { clock.startGreetingLoop() }
             // 演示模式：hello 播完停一会儿，自己进向导，方便整段录制
             if CommandLine.arguments.contains("--welcome-auto") {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) {
-                    clock.stop()
+                    clock.stopAll()
                     onDone()
                 }
             }
         }
+        .onDisappear { clock.stopAll() }
+    }
+
+    private func greetBox(_ size: CGSize) -> CGSize {
+        CGSize(width: min(size.width * 0.86, 1180), height: 380)
     }
 
     private var continueButton: some View {
-        Text("继续")
-            .font(.system(size: 15))
-            .foregroundColor(.white.opacity(0.92))
-            .frame(minWidth: 86)
-            .padding(.horizontal, 22)
-            .padding(.vertical, 11)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.white.opacity(0.10))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
-            )
-            .contentShape(Rectangle())
-            .onTapGesture {
-                clock.stop()
-                onDone()
-            }
-            .opacity(clock.showButton ? 1 : 0)
+        Button {
+            clock.stopAll()
+            onDone()
+        } label: {
+            Text(L("继续"))
+                .font(.system(size: 15, weight: .medium))
+                .foregroundColor(Color.black.opacity(0.86))
+                .frame(minWidth: 92)
+                .padding(.horizontal, 30)
+                .frame(height: 40)
+                .background(Capsule().fill(Color.white.opacity(0.92)))
+                .glassEffect(.regular.interactive(), in: Capsule())
+                .overlay(
+                    Capsule().stroke(
+                        LinearGradient(colors: [.white.opacity(0.55), .white.opacity(0.10)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: 0.8)
+                )
+                .shadow(color: .black.opacity(0.22), radius: 14, x: 0, y: 6)
+        }
+        .buttonStyle(SpringGlassStyle())
+        .focusable(false)
+        .opacity(clock.showButton ? 1 : 0)
+    }
+}
+
+/// 擦除带：一条竖直的柔边，从左扫到右。
+/// revealing = true 时只露出带子左边（新词入场），false 时只留带子右边（旧词退场）。
+private struct WipeBand: View {
+    var progress: Double
+    var revealing: Bool
+
+    var body: some View {
+        GeometryReader { g in
+            let w = max(1, g.size.width)
+            let edge = max(24, w * 0.10)
+            let x = CGFloat(max(0, min(1, progress))) * (w + edge) - edge * 0.5
+            let lo = max(0, min(1, (x - edge / 2) / w))
+            let hi = max(0, min(1, (x + edge / 2) / w))
+            let a = min(lo, hi)
+            let b = max(lo, hi)
+            let stops: [Gradient.Stop] = revealing
+                ? [.init(color: .white, location: a), .init(color: .white.opacity(0), location: b)]
+                : [.init(color: .white.opacity(0), location: a), .init(color: .white, location: b)]
+            Rectangle()
+                .fill(LinearGradient(stops: stops, startPoint: .leading, endPoint: .trailing))
+        }
     }
 }

@@ -35,6 +35,9 @@ enum WeatherCode {
         default: return ("cloud.fill", "多云")
         }
     }
+
+    /// 天气文字跟着界面语言走
+    static func text(_ code: Int) -> String { L(describe(code).text) }
 }
 
 @MainActor
