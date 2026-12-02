@@ -651,6 +651,7 @@ struct GeneralPage: View {
                           isOn: model.livePowerOn) { on in
                     model.livePowerOn = on; model.saveSettings() }
                     .disabled(!LiveActivityCenter.hasBattery)
+                    .opacity(LiveActivityCenter.hasBattery ? 1 : 0.45)
                 ToggleRow(label: L("蓝牙设备"),
                           hint: L("蓝牙耳机等设备连上或断开时提示"),
                           isOn: model.liveBluetoothOn) { on in
