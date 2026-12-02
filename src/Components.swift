@@ -444,6 +444,6 @@ struct IslandScrim: View {
     var body: some View {
         Color.black.opacity(opacity)
             .contentShape(Rectangle())
-            .onTapGesture { withAnimation(IslandModel.quick) { close() } }
+            .onTapGesture { withAnimation(IslandModel.menuSpring) { close() } }
     }
 }

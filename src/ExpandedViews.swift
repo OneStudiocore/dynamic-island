@@ -25,11 +25,14 @@ struct ExpandedView: View {
             // 这里的每一个数都来自 PanelMetrics：面板高度是「内容 + 外壳」算出来的，
             // 外壳要是再手写一遍，两边就会各走各的，主页被切那次就是这么来的
             VStack(spacing: PanelMetrics.gap * s) {
-                header
-                Rectangle()
-                    .fill(Color.white.opacity(0.14))
-                    .frame(height: PanelMetrics.divider * s)
-                    .padding(.horizontal, -18 * s)
+                // 代码控制台自己有一套项目 / 模型 / 关闭，别再顶一层全局导航
+                if !model.codingMode {
+                    header
+                    Rectangle()
+                        .fill(Color.white.opacity(0.14))
+                        .frame(height: PanelMetrics.divider * s)
+                        .padding(.horizontal, -18 * s)
+                }
                 panel
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -42,7 +45,7 @@ struct ExpandedView: View {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        withAnimation(IslandModel.quick) { model.headerMenu = .none }
+                        withAnimation(IslandModel.menuSpring) { model.headerMenu = .none }
                     }
                     .zIndex(1)
 
@@ -53,7 +56,13 @@ struct ExpandedView: View {
                     .padding(.trailing, model.headerMenu == .actions ? 18 * s : 0)
                     .frame(maxWidth: .infinity,
                            alignment: model.headerMenu == .actions ? .trailing : .leading)
-                    .transition(.opacity)
+                    .transition(.asymmetric(
+                        insertion: .scale(scale: 0.94,
+                                          anchor: model.headerMenu == .actions ? .topTrailing : .topLeading)
+                            .combined(with: .opacity)
+                            .combined(with: .offset(y: -4 * s)),
+                        removal: .opacity
+                    ))
                     .zIndex(3)
             }
         }
@@ -95,7 +104,7 @@ struct ExpandedView: View {
 
     private func toggleMenu(_ kind: HeaderMenuKind) {
         model.pinned = true                    // 看菜单时别被鼠标移出收起来
-        withAnimation(IslandModel.quick) {
+        withAnimation(IslandModel.menuSpring) {
             model.headerMenu = (model.headerMenu == kind) ? .none : kind
         }
     }
@@ -228,7 +237,12 @@ struct ExpandedView: View {
         case .music: MusicPanel(model: model)
         case .timer: TimerPanel(model: model)
         case .clipboard: ClipboardPanel(model: model)
-        case .chat: LlamaPanel(model: model)
+        case .chat:
+            if model.codingMode {
+                CodingConsoleView(model: model)
+            } else {
+                LlamaPanel(model: model, dictation: model.dictation)
+            }
         case .todo: TodoPanel(model: model)
         case .notes: NotesPanel(model: model)
         }
@@ -497,6 +511,8 @@ struct ClipboardPanel: View {
 
 struct LlamaPanel: View {
     @ObservedObject var model: IslandModel
+    /// 听写服务单独观察一下：它的录音/电平变化不经过 IslandModel
+    @ObservedObject var dictation: DictationService
 
     private var s: CGFloat { model.screenScale }
 
@@ -509,6 +525,7 @@ struct LlamaPanel: View {
 
     /// 状态灯旁的实时文字：在线给毫秒，离线写「离线」，还没探过写「检测中」
     private var healthLabel: String {
+        if model.spaceDictating || dictation.recording { return "听写中" }
         // 图片模式直接报图片服务，别混进文字模型那套「生成中」
         if model.imageMode { return L("图像") }
         if model.usingCloudChat { return model.chatBusy ? L("生成中") : L("云端") }
@@ -517,7 +534,10 @@ struct LlamaPanel: View {
         return model.llamaConnected ? "\(model.llamaLatencyMs)ms" : "离线"
     }
 
+    private var dictationTint: Color { Color(red: 1.0, green: 0.40, blue: 0.40) }
+
     private var statusColor: Color {
+        if model.spaceDictating || dictation.recording { return dictationTint }
         if model.imageMode { return model.effectiveAccent }
         if model.chatBusy { return model.effectiveAccent }
         if model.usingCloudChat { return model.effectiveAccent.opacity(0.85) }
@@ -546,7 +566,7 @@ struct LlamaPanel: View {
                 if !model.pendingImages.isEmpty && !model.imageMode { pendingImagesRow }
 
                 if model.showQuickPrompts && model.chatTurns.isEmpty && model.pendingImages.isEmpty
-                    && !model.showAttachMenu && !model.imageMode {
+                    && !model.showAttachMenu && !model.imageMode && !model.codingMode {
                     quickPromptRow
                 }
 
@@ -582,6 +602,15 @@ struct LlamaPanel: View {
                 .transition(.opacity)
                 .zIndex(4)
             }
+
+            if model.codingSetup {
+                CodingSetupView(model: model)
+                    .transition(.asymmetric(
+                        insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .top)),
+                        removal: .opacity
+                    ))
+                    .zIndex(8)
+            }
         }
         .coordinateSpace(name: "chatPanel")
         .overlayPreferenceValue(ChipAnchorKey.self) { anchors in
@@ -592,19 +621,80 @@ struct LlamaPanel: View {
             }
             .allowsHitTesting(model.imageMenu != nil)
         }
+        .onAppear { installSpaceMonitor() }
+        .onDisappear {
+            removeSpaceMonitor()
+            model.cancelSpaceDictation()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            model.cancelSpaceDictation()
+        }
+    }
+
+    // MARK: 空格长按听写
+
+    /// 只在岛自己的聊天面板里接管空格：轻点补空格，按住 0.32s 开麦，松手停。
+    private func installSpaceMonitor() {
+        guard SpaceKeyMonitor.token == nil else { return }
+        SpaceKeyMonitor.token = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
+            guard event.keyCode == 49 else { return event }
+            guard NSApp.keyWindow is IslandWindow else { return event }
+            guard !model.chatBusy, !model.editingEndpoint, !model.showModelPicker,
+                  !model.showTaskShelf, !model.showReasoningPanel,
+                  !model.showAttachMenu, model.imageMenu == nil else { return event }
+            let blocked = event.modifierFlags.intersection([.command, .control, .option])
+            guard blocked.isEmpty else { return event }
+
+            switch event.type {
+            case .keyDown:
+                // 系统的按键重复会连续塞空格，这里全部吃掉；松手时再按轻点补一个
+                if event.isARepeat { return nil }
+                model.spaceDown()
+                return nil
+            case .keyUp:
+                if model.spaceUp() { insertSpaceAtCursor() }
+                return nil
+            default:
+                return event
+            }
+        }
+    }
+
+    private func removeSpaceMonitor() {
+        if let monitor = SpaceKeyMonitor.token {
+            NSEvent.removeMonitor(monitor)
+            SpaceKeyMonitor.token = nil
+        }
+    }
+
+    private func insertSpaceAtCursor() {
+        if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
+            editor.insertText(" ", replacementRange: editor.selectedRange())
+        } else {
+            model.chatDraft += " "
+        }
     }
 
     /// 推理强度浮层：贴在输入行上方、右对齐，整块都在岛内，
     /// 滑到 Max 时鼠标仍留在岛里，不会被判成「离开」而收起
     private var reasoningOverlay: some View {
         ZStack(alignment: .bottomTrailing) {
-            IslandScrim(opacity: 0.12) { model.showReasoningPanel = false }
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(IslandModel.menuSpring) { model.showReasoningPanel = false }
+                }
 
             ReasoningPanel(model: model, scale: s)
                 .islandCard(scale: s)
                 .padding(.trailing, 14 * s)
                 .padding(.bottom, 46 * s)
-                .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottomTrailing)))
+                .transition(.asymmetric(
+                    insertion: .scale(scale: 0.94, anchor: .bottomTrailing)
+                        .combined(with: .opacity)
+                        .combined(with: .offset(y: 5 * s)),
+                    removal: .scale(scale: 0.98, anchor: .bottomTrailing).combined(with: .opacity)
+                ))
         }
         .zIndex(5)
     }
@@ -673,9 +763,16 @@ struct LlamaPanel: View {
                   ? "云端对话：\(model.activeCloudProvider?.name ?? "")"
                   : "本机 Ollama \(model.llamaEndpoint) · \(healthLabel)")
 
+            if model.spaceDictating || dictation.recording {
+                DictationBars(level: dictation.level, tint: dictationTint, scale: s)
+                    .transition(.opacity)
+            }
+
             if model.imageMode { imageChip } else { modelSelector }
 
             imageToggle
+
+            if !model.imageMode { codexChip }
 
             if model.imageMode {
                 imageRatioChip
@@ -684,9 +781,12 @@ struct LlamaPanel: View {
             }
 
             if model.chatBusy && !model.imageMode {
-                Text(L("生成中"))
+                Text(model.codingMode
+                     ? (model.codingStatus.isEmpty ? L("编码中") : model.codingStatus)
+                     : L("生成中"))
                     .font(.system(size: 8.5 * s, weight: .medium))
                     .foregroundColor(model.effectiveAccent.opacity(0.8))
+                    .lineLimit(1)
             }
 
             Spacer(minLength: 2 * s)
@@ -728,7 +828,7 @@ struct LlamaPanel: View {
     // 自绘模型选择器：点击展开自绘下拉
     private var modelSelector: some View {
         Button {
-            withAnimation(IslandModel.quick) { model.showModelPicker.toggle() }
+            withAnimation(IslandModel.menuSpring) { model.showModelPicker.toggle() }
         } label: {
             HStack(spacing: 4 * s) {
                 if model.usingCloudChat {
@@ -749,7 +849,7 @@ struct LlamaPanel: View {
             .background(Capsule().fill(Color.white.opacity(0.09)))
             .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(IslandPressStyle(scale: 0.96))
         .fixedSize()
     }
 
@@ -790,6 +890,54 @@ struct LlamaPanel: View {
         .help(on ? L("回到文字对话") : L("跟图片模型对话"))
         .accessibilityLabel(L("图片生成"))
         .accessibilityAddTraits(on ? [.isSelected] : [])
+    }
+
+    /// 代码入口：收进顶栏，跟模型、图片开关同一排。
+    /// 点一下先在岛内选项目文件夹，选完整个岛展开成代码控制台。
+    private var codexChip: some View {
+        let on = model.codingMode
+        let hot = HoverState.shared.key == "chat-codex"
+        return Button {
+            model.toggleCodingMode()
+        } label: {
+            HStack(spacing: 3.5 * s) {
+                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                    .font(.system(size: 9 * s, weight: .semibold))
+                if on || model.codingSetup {
+                    Text("代码")
+                        .font(.system(size: 9.5 * s, weight: .medium))
+                        .lineLimit(1)
+                }
+            }
+            .foregroundColor(on ? .white.opacity(0.95) : .white.opacity(hot ? 0.9 : 0.45))
+            .padding(.horizontal, on ? 7 * s : 5 * s)
+            .frame(height: 20 * s)
+            .background(
+                Capsule().fill(on ? model.effectiveAccent.opacity(0.26)
+                                  : Color.white.opacity(hot ? 0.16 : 0))
+            )
+            .overlay(
+                Capsule().strokeBorder(on ? model.effectiveAccent.opacity(0.55) : .clear,
+                                       lineWidth: 0.7)
+            )
+            .shadow(color: on ? model.effectiveAccent.opacity(0.35) : .clear,
+                    radius: on ? 6 * s : 0)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .hoverBoost("chat-codex", scale: 1.06, lift: 0, glow: 0.15)
+        .animation(.spring(response: 0.24, dampingFraction: 0.7), value: on)
+        .help(model.codingSetup
+              ? "正在选项目文件夹"
+              : "打开代码控制台：先在岛内选项目文件夹")
+        .accessibilityLabel(L("代码控制台"))
+        .accessibilityAddTraits(on ? [.isSelected] : [])
+        .contextMenu {
+            Button(L("选择项目文件夹…")) { model.chooseCodexWorkspace() }
+            if on {
+                Button(L("关闭代码控制台")) { model.closeCodingConsole() }
+            }
+        }
     }
 
     /// 图片模式下多出来的三项：画幅、档位、精细程度。
@@ -936,28 +1084,51 @@ struct LlamaPanel: View {
         .accessibilityLabel(L("出图模型") + " · " + model.imageModel.title)
     }
 
-    // 自绘下拉浮层：遮罩 + 卡片列表
+    // 自绘下拉浮层：不再整块压暗，菜单像 macOS 一样直接从触发处展开
     private func modelPickerPopover(maxHeight: CGFloat) -> some View {
-        ZStack {
-            IslandScrim(opacity: 0.25) { model.showModelPicker = false }
+        ZStack(alignment: .topLeading) {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(IslandModel.menuSpring) { model.showModelPicker = false }
+                }
+
             pickerCard(maxHeight: maxHeight)
+                .transition(.asymmetric(
+                    insertion: .scale(scale: 0.94, anchor: .topLeading)
+                        .combined(with: .opacity)
+                        .combined(with: .offset(y: -5 * s)),
+                    removal: .scale(scale: 0.98, anchor: .topLeading).combined(with: .opacity)
+                ))
         }
-        .transition(.opacity)
     }
 
-    /// 卡片本体：高度吃面板可用高度，保证整块都待在岛里
+    /// 卡片本体：短菜单按内容收高，长菜单才滚动；不再一律撑到面板底
     private func pickerCard(maxHeight: CGFloat) -> some View {
-        ScrollView {
+        let available = max(140 * s, maxHeight - 40 * s)
+        let measured = model.pickerContentHeight > 1 ? model.pickerContentHeight : 210 * s
+        let height = min(max(140 * s, measured + 16 * s), available)
+        return ScrollView {
             pickerList
+                .background(GeometryReader { g in
+                    Color.clear.preference(key: PickerContentHeightKey.self,
+                                           value: g.size.height)
+                })
         }
         .mask(pickerFade)
         .padding(8 * s)
-        .frame(width: 280 * s,
-               height: min(440 * s, max(200 * s, maxHeight - 32 * s - 8 * s)))
+        .frame(width: 280 * s, height: height)
         .islandCard(scale: s)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.leading, 12 * s)
         .padding(.top, 32 * s)
+        .onPreferenceChange(PickerContentHeightKey.self) { h in
+            MainActor.assumeIsolated {
+                if abs(model.pickerContentHeight - h) > 0.5 {
+                    model.pickerContentHeight = h
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -1476,6 +1647,12 @@ struct LlamaPanel: View {
                 .strokeBorder(Tokens.S.stroke, lineWidth: 0.6)
         )
         .frame(maxWidth: .infinity, alignment: .trailing)
+        .transition(.asymmetric(
+            insertion: .scale(scale: 0.94, anchor: .bottomTrailing)
+                .combined(with: .opacity)
+                .combined(with: .offset(y: 5 * s)),
+            removal: .opacity
+        ))
     }
 
     private func attachItem(icon: String, title: String, enabled: Bool,
@@ -1651,6 +1828,27 @@ struct LlamaPanel: View {
         .transition(.opacity.combined(with: .move(edge: .bottom)))
     }
 
+    private var trimmedDraftEmpty: Bool {
+        model.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var inputPlaceholder: String {
+        if dictation.recording || model.spaceDictating { return L("正在听写… 松开空格结束") }
+        if let message = dictation.message, !message.isEmpty { return message }
+        if model.imageMode {
+            return model.imageRefPath == nil ? L("描述画面… 回车出图") : L("要改哪里… 回车改图")
+        }
+        if model.codingMode { return L("描述要改什么… 回车执行") }
+        return L("问点什么… 回车发送")
+    }
+
+    private var inputBorderColor: Color {
+        if dictation.recording || model.spaceDictating { return dictationTint.opacity(0.45) }
+        if model.imageMode { return model.effectiveAccent.opacity(0.32) }
+        if model.codingMode { return model.effectiveAccent.opacity(0.28) }
+        return Tokens.S.stroke
+    }
+
     // 输入行
     private var inputRow: some View {
         HStack(spacing: 6 * s) {
@@ -1671,7 +1869,7 @@ struct LlamaPanel: View {
                 .accessibilityLabel(L("参考图"))
             } else {
                 Button {
-                    model.showAttachMenu.toggle()
+                    withAnimation(IslandModel.menuSpring) { model.showAttachMenu.toggle() }
                 } label: {
                     Image(systemName: model.pendingImages.isEmpty ? "photo" : "photo.badge.checkmark")
                         .font(.system(size: 11 * s, weight: .semibold))
@@ -1693,9 +1891,7 @@ struct LlamaPanel: View {
                 .padding(.vertical, 5 * s)
                 .overlay(alignment: .leading) {
                     if model.chatDraft.isEmpty {
-                        Text(model.imageMode
-                             ? (model.imageRefPath == nil ? L("描述画面… 回车出图") : L("要改哪里… 回车改图"))
-                             : L("问点什么… 回车发送"))
+                        Text(inputPlaceholder)
                             .font(.system(size: Tokens.FS.strong * s))
                             .foregroundColor(.white.opacity(Tokens.A.faint))
                             .padding(.leading, 9 * s)
@@ -1703,10 +1899,8 @@ struct LlamaPanel: View {
                     }
                 }
                 .background(Capsule().fill(Tokens.S.sunken))
-                .overlay(Capsule().strokeBorder(model.imageMode
-                                                ? model.effectiveAccent.opacity(0.32)
-                                                : Tokens.S.stroke,
-                                                lineWidth: 0.6))
+                .overlay(Capsule().strokeBorder(inputBorderColor, lineWidth: 0.6))
+                .help(L("按住空格说话，松开自动结束并转成文字"))
                 .onSubmit {
                     if model.imageMode { model.sendImagePrompt() } else { model.sendChat() }
                 }
@@ -1715,7 +1909,7 @@ struct LlamaPanel: View {
             // 滑到右端 Max 时会直接触发收起。改成岛内浮层，见 reasoningOverlay
             if !model.imageMode {
                 Button {
-                    withAnimation(IslandModel.quick) { model.showReasoningPanel.toggle() }
+                    withAnimation(IslandModel.menuSpring) { model.showReasoningPanel.toggle() }
                 } label: {
                     ContextOrb(usedTokens: model.chatContextTokens,
                                limitTokens: Double(model.aiNumCtx),
@@ -1749,17 +1943,44 @@ struct LlamaPanel: View {
                 } label: {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 11 * s, weight: .bold))
-                        .foregroundColor(.white.opacity(model.chatDraft.isEmpty ? 0.35 : 1))
+                        .foregroundColor(.white.opacity(trimmedDraftEmpty ? 0.35 : 1))
                         .frame(width: 26 * s, height: 26 * s)
-                        .background(Circle().fill(model.chatDraft.isEmpty
+                        .background(Circle().fill(trimmedDraftEmpty
                                                   ? Color(white: 0.18)
                                                   : model.effectiveAccent))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(model.imageMode ? L("出图") : L("发送"))
-                .disabled(model.chatDraft.isEmpty)
+                .disabled(trimmedDraftEmpty)
             }
         }
+    }
+}
+
+// MARK: - 听写电平
+
+/// 顶栏里的三根小电平条：只有按住空格时才出现，不占按钮位。
+private struct DictationBars: View {
+    var level: Double
+    var tint: Color
+    var scale: CGFloat
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            HStack(alignment: .center, spacing: 1.5 * scale) {
+                ForEach(0..<3, id: \.self) { i in
+                    let phase = sin(t * 8.5 + Double(i) * 1.7)
+                    let strength = 0.35 + 0.65 * level
+                    let h = 3 + 9 * strength * (0.55 + 0.45 * phase)
+                    Capsule()
+                        .fill(tint.opacity(0.85))
+                        .frame(width: 1.7 * scale, height: CGFloat(max(2, h)) * scale)
+                }
+            }
+        }
+        .frame(width: 12 * scale, height: 14 * scale)
+        .accessibilityHidden(true)
     }
 }
 
@@ -1993,6 +2214,14 @@ private struct ImageOptionMenu: View {
 }
 
 
+/// 模型下拉的内容高度：菜单短就收，菜单长才滚
+private struct PickerContentHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 /// 三个胶囊把各自在面板里的位置交上来，下拉据此决定从哪儿长出来
 private struct ChipAnchorKey: PreferenceKey {
     static var defaultValue: [IslandModel.ImageMenu: CGRect] = [:]
@@ -2009,4 +2238,11 @@ private struct ChipPressStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed ? 0.93 : 1)
             .animation(.spring(response: 0.16, dampingFraction: 0.62), value: configuration.isPressed)
     }
+}
+
+
+/// 空格监听只会有份，用一个全局小抽屉存 AppKit 的 monitor token，
+/// 免得为它再引一个 @State（面板反复创建时也能保证只装一次）。
+private enum SpaceKeyMonitor {
+    static var token: Any?
 }

@@ -3,6 +3,13 @@ import AppKit
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 
+if CommandLine.arguments.contains("--battery-demo") {
+    MainActor.assumeIsolated {
+        BatteryDemoMode.run()
+    }
+    exit(0)
+}
+
 if let index = CommandLine.arguments.firstIndex(of: "--preview-chat") {
     let output = CommandLine.arguments.count > index + 1
         ? CommandLine.arguments[index + 1]

@@ -330,6 +330,52 @@ enum ChatPreviewMode {
         scenes.append(("06  挂上参考图：缩略图条 + 「用上一张」+ 输入框切到「要改哪里」",
                        SnapshotMode.render(model)))
 
+        model.imageMode = false
+        model.imageMenu = nil
+        model.imageRefPath = nil
+        model.showModelPicker = true
+        scenes.append(("07  模型下拉：直接从模型胶囊下方展开，不压暗面板",
+                       SnapshotMode.render(model)))
+
+        model.showModelPicker = false
+        let project = "/Users/niuniu/DoubaoWork/chats/2026-11-07/new-chat/灵动岛"
+        model.codexWorkspace = project
+        model.codingMode = false
+        model.codingSource = .local
+        model.codingLocalModel = "gpt-oss:20b"
+        model.codingSetup = true
+        model.setCodingBrowse(project)
+        scenes.append(("08  点顶栏代码图标：先在岛内选项目文件夹，不用跳系统面板",
+                       SnapshotMode.render(model)))
+
+        model.codingSetup = false
+        model.codingMode = true
+        model.codingStatus = "空闲"
+        model.codingTurns = [
+            .init(kind: .user, text: "把首页标题改成「今天也要好好用电脑」"),
+            .init(kind: .system, text: "本地 Ollama · gpt-oss:20b · 最多 14 步"),
+            .init(kind: .command, text: "$ rg -n \"首页\" src"),
+            .init(kind: .output, text: "src/HomePanel.swift:12:  Text(\"首页\")"),
+            .init(kind: .file, text: "已修改 src/HomePanel.swift"),
+            .init(kind: .assistant, text: "改好了：首页标题换成「今天也要好好用电脑」，其余布局没动。")
+        ]
+        scenes.append(("09  选完文件夹，岛体立刻扩大成代码控制台：时间线 + 模型 + API Key",
+                       SnapshotMode.render(model)))
+
+        model.codingSource = .custom
+        model.codingCustomBase = "https://api.example.com/v1"
+        model.codingCustomModel = "coder-large"
+        model.codingKeyDraft = "sk-demo-1234567890"
+        model.codingKeyEditor = true
+        scenes.append(("10  云端或自定义 API：在岛内填 Base URL、模型名和 Key",
+                       SnapshotMode.render(model)))
+        model.codingKeyEditor = false
+        model.codingSource = .local
+        model.codingLocalModel = "gpt-oss:20b"
+        model.codingModelMenu = true
+        scenes.append(("11  编码模型：本地 Ollama、云端 API、自定义 API 都在同一个下拉里",
+                       SnapshotMode.render(model)))
+
         // 出 README 用的干净截图：不算拼版、不要标题条，每幕单独写一张 PNG
         if let dir = ProcessInfo.processInfo.environment["ISLAND_SHOT_DIR"] {
             try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)

@@ -33,6 +33,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         islandWindow = window
         repositionIsland()
         window.orderFrontRegardless()
+        // 录屏演示：全屏视频的独立 Space 里也把岛重新提到最前，避免录不到
+        if ProcessInfo.processInfo.environment["ISLAND_LIVE_DEMO"] == "battery" {
+            Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                self?.islandWindow?.orderFrontRegardless()
+            }
+        }
         // 自检：带 ISLAND_TASKS_AUTO_RUN=1 启动就把第一条任务立即跑一次
         if ProcessInfo.processInfo.environment["ISLAND_TASKS_AUTO_RUN"] == "1" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
@@ -56,6 +62,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let m = UserDefaults.standard.string(forKey: "demo.menu") {
                     self.model.headerMenu = (m == "actions") ? .actions : .tabs
                 }
+            }
+        }
+        // 开发/审图用：demo.codingSetup / demo.codingConsole 直接展开代码流程，免点按
+        if UserDefaults.standard.bool(forKey: "demo.codingSetup") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                self?.model.openCodingSetup()
+            }
+        }
+        if let path = UserDefaults.standard.string(forKey: "demo.codingConsole"), !path.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                self?.model.enterCodingConsole(path: path)
+            }
+        }
+        // 开发/审图用：demo.codingPrompt 直接提交一条编码任务，核对真实时间线
+        if let prompt = UserDefaults.standard.string(forKey: "demo.codingPrompt"), !prompt.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                guard let self else { return }
+                self.model.codingDraft = prompt
+                self.model.sendCodingConsolePrompt()
             }
         }
         // 开发/审图用：demo.chatImage 指向本地图片时先挂到待发附件里，核对识图气泡
@@ -267,6 +292,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                 MainActor.assumeIsolated { self?.settings.show() }
             }
+        }
+
+        // 自检用：直接展开 AI 面板，核对底部工具带
+        if CommandLine.arguments.contains("--open-chat") {
+            model.panel = .chat
+            model.forceExpanded = true
+            model.hovered = true
+            model.pinned = true
         }
 
         // 自检用：直接展开自绘模型下拉，核对浮层渲染

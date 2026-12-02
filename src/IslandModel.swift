@@ -92,6 +92,8 @@ enum PanelMetrics {
     enum Content {
         static let launcher: CGFloat = 387
         static let chat: CGFloat = 353
+        /// 代码控制台：比聊天面板高一截，留出命令时间线和输入行
+        static let coding: CGFloat = 520
         static let files: CGFloat = 275
         static let todo: CGFloat = 295
         static let notes: CGFloat = 295
@@ -127,6 +129,7 @@ extension PanelMetrics {
             ("home", Content.home),
             ("launcher", Content.launcher),
             ("chat", Content.chat),
+            ("coding", Content.coding),
             ("files", Content.files),
             ("todo", Content.todo),
             ("notes", Content.notes),
@@ -197,8 +200,12 @@ final class IslandModel: ObservableObject {
     static let spring = Animation.spring(response: 0.38, dampingFraction: 0.86, blendDuration: 0.22)
     static let quick = Animation.spring(response: 0.46, dampingFraction: 0.88)
 
-    /// 岛内下拉开关：比面板展开快一档，点下去立刻有回音，不用等 0.46 秒
-    static let menuSpring = Animation.spring(response: 0.3, dampingFraction: 0.82)
+    /// 岛内下拉开关：用苹果给系统控件的 snappy 档，短、稳、几乎不回弹。
+    /// 菜单不是弹簧玩具，0.24 秒内落位才像系统菜单。
+    static let menuSpring = Animation.snappy(duration: 0.24, extraBounce: 0.02)
+
+    /// 浮层背板淡入比卡片更短，避免整块面板先暗一下再亮起来
+    static let menuScrim = Animation.easeOut(duration: 0.12)
 
     /// 任务岛：本地模型提出的任务与授权单都在这里
     let taskEngine = TaskEngine()
@@ -490,6 +497,47 @@ final class IslandModel: ObservableObject {
     @Published var chatDraft: String = ""
     @Published var chatBusy = false
     @Published var editingEndpoint = false
+
+    // MARK: 编码控制台 / 语音听写
+    let codingAgent = CodingAgentService()
+    let dictation = DictationService()
+    /// 岛体已经扩大成代码控制台
+    @Published var codingMode = false
+    /// 在岛内选项目文件夹的那一步
+    @Published var codingSetup = false
+    @Published var codingSetupPath = ""
+    @Published var codingSetupFolders: [CodingFolder] = []
+    @Published var codingSetupError: String?
+    /// 控制台里正在跑的状态
+    @Published var codingStatus = ""
+    /// 控制台里的对话 / 命令 / 文件变更
+    @Published var codingTurns: [CodingEntry] = []
+    @Published var codingDraft = ""
+    @Published var codingModelMenu = false
+    @Published var codingKeyEditor = false
+    @Published var codingKeyDraft = ""
+    @Published var codingCustomBase = UserDefaults.standard.string(forKey: "coding.custom.base") ?? ""
+    @Published var codingCustomModel = UserDefaults.standard.string(forKey: "coding.custom.model") ?? ""
+    @Published var codingCustomKey = UserDefaults.standard.string(forKey: "coding.custom.key") ?? ""
+    @Published var codingSource: CodingSource =
+        CodingSource(rawValue: UserDefaults.standard.string(forKey: "coding.source") ?? "local") ?? .local
+    @Published var codingLocalModel: String =
+        UserDefaults.standard.string(forKey: "coding.local.model") ?? ""
+    @Published var codingCloudID: UUID? = {
+        guard let s = UserDefaults.standard.string(forKey: "coding.cloud.id"),
+              let u = UUID(uuidString: s) else { return nil }
+        return u
+    }()
+    /// 编码代理只能动这个目录；存在 UserDefaults 里
+    @Published var codexWorkspace: String =
+        UserDefaults.standard.string(forKey: "codex.workspace") ?? ""
+    /// 听写开始时输入框里已有的字；识别结果接在它后面
+    private var dictationBase = ""
+    private var codexHasOutput = false
+    /// 空格已经按住、正在等长按阈值 / 已经在听写
+    @Published private(set) var spaceDictating = false
+    private var spacePressedAt: Date?
+    private var spaceHoldWork: DispatchWorkItem?
 
     /// 正在跑的回复任务，用来支持「停止生成」
     private var chatTask: Task<Void, Never>?
@@ -894,6 +942,7 @@ final class IslandModel: ObservableObject {
         didSet {
             guard oldValue != showModelPicker else { return }
             if showModelPicker {
+                pickerContentHeight = 0
                 // 开着下拉时临时钉住：鼠标顺着列表滑到岛边缘/外侧也不会把岛收掉
                 if !pinned { pinned = true; pickerPinnedByUs = true }
             } else if pickerPinnedByUs {
@@ -902,6 +951,9 @@ final class IslandModel: ObservableObject {
             }
         }
     }
+
+    /// 下拉列表的实际内容高度：短列表按内容收高，长列表才滚动
+    @Published var pickerContentHeight: CGFloat = 0
 
     /// 下拉是不是我们自己钉住的（不是用户点锁或同步钉住），关掉时只还原这一层
     private var pickerPinnedByUs = false
@@ -1365,8 +1417,13 @@ final class IslandModel: ObservableObject {
                 w = base + 156          // 560
                 h = PanelMetrics.height(PanelMetrics.Content.launcher)   // 452
             case .chat:
-                w = base + 116          // 520
-                h = PanelMetrics.height(PanelMetrics.Content.chat)       // 418
+                if codingMode {
+                    w = base + 286      // 690
+                    h = PanelMetrics.height(PanelMetrics.Content.coding) // 585
+                } else {
+                    w = base + 116      // 520
+                    h = PanelMetrics.height(PanelMetrics.Content.chat)   // 418
+                }
             case .files:
                 w = base + 56           // 460
                 h = PanelMetrics.height(PanelMetrics.Content.files)      // 340
@@ -1667,11 +1724,386 @@ final class IslandModel: ObservableObject {
         }
     }
 
+    // MARK: 编码控制台
+
+    var codexWorkspaceName: String {
+        guard !codexWorkspace.isEmpty else { return "选项目" }
+        return (codexWorkspace as NSString).lastPathComponent
+    }
+
+    var codexWorkspaceIsValid: Bool {
+        guard !codexWorkspace.isEmpty else { return false }
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: codexWorkspace, isDirectory: &isDir)
+            && isDir.boolValue
+    }
+
+    /// 本地 Ollama 的 OpenAI 兼容入口
+    private var localCodingBase: String {
+        var base = llamaEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        while base.hasSuffix("/") { base.removeLast() }
+        if !base.hasSuffix("/v1") { base += "/v1" }
+        return base
+    }
+
+    /// 控制台当前选中的模型连接；nil 表示还没选好
+    var codingConfig: CodingModelConfig? {
+        switch codingSource {
+        case .local:
+            let picked = codingLocalModel.isEmpty
+                ? (llamaModel.isEmpty ? (llamaModels.first { !Self.isVisionModel($0) } ?? llamaModels.first ?? "") : llamaModel)
+                : codingLocalModel
+            guard !picked.isEmpty else { return nil }
+            return CodingModelConfig(source: .local, providerName: "本地 Ollama",
+                                     baseURL: localCodingBase, apiKey: "", model: picked,
+                                     providerID: nil)
+        case .cloud:
+            guard let id = codingCloudID,
+                  let p = cloudProviders.first(where: { $0.id == id }) else { return nil }
+            guard !p.model.isEmpty else { return nil }
+            return CodingModelConfig(source: .cloud, providerName: p.name,
+                                     baseURL: p.baseURL, apiKey: p.apiKey, model: p.model,
+                                     providerID: p.id)
+        case .custom:
+            let base = codingCustomBase.trimmingCharacters(in: .whitespacesAndNewlines)
+            let model = codingCustomModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !base.isEmpty, !model.isEmpty else { return nil }
+            return CodingModelConfig(source: .custom, providerName: "自定义 API",
+                                     baseURL: base, apiKey: codingCustomKey, model: model,
+                                     providerID: nil)
+        }
+    }
+
+    var codingModelLabel: String {
+        guard let c = codingConfig else { return "选模型" }
+        return c.displayName
+    }
+
+    var codingNeedsKey: Bool {
+        guard let c = codingConfig else { return false }
+        return c.source != .local && c.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// 点顶栏那枚代码图标：先开岛内的项目选择，不直接进控制台
+    func toggleCodingMode() {
+        guard !chatBusy else { return }
+        if codingMode { closeCodingConsole(); return }
+        if codingSetup { codingSetup = false; return }
+        openCodingSetup()
+    }
+
+    func openCodingSetup() {
+        guard !chatBusy else { return }
+        pinned = true
+        codingSetup = true
+        codingModelMenu = false
+        codingKeyEditor = false
+        codingSetupError = nil
+        let start = codexWorkspaceIsValid
+            ? codexWorkspace
+            : NSHomeDirectory()
+        setCodingBrowse(start)
+        if llamaModels.isEmpty { refreshLlamaModels() }
+    }
+
+    /// 岛内文件夹浏览：只列目录，不弹系统面板也能选
+    func setCodingBrowse(_ path: String) {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
+            codingSetupError = "这个路径不是文件夹"
+            return
+        }
+        codingSetupPath = url.path
+        codingSetupError = nil
+        do {
+            let items = try FileManager.default.contentsOfDirectory(
+                at: url,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles])
+            codingSetupFolders = items.compactMap { item in
+                let values = try? item.resourceValues(forKeys: [.isDirectoryKey])
+                guard values?.isDirectory == true else { return nil }
+                return CodingFolder(name: item.lastPathComponent, path: item.path)
+            }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        } catch {
+            codingSetupFolders = []
+            codingSetupError = "读不了这个文件夹：\(error.localizedDescription)"
+        }
+    }
+
+    func codingBrowseUp() {
+        let parent = URL(fileURLWithPath: codingSetupPath).deletingLastPathComponent().path
+        guard parent != codingSetupPath else { return }
+        setCodingBrowse(parent)
+    }
+
+    func codingBrowseInto(_ folder: CodingFolder) {
+        setCodingBrowse(folder.path)
+    }
+
+    /// 选中文件夹后，岛体立刻长成代码控制台
+    func enterCodingConsole(path: String? = nil) {
+        let target = path ?? codingSetupPath
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: target, isDirectory: &isDir), isDir.boolValue else {
+            codingSetupError = "这个路径不是文件夹"
+            return
+        }
+        let changed = codexWorkspace != target
+        codexWorkspace = target
+        UserDefaults.standard.set(target, forKey: "codex.workspace")
+        if changed { codingTurns.removeAll() }
+        codingSetup = false
+        codingSetupError = nil
+        withAnimation(Self.quick) {
+            imageMode = false
+            codingMode = true
+            showModelPicker = false
+            showAttachMenu = false
+            showReasoningPanel = false
+            showTaskShelf = false
+        }
+        pinned = true
+        if llamaModels.isEmpty { refreshLlamaModels() }
+        persistCodingChoice()
+    }
+
+    func closeCodingConsole() {
+        codingAgent.stop()
+        codingStatus = ""
+        withAnimation(Self.quick) { codingMode = false }
+    }
+
+    /// 控制台里换项目：先缩回聊天面板，再展开岛内文件夹选择
+    func changeCodingProject() {
+        guard !chatBusy else { return }
+        withAnimation(Self.quick) { codingMode = false }
+        openCodingSetup()
+    }
+
+    /// 控制台右上角的「换项目」：系统面板选完也直接进入
+    func chooseCodexWorkspace(start: Bool = false) {
+        guard !chatBusy else { return }
+        pinned = true
+        NSApp.activate(ignoringOtherApps: true)
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.prompt = "打开编码控制台"
+        panel.message = "模型只会在这个文件夹里读写代码"
+        panel.directoryURL = codexWorkspaceIsValid
+            ? URL(fileURLWithPath: codexWorkspace)
+            : FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        enterCodingConsole(path: url.path)
+    }
+
+    // MARK: 控制台模型选择
+
+    func selectCodingLocal(_ name: String) {
+        codingSource = .local
+        codingLocalModel = name
+        persistCodingChoice()
+        withAnimation(Self.quick) { codingModelMenu = false }
+    }
+
+    func selectCodingCloud(_ provider: CloudProvider) {
+        codingSource = .cloud
+        codingCloudID = provider.id
+        persistCodingChoice()
+        withAnimation(Self.quick) { codingModelMenu = false }
+        if provider.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            codingKeyDraft = ""
+            codingKeyEditor = true
+        }
+    }
+
+    func selectCodingCustom() {
+        codingSource = .custom
+        codingKeyDraft = codingCustomKey
+        persistCodingChoice()
+        withAnimation(Self.quick) { codingModelMenu = false; codingKeyEditor = true }
+    }
+
+    func saveCodingKey() {
+        let key = codingKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch codingSource {
+        case .cloud:
+            guard let id = codingCloudID,
+                  let idx = cloudProviders.firstIndex(where: { $0.id == id }) else { return }
+            cloudProviders[idx].apiKey = key
+            persistCloudProviders()
+        case .custom:
+            codingCustomKey = key
+            UserDefaults.standard.set(key, forKey: "coding.custom.key")
+        case .local:
+            break
+        }
+        withAnimation(Self.quick) { codingKeyEditor = false }
+    }
+
+    func saveCodingCustomEndpoint() {
+        codingCustomBase = codingCustomBase.trimmingCharacters(in: .whitespacesAndNewlines)
+        codingCustomModel = codingCustomModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        UserDefaults.standard.set(codingCustomBase, forKey: "coding.custom.base")
+        UserDefaults.standard.set(codingCustomModel, forKey: "coding.custom.model")
+    }
+
+    private func persistCodingChoice() {
+        UserDefaults.standard.set(codingSource.rawValue, forKey: "coding.source")
+        UserDefaults.standard.set(codingLocalModel, forKey: "coding.local.model")
+        if let id = codingCloudID {
+            UserDefaults.standard.set(id.uuidString, forKey: "coding.cloud.id")
+        }
+        UserDefaults.standard.set(codingCustomBase, forKey: "coding.custom.base")
+        UserDefaults.standard.set(codingCustomModel, forKey: "coding.custom.model")
+        UserDefaults.standard.set(codingCustomKey, forKey: "coding.custom.key")
+    }
+
+    // MARK: 控制台发送
+
+    func sendCodingConsolePrompt() {
+        let text = codingDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !chatBusy else { return }
+        guard codexWorkspaceIsValid else {
+            appendCoding(.error, "先选一个项目文件夹。")
+            return
+        }
+        guard let config = codingConfig else {
+            appendCoding(.error, "先选一个能用的模型。")
+            return
+        }
+        if codingNeedsKey {
+            appendCoding(.error, "这个云端模型还没填 API Key。")
+            codingKeyDraft = ""
+            codingKeyEditor = true
+            return
+        }
+
+        codingDraft = ""
+        pinned = true
+        chatBusy = true
+        codingStatus = "连接 \(config.model)"
+        codingTurns.append(.init(kind: .user, text: text))
+        codingTurns.append(.init(kind: .system, text: "模型：\(config.displayName) · 目录：\(codexWorkspaceName)"))
+
+        let workspace = URL(fileURLWithPath: codexWorkspace)
+        codingAgent.start(prompt: text, workspace: workspace, config: config) { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .status(let s):
+                self.codingStatus = s
+            case .command(let cmd):
+                self.appendCoding(.command, "$ \(cmd)")
+                self.codingStatus = "执行命令"
+            case .output(let output):
+                self.appendCoding(.output, output)
+            case .file(let path, let action):
+                self.appendCoding(.file, "\(action) \(path)")
+                self.codingStatus = "改文件"
+            case .message(let message):
+                self.appendCoding(.assistant, message)
+                self.codingStatus = "完成"
+            case .failed(let reason):
+                self.appendCoding(.error, reason)
+                self.codingStatus = "出错了"
+            case .finished:
+                self.chatBusy = false
+                if self.codingStatus != "出错了" { self.codingStatus = "空闲" }
+            }
+        }
+    }
+
+    private func appendCoding(_ kind: CodingEntry.Kind, _ text: String) {
+        codingTurns.append(.init(kind: kind, text: text))
+        if codingTurns.count > 120 { codingTurns.removeFirst(codingTurns.count - 120) }
+    }
+
+    /// 兼容旧聊天入口：编码模式下也把话交给控制台
+    private func sendCodingPrompt(_ text: String) {
+        codingDraft = text
+        sendCodingConsolePrompt()
+    }
+
+    private func appendCodex(_ text: String) {
+        appendCoding(.assistant, text)
+    }
+
+    // MARK: 空格长按听写
+
+    /// 按住空格：先等 0.32s，确认不是打字时顺手一个空格，再开麦。
+    func spaceDown() {
+        guard !chatBusy, spacePressedAt == nil else { return }
+        pinned = true
+        spacePressedAt = Date()
+        spaceDictating = false
+
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.spacePressedAt != nil else { return }
+            self.spaceDictating = true
+            self.beginDictation()
+        }
+        spaceHoldWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32, execute: work)
+    }
+
+    /// 松开空格：长按了就在这儿停；只是轻点时返回 true，让界面补一个空格。
+    @discardableResult
+    func spaceUp() -> Bool {
+        guard spacePressedAt != nil else { return false }
+        let quickTap = !spaceDictating
+        spacePressedAt = nil
+        spaceHoldWork?.cancel()
+        spaceHoldWork = nil
+
+        if spaceDictating {
+            dictation.stop()
+            spaceDictating = false
+            return false
+        }
+        return quickTap
+    }
+
+    /// 面板收起 / 切到后台：别让麦克风一直开着
+    func cancelSpaceDictation() {
+        spacePressedAt = nil
+        spaceHoldWork?.cancel()
+        spaceHoldWork = nil
+        spaceDictating = false
+        dictation.stop()
+    }
+
+    private func beginDictation() {
+        dictationBase = chatDraft
+        dictation.onText = { [weak self] text in
+            guard let self else { return }
+            self.chatDraft = self.dictationBase.isEmpty
+                ? text
+                : self.dictationBase + " " + text
+        }
+        dictation.start()
+    }
+
     func sendChat() {
         let text = chatDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let images = pendingImages
         guard (!text.isEmpty || !images.isEmpty), !chatBusy else { return }
         visionNotice = nil
+
+        // 编码模式下，输入框里的这句话交给 Codex，不再走普通聊天
+        if codingMode {
+            guard images.isEmpty else {
+                visionNotice = "编码代理只接文字任务，先把图片撤掉"
+                return
+            }
+            sendCodingPrompt(text)
+            return
+        }
 
         // 有待审批的步骤：先看这句是点头还是放弃
         if !pendingApproval.isEmpty, !text.isEmpty {
@@ -2093,6 +2525,13 @@ final class IslandModel: ObservableObject {
 
     /// 停止当前生成（气泡保留已生成的部分，可重试）
     func stopChat() {
+        if codingMode || codingAgent.running {
+            codingAgent.stop()
+            chatBusy = false
+            codingStatus = "已停止"
+            appendCoding(.system, "已停止")
+            return
+        }
         chatTask?.cancel()
     }
 
@@ -2107,6 +2546,7 @@ final class IslandModel: ObservableObject {
             showAttachMenu = false
             showReasoningPanel = false
             showQuickPrompts = false
+            if imageMode { codingMode = false }
         }
         pinned = true
         if imageMode { followUps.removeAll() }
@@ -2588,8 +3028,36 @@ final class IslandModel: ObservableObject {
         // 自检：带这个变量启动就演示一次实时活动胶囊
         if ProcessInfo.processInfo.environment["ISLAND_LIVE_DEMO"] == "1" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-                let demo = LiveEvent(kind: .charging, title: L("正在充电"), detail: "68%", symbol: "bolt.fill")
+                let demo = LiveEvent(kind: .charging, title: L("正在充电"), detail: "68%", symbol: "bolt.fill", batteryPercent: 68)
                 self?.showTransient(.live(demo), duration: 6)
+            }
+        }
+
+        // 录屏演示：按 iPhone 的节奏轮播电池四态，不依赖本机是否有电池
+        if ProcessInfo.processInfo.environment["ISLAND_LIVE_DEMO"] == "battery" {
+            playBatteryDemo()
+        }
+    }
+
+    private func playBatteryDemo() {
+        let demos: [LiveEvent] = [
+            LiveEvent(kind: .charging, title: L("正在充电"), detail: "68%",
+                      symbol: "bolt.fill", batteryPercent: 68),
+            LiveEvent(kind: .lowPower, title: L("低电量模式"), detail: L("已开启"),
+                      symbol: "battery.50", batteryPercent: 18),
+            LiveEvent(kind: .batteryLow, title: L("电量不足"), detail: L("剩余 18%"),
+                      symbol: "battery.25", batteryPercent: 18),
+            LiveEvent(kind: .batteryUnplugged, title: L("已断开电源"), detail: "68%",
+                      symbol: "powerplug.fill", brightness: 62, batteryPercent: 68),
+            LiveEvent(kind: .batteryFull, title: L("已充满"), detail: "100%",
+                      symbol: "battery.100.bolt", batteryPercent: 100)
+        ]
+        for round in 0..<3 {
+            for (i, event) in demos.enumerated() {
+                let delay = 1.2 + Double(round * demos.count + i) * 7.0
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    self?.showTransient(.live(event), duration: 6.4)
+                }
             }
         }
     }
