@@ -65,7 +65,7 @@ enum CloudPresets {
               keyHint: "AIza...",
               keyURL: "https://aistudio.google.com/app/apikey",
               logoFile: "gemini", brandIcon: "wand.and.stars", modelIcon: "camera.metering.matrix"),
-        .init(id: "ark", name: "火山方舟（豆包）",
+        .init(id: "ark", name: "字节跳动",
               baseURL: "https://ark.cn-beijing.volces.com/api/v3",
               keyHint: "接入点 API Key",
               keyURL: "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey",
