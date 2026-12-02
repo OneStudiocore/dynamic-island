@@ -365,6 +365,9 @@ enum SettingsShotMode {
     @MainActor
     static func run(section: String, outputPath: String) {
         SettingsState.shared.section = SettingsSection(rawValue: section) ?? .cloudAI
+        // 自检只画图，不动用户真实配置：结束时把这两个键还原
+        let savedProviders = UserDefaults.standard.data(forKey: "cloud.providers")
+        let savedCache = UserDefaults.standard.data(forKey: "cloud.models.cache")
         let model = IslandModel()
         if model.cloudProviders.isEmpty {
             model.cloudProviders = [
@@ -392,6 +395,16 @@ enum SettingsShotMode {
         if let data = rep.representation(using: .png, properties: [:]) {
             try? data.write(to: URL(fileURLWithPath: outputPath))
             print("settings shot written to \(outputPath)")
+        }
+        if let savedProviders {
+            UserDefaults.standard.set(savedProviders, forKey: "cloud.providers")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "cloud.providers")
+        }
+        if let savedCache {
+            UserDefaults.standard.set(savedCache, forKey: "cloud.models.cache")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "cloud.models.cache")
         }
     }
 }
