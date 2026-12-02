@@ -3,6 +3,17 @@ import AppKit
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 
+if let index = CommandLine.arguments.firstIndex(of: "--preview-chat") {
+    let output = CommandLine.arguments.count > index + 1
+        ? CommandLine.arguments[index + 1]
+        : "/tmp/island-chat.png"
+    MainActor.assumeIsolated {
+        ChatPreviewMode.run(outputPath: output)
+    }
+    print("chat preview written to \(output)")
+    exit(0)
+}
+
 if let index = CommandLine.arguments.firstIndex(of: "--snapshot") {
     let output = CommandLine.arguments.count > index + 1
         ? CommandLine.arguments[index + 1]

@@ -10,7 +10,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private let hotKeys = HotKeyManager()
     private var cancellables = Set<AnyCancellable>()
-    private var fullScreenTimer: Timer?
     private let petWindows = PetWindowController()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -232,6 +231,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case "chat":      model.panel = .chat
             case "launcher":  model.panel = .launcher
             case "files":     model.panel = .files
+            case "todo":      model.panel = .todo
+            case "notes":     model.panel = .notes
             case "settings":  model.panel = .home; settings.show()
             default:          model.panel = .home
             }
@@ -269,6 +270,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // 自检用：直接展开自绘模型下拉，核对浮层渲染
+        if CommandLine.arguments.contains("--layout-audit") {
+            // 走 stderr：`open -a` 启动时 stdout 会被丢掉，重定向到文件时 stderr 也不缓冲
+            FileHandle.standardError.write(Data(("\n" + PanelMetrics.auditReport() + "\n").utf8))
+        }
+
         if CommandLine.arguments.contains("--open-model-picker") {
             model.panel = .chat
             model.forceExpanded = true
@@ -384,11 +390,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: 全屏检测（专注模式）
 
     private func startFullScreenDetection() {
-        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+        // 1 秒一次：同样并进主时钟（20Hz × 20 = 1s）
+        PointerClock.shared.addEvery(frames: 20) { [weak self] in
             MainActor.assumeIsolated { self?.checkFullScreen() }
         }
-        RunLoop.main.add(timer, forMode: .common)
-        fullScreenTimer = timer
         checkFullScreen()
     }
 
@@ -710,27 +715,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func refreshWeather() { model.refreshWeather() }
     @objc private func quitApp() { NSApp.terminate(nil) }
 
-    private var hoverTimer: Timer?
     private var lastInside = false
     private var hoverLogPath: String?
 
     private var lastExpanded = false
+    /// 上一帧算过的命中区与窗口框；两者都没变、鼠标也没动，就不用再算一遍
+    private var lastHitRect: CGRect = .zero
+    private var lastWindowFrame: CGRect = .zero
 
     private func startHoverTracking() {
-        let timer = Timer(timeInterval: 0.04, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.pollCursor() }
+        // 不再单开 25Hz 定时器：挂在全 App 唯一的鼠标时钟上（PointerClock，20Hz），
+        // 和 HoverState 共用同一次 mouseLocation 读取
+        PointerClock.shared.add { [weak self] p, moved in
+            MainActor.assumeIsolated { self?.pollCursor(p, moved: moved) }
         }
-        RunLoop.main.add(timer, forMode: .common)
-        hoverTimer = timer
-        pollCursor()
     }
 
-    private func pollCursor() {
+    private func pollCursor(_ p: CGPoint, moved: Bool) {
         guard let window = islandWindow else { return }
         let rect = model.hitRect
         guard rect.width > 0 else { window.ignoresMouseEvents = true; return }
 
-        let p = NSEvent.mouseLocation                       // 屏幕坐标，左下原点
+        // 鼠标没动、命中区没变、窗口没挪 → 结论一定和上一帧一样，省掉整段换算
+        if !moved, lastHitRect == rect, lastWindowFrame == window.frame { return }
+        lastHitRect = rect
+        lastWindowFrame = window.frame
+
         // rect 是 SwiftUI 的「距窗口顶部」坐标，窗口 frame 用左下原点，
         // 换算成屏幕左下原点时：y = frame.maxY - rect.minY - rect.height。
         let islandInScreen = CGRect(x: window.frame.minX + rect.minX,

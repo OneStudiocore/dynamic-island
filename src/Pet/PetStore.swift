@@ -91,8 +91,16 @@ final class PetStore: ObservableObject {
         ropeLength = r > 10 ? CGFloat(r) : 84
         photosUsed = defaults.integer(forKey: "\(prefix)photoCount")
         if defaults.object(forKey: "\(prefix)free.x") != nil, defaults.object(forKey: "\(prefix)free.y") != nil {
-            freePosition = CGPoint(x: defaults.double(forKey: "\(prefix)free.x"),
-                                   y: defaults.double(forKey: "\(prefix)free.y"))
+            let saved = CGPoint(x: defaults.double(forKey: "\(prefix)free.x"),
+                                y: defaults.double(forKey: "\(prefix)free.y"))
+            // 存下来的自由位置必须落在某块屏幕里。曾经出现被拖/甩到屏幕外、
+            // 下次启动整只宠物看不见了（也没有绳），这里直接判定为无效，挂回岛下。
+            if PetStore.isOnScreen(saved) {
+                freePosition = saved
+            } else {
+                defaults.removeObject(forKey: "\(prefix)free.x")
+                defaults.removeObject(forKey: "\(prefix)free.y")
+            }
         }
         photoURLs = PetStore.scanPhotos(in: dir.appendingPathComponent("photos"))
         loadAsset()
@@ -122,6 +130,25 @@ final class PetStore: ObservableObject {
             defaults.removeObject(forKey: k("free.x"))
             defaults.removeObject(forKey: k("free.y"))
         }
+    }
+
+    /// 自由位置是否还在某块屏幕（留一点余量，允许贴边）
+    static func isOnScreen(_ p: CGPoint) -> Bool {
+        let slack: CGFloat = 80
+        return NSScreen.screens.contains { s in
+            s.visibleFrame.insetBy(dx: -slack, dy: -slack).contains(p)
+        }
+    }
+
+    /// 把自由位置夹到当前屏幕可见范围内：宠物中心至少留 40pt 在屏内，
+    /// 甩过头也不会甩到看不见的地方
+    static func clamped(_ p: CGPoint) -> CGPoint {
+        let screen = NSScreen.screens.first { $0.visibleFrame.insetBy(dx: -80, dy: -80).contains(p) }
+            ?? NSScreen.main ?? NSScreen.screens.first
+        guard let s = screen else { return p }
+        let f = s.visibleFrame
+        return CGPoint(x: min(max(p.x, f.minX + 40), f.maxX - 40),
+                       y: min(max(p.y, f.minY + 40), f.maxY - 40))
     }
 
     /// 改自由位置：拖动过程中 persist=false，松手再落盘

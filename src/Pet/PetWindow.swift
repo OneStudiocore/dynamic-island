@@ -184,7 +184,8 @@ final class PetWindowController {
                 return
             }
         }
-        slot.store.setFreePosition(center)
+        // 落点必须还在屏幕里：拖到边缘、或者甩过头，都夹回来
+        slot.store.setFreePosition(PetStore.clamped(center))
         sync()
     }
 

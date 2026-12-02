@@ -22,18 +22,20 @@ struct ExpandedView: View {
 
     private func content(_ box: CGRect) -> some View {
         ZStack(alignment: .topLeading) {
-            VStack(spacing: 6 * s) {
+            // 这里的每一个数都来自 PanelMetrics：面板高度是「内容 + 外壳」算出来的，
+            // 外壳要是再手写一遍，两边就会各走各的，主页被切那次就是这么来的
+            VStack(spacing: PanelMetrics.gap * s) {
                 header
                 Rectangle()
                     .fill(Color.white.opacity(0.14))
-                    .frame(height: 0.8)
+                    .frame(height: PanelMetrics.divider * s)
                     .padding(.horizontal, -18 * s)
                 panel
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .padding(.horizontal, 18 * s)
-            .padding(.top, 12 * s + model.notchClearance)
-            .padding(.bottom, 16 * s)
+            .padding(.top, PanelMetrics.topPad * s + model.notchClearance)
+            .padding(.bottom, PanelMetrics.bottomPad * s)
 
             if model.headerMenu != .none {
                 // 点菜单以外的区域直接收起菜单
@@ -88,7 +90,7 @@ struct ExpandedView: View {
                 model.collapse()
             }
         }
-        .frame(height: 24 * s)
+        .frame(height: PanelMetrics.header * s)
     }
 
     private func toggleMenu(_ kind: HeaderMenuKind) {
@@ -498,11 +500,6 @@ struct LlamaPanel: View {
 
     private var s: CGFloat { model.screenScale }
 
-    /// 强度滑块的开合由 model 拿着，避免用 @State（本机编译环境没接 SwiftUI 宏插件）
-    private var reasoningPanelBinding: Binding<Bool> {
-        Binding(get: { model.showReasoningPanel }, set: { model.showReasoningPanel = $0 })
-    }
-
     private var draftBinding: Binding<String> {
         Binding(get: { model.chatDraft }, set: { model.chatDraft = $0 })
     }
@@ -512,6 +509,8 @@ struct LlamaPanel: View {
 
     /// 状态灯旁的实时文字：在线给毫秒，离线写「离线」，还没探过写「检测中」
     private var healthLabel: String {
+        // 图片模式直接报图片服务，别混进文字模型那套「生成中」
+        if model.imageMode { return L("图像") }
         if model.usingCloudChat { return model.chatBusy ? L("生成中") : L("云端") }
         if model.chatBusy { return "生成中" }
         if !model.llamaHealthChecked { return "检测中" }
@@ -519,6 +518,7 @@ struct LlamaPanel: View {
     }
 
     private var statusColor: Color {
+        if model.imageMode { return model.effectiveAccent }
         if model.chatBusy { return model.effectiveAccent }
         if model.usingCloudChat { return model.effectiveAccent.opacity(0.85) }
         return model.llamaConnected ? Color(red: 0.30, green: 0.85, blue: 0.55) : Color(red: 1.0, green: 0.62, blue: 0.25)
@@ -533,29 +533,46 @@ struct LlamaPanel: View {
 
                 if let note = model.visionNotice { noticeRow(note) }
 
-                conversation
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                if model.imageMode {
+                    imageConversation
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                } else {
+                    conversation
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
 
-                if model.showAttachMenu { attachMenuRow }
+                if model.showAttachMenu && !model.imageMode { attachMenuRow }
 
-                if !model.pendingImages.isEmpty { pendingImagesRow }
+                if !model.pendingImages.isEmpty && !model.imageMode { pendingImagesRow }
 
                 if model.showQuickPrompts && model.chatTurns.isEmpty && model.pendingImages.isEmpty
-                    && !model.showAttachMenu {
+                    && !model.showAttachMenu && !model.imageMode {
                     quickPromptRow
                 }
 
-                if !model.followUps.isEmpty && !model.chatBusy {
-                    followUpRow
-                } else if model.followUpsLoading && !model.chatBusy {
-                    followUpsLoadingRow
+                if !model.imageMode {
+                    if !model.followUps.isEmpty && !model.chatBusy {
+                        followUpRow
+                    } else if model.followUpsLoading && !model.chatBusy {
+                        followUpsLoadingRow
+                    }
                 }
+
+                if model.imageMode && model.imageRefPath != nil { imageRefRow }
 
                 inputRow
             }
 
             if model.showModelPicker {
-                modelPickerPopover
+                // 用 GeometryReader 拿面板实际可用高度：下拉必须整个待在岛内，
+                // 否则滚到最下面几项时鼠标已经在岛外，会直接触发收起
+                GeometryReader { g in
+                    modelPickerPopover(maxHeight: g.size.height)
+                }
+            }
+
+            if model.showReasoningPanel {
+                reasoningOverlay
             }
 
             if model.showTaskShelf {
@@ -566,6 +583,30 @@ struct LlamaPanel: View {
                 .zIndex(4)
             }
         }
+        .coordinateSpace(name: "chatPanel")
+        .overlayPreferenceValue(ChipAnchorKey.self) { anchors in
+            GeometryReader { g in
+                if let menu = model.imageMenu {
+                    imageMenuPopover(menu, anchor: anchors[menu], size: g.size)
+                }
+            }
+            .allowsHitTesting(model.imageMenu != nil)
+        }
+    }
+
+    /// 推理强度浮层：贴在输入行上方、右对齐，整块都在岛内，
+    /// 滑到 Max 时鼠标仍留在岛里，不会被判成「离开」而收起
+    private var reasoningOverlay: some View {
+        ZStack(alignment: .bottomTrailing) {
+            IslandScrim(opacity: 0.12) { model.showReasoningPanel = false }
+
+            ReasoningPanel(model: model, scale: s)
+                .islandCard(scale: s)
+                .padding(.trailing, 14 * s)
+                .padding(.bottom, 46 * s)
+                .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottomTrailing)))
+        }
+        .zIndex(5)
     }
 
     // 空对话时给三个快捷指令，一键把指令（连同剪贴板内容）直接发出去
@@ -632,9 +673,17 @@ struct LlamaPanel: View {
                   ? "云端对话：\(model.activeCloudProvider?.name ?? "")"
                   : "本机 Ollama \(model.llamaEndpoint) · \(healthLabel)")
 
-            modelSelector
+            if model.imageMode { imageChip } else { modelSelector }
 
-            if model.chatBusy {
+            imageToggle
+
+            if model.imageMode {
+                imageRatioChip
+                imageTierChip
+                imageDetailChip
+            }
+
+            if model.chatBusy && !model.imageMode {
                 Text(L("生成中"))
                     .font(.system(size: 8.5 * s, weight: .medium))
                     .foregroundColor(model.effectiveAccent.opacity(0.8))
@@ -669,6 +718,11 @@ struct LlamaPanel: View {
             }
             iconButton("trash", hint: L("清空对话")) { model.clearChat() }
         }
+        .animation(IslandModel.quick, value: model.imageMode)
+        .animation(IslandModel.menuSpring, value: model.imageModel)
+        .animation(IslandModel.menuSpring, value: model.imageRatio)
+        .animation(IslandModel.menuSpring, value: model.imageTier)
+        .animation(IslandModel.menuSpring, value: model.imageDetail)
     }
 
     // 自绘模型选择器：点击展开自绘下拉
@@ -706,58 +760,243 @@ struct LlamaPanel: View {
         return model.llamaModel.isEmpty ? "选择模型" : model.llamaModel
     }
 
-    // 自绘下拉浮层：遮罩 + 卡片列表
-    private var modelPickerPopover: some View {
-        ZStack {
-            Color.black.opacity(0.25)
-                .onTapGesture {
-                    withAnimation(IslandModel.quick) { model.showModelPicker = false }
-                }
-            ScrollView {
-            VStack(alignment: .leading, spacing: 3 * s) {
-                pickerSectionTitle("本地模型")
-                if model.llamaModels.isEmpty {
-                    pickerRow(title: L("刷新模型列表"), cloud: false, selected: false) {
-                        model.refreshLlamaModels()
-                    }
-                } else {
-                    ForEach(model.llamaModels, id: \.self) { name in
-                        pickerRow(title: name, cloud: false,
-                                  selected: !model.usingCloudChat && model.llamaModel == name) {
-                            model.chooseLocalModel(name)
-                        }
-                    }
-                }
-                if !model.cloudProviders.isEmpty {
-                    Divider().padding(.vertical, 2 * s)
-                    ForEach(model.cloudProviders) { p in
-                        pickerSectionTitle(p.name)
-                        ForEach(model.availableModels(p), id: \.self) { m in
-                            pickerRow(title: m, cloud: true,
-                                      selected: model.activeCloudID == p.id && p.model == m) {
-                                model.chooseCloudModel(p, m)
-                            }
-                        }
-                    }
-                }
+    /// 图片开关：点亮之后这个输入框就不再跟文字模型说话，而是直接喂给本机出图的那个模型。
+    /// 就挨着模型名字放——同一处标签，从「聊天的模型」切成「出图的模型」，不用另开面板找。
+    private var imageToggle: some View {
+        let on = model.imageMode
+        let hot = HoverState.shared.key == "chat-image"
+        return Button {
+            model.toggleImageMode()
+        } label: {
+            Image(systemName: on ? "photo.stack.fill" : "photo.stack")
+                .font(.system(size: (hot ? 11 : 10) * s, weight: .semibold))
+                .foregroundColor(on ? .white.opacity(0.95) : .white.opacity(hot ? 0.9 : 0.45))
+                .frame(width: 24 * s, height: 20 * s)
+                .background(
+                    Capsule().fill(on ? model.effectiveAccent.opacity(0.26)
+                                      : Color.white.opacity(hot ? 0.16 : 0))
+                )
+                .overlay(
+                    Capsule().strokeBorder(on ? model.effectiveAccent.opacity(0.55) : .clear,
+                                           lineWidth: 0.7)
+                )
+                .shadow(color: on ? model.effectiveAccent.opacity(0.35) : .clear,
+                        radius: on ? 6 * s : 0)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .hoverBoost("chat-image", scale: 1.06, lift: 0, glow: 0.15)
+        .animation(.spring(response: 0.24, dampingFraction: 0.7), value: on)
+        .help(on ? L("回到文字对话") : L("跟图片模型对话"))
+        .accessibilityLabel(L("图片生成"))
+        .accessibilityAddTraits(on ? [.isSelected] : [])
+    }
+
+    /// 图片模式下多出来的三项：画幅、档位、精细程度。
+    /// 每个都点开一个贴在下方的下拉——地方小，但选项一多轮转就不好找了。
+    private var imageRatioChip: some View {
+        imageOptionChip("crop", text: model.imageRatio.rawValue,
+                        help: "\(L("画幅")) \(model.imageRatio.rawValue)",
+                        key: "chat-ratio", menu: .ratio) {
+            model.toggleImageMenu(.ratio)
+        }
+    }
+
+    private var imageTierChip: some View {
+        let px = model.imagePixelSize
+        return imageOptionChip("square.grid.3x3", text: L(model.imageTier.rawValue),
+                               help: "\(L("分辨率")) \(px.width)×\(px.height)",
+                               key: "chat-tier", menu: .tier) {
+            model.toggleImageMenu(.tier)
+        }
+    }
+
+    private var imageDetailChip: some View {
+        imageOptionChip(model.imageDetail.symbol, text: L(model.imageDetail.chip),
+                        help: "\(L("精细程度")) \(L(model.imageDetail.rawValue))",
+                        key: "chat-detail", menu: .detail) {
+            model.toggleImageMenu(.detail)
+        }
+    }
+
+    private func imageOptionChip(_ symbol: String, text: String, help: String,
+                                 key: String, menu: IslandModel.ImageMenu,
+                                 action: @escaping () -> Void) -> some View {
+        let open = model.imageMenu == menu
+        let hot = HoverState.shared.key == key || open
+        return Button(action: action) {
+            HStack(spacing: 3.5 * s) {
+                Image(systemName: symbol)
+                    .font(.system(size: 7.5 * s, weight: .semibold))
+                    .foregroundColor(model.effectiveAccent.opacity(hot ? 0.95 : 0.7))
+                Text(text)
+                    .font(.system(size: 9.5 * s, weight: .medium, design: .rounded))
+                    .foregroundColor(.white.opacity(hot ? 0.95 : 0.72))
+                    .lineLimit(1)
+                    .fixedSize()
+                // 能拉开的小箭头：跟模型选择器一个语义，别让人以为是「点一下换一个」
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 6 * s, weight: .bold))
+                    .foregroundColor(.white.opacity(open ? 0.6 : 0.32))
+                    .rotationEffect(.degrees(open ? 180 : 0))
             }
-            }
-            .padding(8 * s)
-            .frame(width: 280 * s, height: 440 * s)
+            .padding(.horizontal, 6.5 * s)
+            .frame(height: 20 * s)
             .background(
-                RoundedRectangle(cornerRadius: Tokens.R.card * s)
-                    .fill(Tokens.S.floating)
+                Capsule().fill(Color.white.opacity(open ? 0.17 : (hot ? 0.14 : 0.07)))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: Tokens.R.card * s)
-                    .strokeBorder(Tokens.S.stroke, lineWidth: 0.7)
+                Capsule().strokeBorder(
+                    open ? model.effectiveAccent.opacity(0.45) : Color.white.opacity(hot ? 0.16 : 0.07),
+                    lineWidth: open ? 0.8 : 0.6
+                )
             )
-            .shadow(color: .black.opacity(0.4), radius: 18 * s, y: 8 * s)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .padding(.leading, 12 * s)
-            .padding(.top, 32 * s)
+            .contentShape(Capsule())
+            .background(GeometryReader { g in
+                // 把自己的位置交出去，下拉要长在这个按钮正下方
+                Color.clear.preference(key: ChipAnchorKey.self,
+                                       value: [menu: g.frame(in: .named("chatPanel"))])
+            })
+        }
+        .buttonStyle(ChipPressStyle())
+        .hoverBoost(key, scale: 1.05, lift: 0, glow: 0.1)
+        .fixedSize()
+        .help(help)
+        .accessibilityLabel(help)
+        .transition(.opacity.combined(with: .scale(scale: 0.85, anchor: .leading)))
+    }
+
+    /// 三个胶囊共用的下拉：贴着被点那颗的下沿长出来，缩放进场，整块留在岛里
+    private func imageMenuPopover(_ menu: IslandModel.ImageMenu,
+                                  anchor: CGRect?,
+                                  size: CGSize) -> some View {
+        let width = (menu == .detail ? 186 : (menu == .model ? 196 : 150)) * s
+        let chip = anchor ?? CGRect(x: 10 * s, y: 28 * s, width: 0, height: 0)
+        // 左边缘对齐按钮，靠右时往回缩，别越出岛
+        let x = min(max(chip.minX, 8 * s), max(8 * s, size.width - width - 8 * s))
+        let y = min(chip.maxY + 5 * s, max(8 * s, size.height - 96 * s))
+
+        return ZStack(alignment: .topLeading) {
+            // 背景不压暗，只铺一层看不见的点击区：点空白处收起。
+            // 从顶栏下面才开始，三个胶囊本身还能点——再点一下收起，点另一个直接换
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { model.closeImageMenu() }
+                .padding(.top, 24 * s)
+
+            ImageOptionMenu(model: model, menu: menu, s: s)
+                .offset(x: x, y: y)
+                .transition(.asymmetric(
+                    insertion: .scale(scale: 0.9, anchor: .topLeading)
+                        .combined(with: .opacity)
+                        .combined(with: .offset(y: -6 * s)),
+                    removal: .scale(scale: 0.97, anchor: .topLeading).combined(with: .opacity)
+                ))
+        }
+        .animation(IslandModel.menuSpring, value: menu)
+    }
+
+    /// 图片模式下把模型名换成出图那位，并且能点开换人——
+    /// 跟三个参数胶囊同一套下拉，别让人以为模型是写死的
+    private var imageChip: some View {
+        let open = model.imageMenu == .model
+        let hot = HoverState.shared.key == "chat-imodel" || open
+        return Button {
+            model.toggleImageMenu(.model)
+        } label: {
+            HStack(spacing: 4 * s) {
+                Image(systemName: model.imageModel.symbol)
+                    .font(.system(size: 8.5 * s, weight: .semibold))
+                    .foregroundColor(model.effectiveAccent.opacity(hot ? 1 : 0.9))
+                Text(model.imageModel.chip)
+                    .font(.system(size: 11.5 * s, weight: .medium))
+                    .foregroundColor(.white.opacity(hot ? 0.95 : 0.86))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 6.5 * s, weight: .bold))
+                    .foregroundColor(.white.opacity(open ? 0.6 : 0.35))
+                    .rotationEffect(.degrees(open ? 180 : 0))
+            }
+            .padding(.horizontal, 8 * s)
+            .padding(.vertical, 3 * s)
+            .background(Capsule().fill(model.effectiveAccent.opacity(open ? 0.24 : 0.16)))
+            .overlay(Capsule().strokeBorder(
+                open ? model.effectiveAccent.opacity(0.6) : model.effectiveAccent.opacity(0.35),
+                lineWidth: 0.6))
+            .contentShape(Capsule())
+            .background(GeometryReader { g in
+                Color.clear.preference(key: ChipAnchorKey.self,
+                                       value: [.model: g.frame(in: .named("chatPanel"))])
+            })
+        }
+        .buttonStyle(.plain)
+        .hoverBoost("chat-imodel", scale: 1.05, lift: 0, glow: 0.12)
+        .fixedSize()
+        .help("\(model.imageModel.title) · 本机 ComfyUI")
+        .accessibilityLabel(L("出图模型") + " · " + model.imageModel.title)
+    }
+
+    // 自绘下拉浮层：遮罩 + 卡片列表
+    private func modelPickerPopover(maxHeight: CGFloat) -> some View {
+        ZStack {
+            IslandScrim(opacity: 0.25) { model.showModelPicker = false }
+            pickerCard(maxHeight: maxHeight)
         }
         .transition(.opacity)
+    }
+
+    /// 卡片本体：高度吃面板可用高度，保证整块都待在岛里
+    private func pickerCard(maxHeight: CGFloat) -> some View {
+        ScrollView {
+            pickerList
+        }
+        .mask(pickerFade)
+        .padding(8 * s)
+        .frame(width: 280 * s,
+               height: min(440 * s, max(200 * s, maxHeight - 32 * s - 8 * s)))
+        .islandCard(scale: s)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.leading, 12 * s)
+        .padding(.top, 32 * s)
+    }
+
+    @ViewBuilder
+    private var pickerList: some View {
+        VStack(alignment: .leading, spacing: 3 * s) {
+            pickerSectionTitle("本地模型")
+            if model.llamaModels.isEmpty {
+                pickerRow(title: L("刷新模型列表"), cloud: false, selected: false) {
+                    model.refreshLlamaModels()
+                }
+            } else {
+                ForEach(model.llamaModels, id: \.self) { name in
+                    pickerRow(title: name, cloud: false,
+                              selected: !model.usingCloudChat && model.llamaModel == name) {
+                        model.chooseLocalModel(name)
+                    }
+                }
+            }
+            if !model.cloudProviders.isEmpty {
+                Divider().padding(.vertical, 2 * s)
+                ForEach(model.cloudProviders) { p in
+                    pickerSectionTitle(p.name)
+                    ForEach(model.availableModels(p), id: \.self) { m in
+                        pickerRow(title: m, cloud: true,
+                                  selected: model.activeCloudID == p.id && p.model == m) {
+                            model.chooseCloudModel(p, m)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 下拉列表底部的渐隐（单独抽出来，避免内联进大 body 把类型检查拖爆）
+    private var pickerFade: LinearGradient {
+        LinearGradient(stops: [.init(color: .black, location: 0.0),
+                               .init(color: .black, location: 0.93),
+                               .init(color: .clear, location: 1.0)],
+                       startPoint: .top, endPoint: .bottom)
     }
 
     private func pickerSectionTitle(_ t: String) -> some View {
@@ -829,6 +1068,209 @@ struct LlamaPanel: View {
                 .padding(.vertical, 4 * s)
                 .background(Capsule().fill(model.effectiveAccent.opacity(0.32)))
         }
+    }
+
+    // MARK: 图片模式（本机出图）
+
+    /// 竖图卡片的宽度：9:16 立在对话区里，宽度 100 正好不顶满高度
+    private var imageCardWidth: CGFloat { 100 * s }
+
+    /// 长边固定，短边按画幅收——换比例时卡片大小不会忽大忽小得没谱
+    private func imageCardBox(_ aspect: CGFloat) -> CGSize {
+        let long: CGFloat = 178 * s
+        if aspect >= 1 { return CGSize(width: long, height: long / aspect) }
+        return CGSize(width: long * aspect, height: long)
+    }
+
+    private var imageConversation: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 9 * s) {
+                    ForEach(model.imageTurns) { turn in
+                        imageTurnRow(turn).id(turn.id)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 2 * s)
+            }
+            .overlay {
+                if model.imageTurns.isEmpty { imageEmptyHint }
+            }
+            .onChange(of: model.imageTurns.count) { _, _ in
+                guard let last = model.imageTurns.last else { return }
+                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(last.id, anchor: .bottom) }
+            }
+        }
+        .padding(.horizontal, 8 * s)
+        .padding(.vertical, 6 * s)
+        .background(
+            RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous)
+                .fill(Color.white.opacity(0.04))
+        )
+    }
+
+    private func imageTurnRow(_ turn: IslandModel.ImageTurn) -> some View {
+        VStack(alignment: .leading, spacing: 5 * s) {
+            HStack {
+                Spacer(minLength: 26 * s)
+                Text(turn.prompt)
+                    .font(.system(size: 11 * s))
+                    .foregroundColor(.white.opacity(0.92))
+                    .padding(.horizontal, 9 * s)
+                    .padding(.vertical, 5 * s)
+                    .background(
+                        RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous)
+                            .fill(model.effectiveAccent.opacity(0.20))
+                    )
+            }
+
+            HStack(alignment: .top) {
+                if let path = turn.path {
+                    imageResultCard(path: path, aspect: turn.aspect)
+                } else if let failed = turn.failed {
+                    imageFailCard(turn, reason: failed)
+                } else {
+                    imageProgressCard(turn)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    /// 生成中只给一张空照片（画幅跟着这一轮的选择走）：中间往下是百分比和进度条，
+    /// 不写「思考中 / 生成中」这类字——进度本身就说明它在跑。
+    private func imageProgressCard(_ turn: IslandModel.ImageTurn) -> some View {
+        let pct = min(1, max(0, model.imageProgress))
+        let box = imageCardBox(turn.aspect)
+        let barW = box.width - 26 * s
+        return ZStack {
+            RoundedRectangle(cornerRadius: 14 * s, style: .continuous)
+                .fill(LinearGradient(colors: [Color.white.opacity(0.10), Color.white.opacity(0.025)],
+                                     startPoint: .top, endPoint: .bottom))
+
+            // 一点点聚光，让空框看着像「正在显影」，而不是一块死灰
+            RoundedRectangle(cornerRadius: 14 * s, style: .continuous)
+                .fill(RadialGradient(colors: [model.effectiveAccent.opacity(0.30), .clear],
+                                     center: .init(x: 0.5, y: 0.62),
+                                     startRadius: 1 * s,
+                                     endRadius: box.width * 0.85))
+                .blur(radius: 7 * s)
+                .clipShape(RoundedRectangle(cornerRadius: 14 * s, style: .continuous))
+
+            // 细点聚成的一小团光：数量与范围跟着真实进度走，代替「转圈」这类假动画
+            GenerationDots(progress: pct, tint: model.effectiveAccent)
+                .frame(width: box.width, height: box.height)
+
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+
+                Text("\(Int((pct * 100).rounded()))%")
+                    .font(.system(size: 20 * s, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(.white.opacity(0.94))
+                    .shadow(color: model.effectiveAccent.opacity(0.55), radius: 9 * s)
+                    .contentTransition(.numericText(value: pct))
+
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.14))
+                    Capsule()
+                        .fill(LinearGradient(colors: [model.effectiveAccent.opacity(0.65),
+                                                      model.effectiveAccent],
+                                             startPoint: .leading, endPoint: .trailing))
+                        .frame(width: max(2 * s, barW * pct))
+                        .shadow(color: model.effectiveAccent.opacity(0.6), radius: 3 * s)
+                }
+                .frame(width: barW, height: 3 * s)
+                .padding(.top, 7 * s)
+                .padding(.bottom, 12 * s)
+                .animation(.easeInOut(duration: 0.65), value: pct)
+            }
+        }
+        .frame(width: box.width, height: box.height)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14 * s, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.7)
+        )
+        .shadow(color: .black.opacity(0.35), radius: 6 * s, y: 2 * s)
+        .animation(.easeInOut(duration: 0.3), value: pct)
+    }
+
+    private func imageResultCard(path: String, aspect: CGFloat) -> some View {
+        let box = imageCardBox(aspect)
+        return Group {
+            if FileManager.default.fileExists(atPath: path) {
+                RevealImage(path: path, box: box)
+                    .clipShape(RoundedRectangle(cornerRadius: 14 * s, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14 * s, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.7)
+                    )
+                    .shadow(color: .black.opacity(0.45), radius: 8 * s, y: 3 * s)
+                    .onTapGesture {
+                        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+                    }
+                    .help(L("点开看原图"))
+            } else {
+                imageFailCardText(L("图片文件不在了"))
+            }
+        }
+    }
+
+    private func imageFailCard(_ turn: IslandModel.ImageTurn, reason: String) -> some View {
+        VStack(alignment: .leading, spacing: 5 * s) {
+            imageFailCardText(reason)
+            Button { model.retryImageGen(turn) } label: {
+                HStack(spacing: 3 * s) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 8.5 * s, weight: .semibold))
+                    Text(L("重试"))
+                        .font(.system(size: 9.5 * s, weight: .medium))
+                }
+                .foregroundColor(.white.opacity(0.75))
+                .padding(.horizontal, 8 * s)
+                .padding(.vertical, 3.5 * s)
+                .background(Capsule().fill(Color.white.opacity(0.10)))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func imageFailCardText(_ text: String) -> some View {
+        HStack(spacing: 5 * s) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 9 * s))
+                .foregroundColor(Color(red: 1.0, green: 0.6, blue: 0.3))
+            Text(text)
+                .font(.system(size: 10 * s))
+                .foregroundColor(.white.opacity(0.7))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 9 * s)
+        .padding(.vertical, 6 * s)
+        .background(
+            RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous)
+                .fill(Color.white.opacity(0.055))
+        )
+    }
+
+    private var imageEmptyHint: some View {
+        VStack(spacing: 7 * s) {
+            Image(systemName: "photo.stack")
+                .font(.system(size: 15 * s, weight: .medium))
+                .foregroundColor(.white.opacity(Tokens.A.tertiary))
+
+            Text(L("描述一张图"))
+                .font(.system(size: Tokens.FS.title * s, weight: .semibold))
+                .foregroundColor(.white.opacity(Tokens.A.primary))
+
+            Text("\(model.imageRatio.rawValue) · \(model.imagePixelSize.width)×\(model.imagePixelSize.height) · FLUX 3 Klein")
+                .font(.system(size: Tokens.FS.caption * s))
+                .foregroundColor(.white.opacity(Tokens.A.tertiary))
+                .lineLimit(1)
+                .contentTransition(.numericText())
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.bottom, 10 * s)
     }
 
     // 对话记录
@@ -1046,6 +1488,7 @@ struct LlamaPanel: View {
                             .foregroundColor(.white.opacity(0.92))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(L("移除图片"))
                     .offset(x: 3 * s, y: -3 * s)
                 }
             }
@@ -1110,21 +1553,109 @@ struct LlamaPanel: View {
         .frame(height: 24 * s)
     }
 
-    // 输入行
-    private var inputRow: some View {
+    // 参考图条：只在这种「改这张」的模式下出现，缩略图 + 文件名 + 撤回
+    private var imageRefRow: some View {
         HStack(spacing: 6 * s) {
+            Group {
+                if let path = model.imageRefPath, let img = NSImage(contentsOfFile: path) {
+                    Image(nsImage: img)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                } else {
+                    Image(systemName: "photo")
+                        .font(.system(size: 10 * s))
+                        .foregroundColor(.white.opacity(0.4))
+                }
+            }
+            .frame(width: 26 * s, height: 26 * s)
+            .clipShape(RoundedRectangle(cornerRadius: 6 * s, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 6 * s, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6))
+
+            VStack(alignment: .leading, spacing: 0.5 * s) {
+                Text(L("参考图"))
+                    .font(.system(size: 9.5 * s, weight: .medium))
+                    .foregroundColor(.white.opacity(0.8))
+                Text((model.imageRefPath as NSString?)?.lastPathComponent ?? "")
+                    .font(.system(size: 8 * s, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.35))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 4 * s)
+
+            if let last = model.lastImagePath, last != model.imageRefPath {
+                Button {
+                    model.useLastImageAsReference()
+                } label: {
+                    Text(L("用上一张"))
+                        .font(.system(size: 8.5 * s, weight: .medium))
+                        .foregroundColor(.white.opacity(0.7))
+                        .padding(.horizontal, 6 * s)
+                        .frame(height: 18 * s)
+                        .background(Capsule().fill(Color.white.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                .hoverBoost("imref-last", scale: 1.04, lift: 0, glow: 0.1)
+                .help(L("把上一张成片接进来继续改"))
+            }
+
             Button {
-                model.showAttachMenu.toggle()
+                model.clearImageReference()
             } label: {
-                Image(systemName: model.pendingImages.isEmpty ? "photo" : "photo.badge.checkmark")
-                    .font(.system(size: 11 * s, weight: .semibold))
-                    .foregroundColor(model.pendingImages.isEmpty ? .white.opacity(0.45) : model.effectiveAccent)
-                    .frame(width: 22 * s, height: 24 * s)
+                Image(systemName: "xmark")
+                    .font(.system(size: 8 * s, weight: .bold))
+                    .foregroundColor(.white.opacity(0.5))
+                    .frame(width: 18 * s, height: 18 * s)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .hoverBoost("chat-attach", scale: 1.10, lift: 0, glow: 0.2)
-            .help("发图片给 AI")
+            .hoverBoost("imref-clear", scale: 1.1, lift: 0, glow: 0.15)
+            .accessibilityLabel(L("取消参考图"))
+        }
+        .padding(.horizontal, 7 * s)
+        .padding(.vertical, 4 * s)
+        .background(RoundedRectangle(cornerRadius: 9 * s, style: .continuous)
+            .fill(Color.white.opacity(0.04)))
+        .overlay(RoundedRectangle(cornerRadius: 9 * s, style: .continuous)
+            .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
+    }
+
+    // 输入行
+    private var inputRow: some View {
+        HStack(spacing: 6 * s) {
+            // 图片模式下这颗按钮换了含义：不再是「发给 AI 看」，而是「拿它当底图来改」
+            if model.imageMode {
+                Button {
+                    model.pickImageReference()
+                } label: {
+                    Image(systemName: model.imageRefPath == nil ? "photo.badge.plus" : "photo.badge.checkmark")
+                        .font(.system(size: 11 * s, weight: .semibold))
+                        .foregroundColor(model.imageRefPath == nil ? .white.opacity(0.45) : model.effectiveAccent)
+                        .frame(width: 22 * s, height: 24 * s)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .hoverBoost("chat-imgref", scale: 1.10, lift: 0, glow: 0.2)
+                .help(L("挑一张图来改（编辑）"))
+                .accessibilityLabel(L("参考图"))
+            } else {
+                Button {
+                    model.showAttachMenu.toggle()
+                } label: {
+                    Image(systemName: model.pendingImages.isEmpty ? "photo" : "photo.badge.checkmark")
+                        .font(.system(size: 11 * s, weight: .semibold))
+                        .foregroundColor(model.pendingImages.isEmpty ? .white.opacity(0.45) : model.effectiveAccent)
+                        .frame(width: 22 * s, height: 24 * s)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .hoverBoost("chat-attach", scale: 1.10, lift: 0, glow: 0.2)
+                .help("发图片给 AI")
+                .accessibilityLabel(L("发图片给 AI"))
+            }
 
             TextField("", text: draftBinding)
                 .textFieldStyle(.plain)
@@ -1134,7 +1665,9 @@ struct LlamaPanel: View {
                 .padding(.vertical, 5 * s)
                 .overlay(alignment: .leading) {
                     if model.chatDraft.isEmpty {
-                        Text(L("问点什么… 回车发送"))
+                        Text(model.imageMode
+                             ? (model.imageRefPath == nil ? L("描述画面… 回车出图") : L("要改哪里… 回车改图"))
+                             : L("问点什么… 回车发送"))
                             .font(.system(size: Tokens.FS.strong * s))
                             .foregroundColor(.white.opacity(Tokens.A.faint))
                             .padding(.leading, 9 * s)
@@ -1142,26 +1675,37 @@ struct LlamaPanel: View {
                     }
                 }
                 .background(Capsule().fill(Tokens.S.sunken))
-                .overlay(Capsule().strokeBorder(Tokens.S.stroke, lineWidth: 0.6))
-                .onSubmit { model.sendChat() }
+                .overlay(Capsule().strokeBorder(model.imageMode
+                                                ? model.effectiveAccent.opacity(0.32)
+                                                : Tokens.S.stroke,
+                                                lineWidth: 0.6))
+                .onSubmit {
+                    if model.imageMode { model.sendImagePrompt() } else { model.sendChat() }
+                }
 
-            Button { model.showReasoningPanel.toggle() } label: {
-                ContextOrb(usedTokens: model.chatContextTokens,
-                           limitTokens: Double(model.aiNumCtx),
-                           level: model.reasoningIndex,
-                           busy: model.chatBusy,
-                           scale: s)
-            }
-            .buttonStyle(.plain)
-            .padding(.leading, 1 * s)
-            .padding(.trailing, 1 * s)
-            .popover(isPresented: reasoningPanelBinding, arrowEdge: .top) {
-                ReasoningPanel(model: model, scale: s)
+            // 强度面板不再用 NSPopover：那是另一个窗口，鼠标一进它就等于出了岛，
+            // 滑到右端 Max 时会直接触发收起。改成岛内浮层，见 reasoningOverlay
+            if !model.imageMode {
+                Button {
+                    withAnimation(IslandModel.quick) { model.showReasoningPanel.toggle() }
+                } label: {
+                    ContextOrb(usedTokens: model.chatContextTokens,
+                               limitTokens: Double(model.aiNumCtx),
+                               level: model.reasoningIndex,
+                               busy: model.chatBusy,
+                               scale: s)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L("推理强度") + " · " + IslandModel.reasoningNames[min(model.reasoningIndex, 4)])
+                .padding(.leading, 1 * s)
+                .padding(.trailing, 1 * s)
             }
 
-            if model.chatBusy {
-                // 生成中：同一位置变成停止键，点一下就断（已生成的部分保留）
-                Button { model.stopChat() } label: {
+            if model.imageMode ? model.imageBusy : model.chatBusy {
+                // 跑着的时候同一位置变成停止键，点一下就断
+                Button {
+                    if model.imageMode { model.stopImageGen() } else { model.stopChat() }
+                } label: {
                     Image(systemName: "square.fill")
                         .font(.system(size: 9 * s, weight: .bold))
                         .foregroundColor(.white)
@@ -1169,9 +1713,12 @@ struct LlamaPanel: View {
                         .background(Circle().fill(Color(white: 0.22)))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(model.imageMode ? L("停止出图") : L("停止生成"))
                 .keyboardShortcut(.escape, modifiers: [])
             } else {
-                Button { model.sendChat() } label: {
+                Button {
+                    if model.imageMode { model.sendImagePrompt() } else { model.sendChat() }
+                } label: {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 11 * s, weight: .bold))
                         .foregroundColor(.white.opacity(model.chatDraft.isEmpty ? 0.35 : 1))
@@ -1181,8 +1728,257 @@ struct LlamaPanel: View {
                                                   : model.effectiveAccent))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(model.imageMode ? L("出图") : L("发送"))
                 .disabled(model.chatDraft.isEmpty)
             }
         }
+    }
+}
+
+// MARK: - 出图动画
+
+/// 生成中的那团「细点」。
+///
+/// 学的是 ChatGPT 出图卡的样子：不是转圈，也不是一根孤零零的进度条，
+/// 而是一小片点数随进度变多、范围变大、明暗轻微呼吸的粒子云——像画面正在显影。
+/// 96 个点的位置/相位在启动时算一次（固定种子，帧间不跳），每帧只做三角函数与绘制，
+/// 20 fps 下开销可以忽略。
+struct GenerationDots: View {
+    var progress: Double
+    var tint: Color
+
+    private static let field: [(angle: Double, radius: Double, phase: Double, tone: Double)] = {
+        var out: [(Double, Double, Double, Double)] = []
+        var seed: UInt64 = 0x5EED_1234
+        func next() -> Double {
+            // xorshift：要的是稳定复现，不是密码学随机
+            seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17
+            return Double(seed % 10_000) / 10_000.0
+        }
+        for _ in 0..<96 {
+            out.append((next() * .pi * 2, next(), next() * .pi * 2, next()))
+        }
+        return out
+    }()
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            Canvas { g, size in
+                let p = min(1, max(0, progress))
+                let shown = Int(Double(Self.field.count) * (0.16 + 0.84 * p))
+                let grow = 0.34 + 0.78 * p
+                for i in 0..<shown {
+                    let d = Self.field[i]
+                    let wobble = sin(t * 0.85 + d.phase) * 0.010
+                    let rr = (0.5 + 0.5 * sqrt(d.radius)) * grow + wobble
+                    let x = size.width * 0.5 + cos(d.angle) * size.width * 0.40 * rr
+                    let y = size.height * 0.5 + sin(d.angle) * size.height * 0.38 * rr
+                    let flicker = 0.62 + 0.38 * sin(t * 1.7 + d.phase * 2.3)
+                    let alpha = (0.10 + 0.30 * d.tone) * flicker * (0.55 + 0.45 * p)
+                    let radius = (0.7 + 1.0 * d.tone) * (1 + 0.5 * p)
+                    let dot = CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)
+                    // 少量点掺色，整团才有光，而不是灰噪点
+                    let color = d.tone > 0.72 ? tint.opacity(alpha * 1.25) : Color.white.opacity(alpha)
+                    g.fill(Path(ellipseIn: dot), with: .color(color))
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .drawingGroup()
+    }
+}
+
+/// 成片的「显影」：先给一张 24 px 的粗块，再 56、128、全分辨率地一层层换上来。
+/// 降采样用 `.none` 插值绘制，放大后就是一块块方格子——正好对上那种从马赛克变清楚的感觉。
+/// 图片本身不处理，只是叠了几层缩图，开图前后都只在内存里，不落盘。
+///
+/// 状态放在一个小 class 里而不是 @State：这些赋值发生在 async 方法内部，
+/// 结构体的 @State 在非 mutating 的异步方法里写不进去（编译器直接判 self 不可变）。
+@MainActor
+final class RevealState: ObservableObject {
+    @Published var layers: [NSImage] = []
+    @Published var top = 0
+
+    nonisolated static let steps: [CGFloat] = [24, 56, 128]
+
+    func load(path: String) async {
+        guard let full = NSImage(contentsOfFile: path) else { return }
+
+        // 缩图放后台：2048 级别的几次重绘，别让它在主线程上顿一下
+        let made = await Task.detached(priority: .userInitiated) { () -> [NSImage] in
+            var out: [NSImage] = []
+            for side in RevealState.steps {
+                if let small = RevealState.downsample(full, maxSide: side) { out.append(small) }
+            }
+            out.append(full)
+            return out
+        }.value
+
+        layers = made
+        top = 0
+
+        // 0.09 s 一层，总共 ~0.36 s：快到不耽误看，慢到能看出「在显影」
+        for i in 1..<max(1, made.count) {
+            try? await Task.sleep(nanoseconds: 90_000_000)
+            withAnimation(.easeOut(duration: 0.16)) { top = i }
+        }
+    }
+
+    /// 直接缩到目标像素，别保留原图尺寸——后面靠 .none 插值放大才有方块感
+    nonisolated private static func downsample(_ image: NSImage, maxSide: CGFloat) -> NSImage? {
+        let src = image.size
+        guard src.width > 1, src.height > 1 else { return nil }
+        let k = maxSide / max(src.width, src.height)
+        let w = max(1, Int((src.width * k).rounded()))
+        let h = max(1, Int((src.height * k).rounded()))
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil,
+                                         pixelsWide: w, pixelsHigh: h,
+                                         bitsPerSample: 8, samplesPerPixel: 4,
+                                         hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        rep.size = NSSize(width: w, height: h)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        image.draw(in: NSRect(x: 0, y: 0, width: w, height: h))
+        NSGraphicsContext.restoreGraphicsState()
+
+        let out = NSImage(size: NSSize(width: w, height: h))
+        out.addRepresentation(rep)
+        return out
+    }
+}
+
+struct RevealImage: View {
+    let path: String
+    let box: CGSize
+
+    @StateObject private var state = RevealState()
+
+    var body: some View {
+        ZStack {
+            if state.layers.isEmpty {
+                Color.white.opacity(0.04)
+            }
+            ForEach(Array(state.layers.enumerated()), id: \.offset) { index, image in
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(index == state.layers.count - 1 ? .high : .none)
+                    .scaledToFit()
+                    .frame(width: box.width, height: box.height)
+                    .opacity(state.top >= index ? 1 : 0)
+            }
+        }
+        .frame(width: box.width, height: box.height)
+        .clipped()
+        .task(id: path) { await state.load(path: path) }
+    }
+}
+
+/// 画幅 / 档位 / 精细程度 的下拉本体。
+/// 单独抽出来：三条分支塞进 LlamaPanel 的 body 会把类型检查拖到超时。
+private struct ImageOptionMenu: View {
+    @ObservedObject var model: IslandModel
+    @ObservedObject private var hover = HoverState.shared
+    let menu: IslandModel.ImageMenu
+    let s: CGFloat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2 * s) {
+            switch menu {
+            case .ratio:
+                ForEach(IslandModel.ImageRatio.allCases, id: \.self) { r in
+                    let px = IslandModel.imageSize(r, model.imageTier)
+                    row(r.rawValue, note: "\(px.width)×\(px.height)",
+                        selected: model.imageRatio == r, key: "imenu-ratio-\(r.rawValue)") {
+                        model.setImageRatio(r)
+                    }
+                }
+            case .tier:
+                ForEach(IslandModel.ImageTier.allCases, id: \.self) { t in
+                    let px = IslandModel.imageSize(model.imageRatio, t)
+                    row(L(t.rawValue), note: "\(px.width)×\(px.height)",
+                        selected: model.imageTier == t, key: "imenu-tier-\(t.rawValue)") {
+                        model.setImageTier(t)
+                    }
+                }
+            case .detail:
+                ForEach(IslandModel.ImageDetail.allCases, id: \.self) { d in
+                    row(L(d.rawValue), note: L(d.note), selected: model.imageDetail == d,
+                        key: "imenu-detail-\(d.rawValue)") {
+                        model.setImageDetail(d)
+                    }
+                }
+            case .model:
+                ForEach(IslandModel.ImageModel.allCases, id: \.self) { m in
+                    row(m.title, note: L(m.note), selected: model.imageModel == m,
+                        key: "imenu-model-\(m.rawValue)") {
+                        model.setImageModel(m)
+                    }
+                }
+            }
+        }
+        .padding(5 * s)
+        .frame(width: (menu == .detail ? 186 : (menu == .model ? 196 : 150)) * s,
+               alignment: .leading)
+        .islandCard(scale: s)
+    }
+
+    private func row(_ title: String, note: String, selected: Bool, key: String,
+                     action: @escaping () -> Void) -> some View {
+        let hot = hover.key == key
+        return Button(action: action) {
+            HStack(spacing: 6 * s) {
+                Text(title)
+                    .font(.system(size: 10.5 * s, weight: selected ? .semibold : .regular))
+                    .foregroundColor(.white.opacity(selected ? 0.95 : (hot ? 0.92 : 0.78)))
+                    .lineLimit(1)
+                    .fixedSize()
+                Spacer(minLength: 4 * s)
+                Text(note)
+                    .font(.system(size: 8.5 * s, design: .monospaced))
+                    .foregroundColor(.white.opacity(hot ? 0.55 : 0.38))
+                    .lineLimit(1)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 8 * s, weight: .bold))
+                        .foregroundColor(model.effectiveAccent)
+                        .transition(.scale(scale: 0.5).combined(with: .opacity))
+                }
+            }
+            .padding(.horizontal, 6 * s)
+            .frame(height: 22 * s)
+            .background(
+                RoundedRectangle(cornerRadius: 6 * s, style: .continuous)
+                    .fill(selected ? model.effectiveAccent.opacity(0.15)
+                          : (hot ? Color.white.opacity(0.07) : Color.clear))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverBoost(key, scale: 1, lift: 0, glow: 0)
+        .animation(.easeOut(duration: 0.12), value: hot)
+        .animation(IslandModel.menuSpring, value: selected)
+    }
+}
+
+
+/// 三个胶囊把各自在面板里的位置交上来，下拉据此决定从哪儿长出来
+private struct ChipAnchorKey: PreferenceKey {
+    static var defaultValue: [IslandModel.ImageMenu: CGRect] = [:]
+    static func reduce(value: inout [IslandModel.ImageMenu: CGRect],
+                       nextValue: () -> [IslandModel.ImageMenu: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
+/// 按钮按下去缩一点点，给出「这一下点到了」的手感
+private struct ChipPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.93 : 1)
+            .animation(.spring(response: 0.16, dampingFraction: 0.62), value: configuration.isPressed)
     }
 }

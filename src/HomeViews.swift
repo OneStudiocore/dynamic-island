@@ -410,6 +410,8 @@ struct MiniButton: View {
     var scale: CGFloat
     var size: CGFloat = 20
     var active: Bool = false
+    /// 读屏用的中文说明；不给就用 SF Symbol 名（不理想，所以调用处尽量给）
+    var spoken: String? = nil
     var action: () -> Void
 
     var body: some View {
@@ -422,6 +424,7 @@ struct MiniButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(Text(spoken ?? symbol))
     }
 }
 
@@ -578,10 +581,11 @@ struct MusicMiniWidget: View {
                         .foregroundColor(.white.opacity(0.4))
                         .lineLimit(1)
                     HStack(spacing: 7 * s) {
-                        MiniButton(symbol: "backward.end.fill", scale: s) { model.previousTrack() }
+                        MiniButton(symbol: "backward.end.fill", scale: s, spoken: L("上一首")) { model.previousTrack() }
                         MiniButton(symbol: np.isPlaying ? "pause.fill" : "play.fill",
-                                   scale: s, size: 22, active: np.isPlaying) { model.togglePlayPause() }
-                        MiniButton(symbol: "forward.end.fill", scale: s) { model.nextTrack() }
+                                   scale: s, size: 22, active: np.isPlaying,
+                                   spoken: np.isPlaying ? L("暂停") : L("播放")) { model.togglePlayPause() }
+                        MiniButton(symbol: "forward.end.fill", scale: s, spoken: L("下一首")) { model.nextTrack() }
                     }
                     .padding(.top, 1 * s)
                 } else {
@@ -642,8 +646,9 @@ struct TimerMiniWidget: View {
                         .foregroundColor(.white.opacity(0.5))
                     HStack(spacing: 6 * s) {
                         MiniButton(symbol: model.timer.running ? "pause.fill" : "play.fill",
-                                   scale: s, size: 20, active: model.timer.running) { model.toggleTimer() }
-                        MiniButton(symbol: "arrow.counterclockwise", scale: s, size: 20) { model.resetTimer() }
+                                   scale: s, size: 20, active: model.timer.running,
+                                   spoken: model.timer.running ? L("暂停计时") : L("开始计时")) { model.toggleTimer() }
+                        MiniButton(symbol: "arrow.counterclockwise", scale: s, size: 20, spoken: L("重置计时")) { model.resetTimer() }
                     }
                     Text(model.timer.running ? "进行中"
                          : (model.timer.remaining <= 0 ? L("已结束") : L("待开始")))

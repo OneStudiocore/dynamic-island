@@ -233,20 +233,41 @@ struct WelcomeView: View {
         }
     }
 
+    /// 屏幕缩略：直接把刘海的样子复刻出来，而不是"把胶囊贴在一个灰块上"
+    private func screenThumb(notched: Bool) -> some View {
+        ZStack(alignment: .top) {
+            LinearGradient(colors: [Color(white: 0.985), Color(white: 0.945)],
+                           startPoint: .top, endPoint: .bottom)
+
+            // 菜单栏上的几颗小图标：让"这是屏幕顶边"一眼能认出来
+            HStack(spacing: 5) {
+                Capsule().fill(Color.black.opacity(0.16)).frame(width: 10, height: 3)
+                Capsule().fill(Color.black.opacity(0.16)).frame(width: 16, height: 3)
+                Spacer(minLength: 0)
+                Capsule().fill(Color.black.opacity(0.16)).frame(width: 8, height: 3)
+                Capsule().fill(Color.black.opacity(0.16)).frame(width: 14, height: 3)
+                Capsule().fill(Color.black.opacity(0.16)).frame(width: 6, height: 3)
+            }
+            .padding(.horizontal, 11)
+            .padding(.top, 8)
+
+            if notched {
+                NotchThumb()
+            } else {
+                FlatIsland(width: 104, height: 23)
+                    .shadow(color: .black.opacity(0.16), radius: 4, y: 2)
+                    .padding(.top, 15)
+            }
+        }
+    }
+
     private func lookTile(title: String, notch: Bool,
                           selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 0) {
-                ZStack(alignment: .top) {
-                    Rectangle().fill(WP.well)
-                    VStack(spacing: 0) {
-                        Rectangle().fill(Color.black.opacity(notch ? 0.06 : 0.03)).frame(height: 8)
-                        if !notch { Spacer().frame(height: 14) }
-                        FlatIsland(width: 132, height: 27)
-                    }
-                }
-                .frame(height: 124)
-                .clipShape(Squircle(radius: 10, exponent: 4.0))
+                screenThumb(notched: notch)
+                    .frame(height: 124)
+                    .clipShape(Squircle(radius: 10, exponent: 4.0))
 
                 HStack(alignment: .firstTextBaseline) {
                     Text(title)
@@ -313,15 +334,15 @@ struct WelcomeView: View {
         pageShell("要不要挂一只小东西") {
             HStack(alignment: .center, spacing: 30) {
                 ZStack(alignment: .top) {
-                    Rectangle().fill(WP.well)
+                    LinearGradient(colors: [Color(white: 0.985), Color(white: 0.945)],
+                                   startPoint: .top, endPoint: .bottom)
                     VStack(spacing: 0) {
-                        FlatIsland(width: 96, height: 22)
-                        Rectangle().fill(Color.black.opacity(0.35))
-                            .frame(width: 1.5, height: 26)
-                        figure
-                            .rotationEffect(.degrees(7), anchor: .top)
+                        FlatIsland(width: 92, height: 21)
+                        Rectangle().fill(Color.black.opacity(0.34))
+                            .frame(width: 1.3, height: 12)
+                        hanger
                     }
-                    .padding(.top, 14)
+                    .padding(.top, 6)
                 }
                 .frame(width: 236, height: 200)
                 .clipShape(Squircle(radius: 10, exponent: 4.0))
@@ -357,6 +378,63 @@ struct WelcomeView: View {
             .frame(maxWidth: .infinity)
             .padding(.leading, 60)
         }
+    }
+
+    /// 挂件示意：用当前这只桌宠的剪影（去背景 + 纯 alpha 上色），不再拿人形占位图糊
+    @ViewBuilder private var hanger: some View {
+        if let sil = silhouetteImage() {
+            Image(nsImage: sil)
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
+                .frame(height: 98)
+                .foregroundColor(Color(white: 0.08))
+                // 照片下缘是硬切的，收尾处淡掉一点，才像一坨黑影而不是一块石头
+                .mask(LinearGradient(stops: [.init(color: .black, location: 0.0),
+                                             .init(color: .black, location: 0.90),
+                                             .init(color: .clear, location: 1.0)],
+                                     startPoint: .top, endPoint: .bottom))
+        } else {
+            figure
+        }
+    }
+
+    private static var silCache: [String: NSImage] = [:]
+
+    /// 把当前桌宠的部件按位置拼成一张整图；调用方再用 template 渲染成剪影
+    private func silhouetteImage() -> NSImage? {
+        guard let asset = pet.asset else { return nil }
+        let key = "\(asset.id)-\(asset.parts.count)-\(asset.single ?? "")"
+        if let c = Self.silCache[key] { return c }
+
+        // 有整图就直接用整图：拼出来的部件剪影容易糊成一坨
+        if let whole = NSImage(contentsOf: pet.dir.appendingPathComponent("pet_full.png")) {
+            Self.silCache[key] = whole
+            return whole
+        }
+
+        let w: CGFloat = 360
+        let h = w / CGFloat(max(0.2, asset.aspect))
+        let out = NSImage(size: NSSize(width: w, height: h))
+        out.lockFocus()
+        if let single = asset.single, let img = pet.images[single] {
+            img.draw(in: NSRect(x: 0, y: 0, width: w, height: h),
+                     from: NSRect(origin: .zero, size: img.size),
+                     operation: .sourceOver, fraction: 1)
+        } else {
+            for part in asset.parts.sorted(by: { $0.z < $1.z }) {
+                guard let img = pet.images[part.file] else { continue }
+                let r = NSRect(x: part.rect.minX * w,
+                               y: (1 - part.rect.maxY) * h,
+                               width: part.rect.width * w,
+                               height: part.rect.height * h)
+                img.draw(in: r, from: NSRect(origin: .zero, size: img.size),
+                         operation: .sourceOver, fraction: 1)
+            }
+        }
+        out.unlockFocus()
+        Self.silCache[key] = out
+        return out
     }
 
     /// 桌宠示意：一个能认出是人形的小剪影（浅色底上用实心深灰，不描阴影）
@@ -1373,6 +1451,27 @@ struct SkeletalRepresentable: NSViewRepresentable {
 }
 
 /// 纯平的岛示意：一块实心黑胶囊，一条浅边。没有渐变、没有内发光、没有投影。
+/// 真实刘海：上沿贴着屏幕边，只有底下两个圆角——和 MacBook 的 notch 一致
+struct NotchThumb: View {
+    var width: CGFloat = 76
+    var height: CGFloat = 26
+
+    var body: some View {
+        UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 8,
+                               bottomTrailingRadius: 8, topTrailingRadius: 0,
+                               style: .continuous)
+            .fill(Color.black)
+            .frame(width: width, height: height)
+            .overlay(alignment: .trailing) {
+                Circle().fill(Color(white: 0.22))
+                    .frame(width: 5, height: 5)
+                    .padding(.trailing, 7)
+                    .padding(.bottom, 10)
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+    }
+}
+
 struct FlatIsland: View {
     var width: CGFloat = 160
     var height: CGFloat = 34

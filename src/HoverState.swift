@@ -13,41 +13,47 @@ final class HoverState: ObservableObject {
     /// 每个热区在自己的窗口坐标系里的位置（原点窗口左上，y 向下）
     private var rects: [String: CGRect] = [:]
     private var boxes: [String: CGRect] = [:]
-    private var ownerIDs: [String: ObjectIdentifier] = [:]
-    private var timer: Timer?
+    /// 弱持有窗口：设置窗关掉之后不能把它一直吊在这儿
+    private final class WeakWindow { weak var value: NSWindow?; init(_ w: NSWindow?) { value = w } }
+    private var windows: [String: WeakWindow] = [:]
+    /// 热区或布局变了、需要重算一帧；鼠标没动时靠它决定要不要跑
+    private var dirty = true
 
     private init() {
-        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
-            self?.tick()
+        PointerClock.shared.add { [weak self] p, moved in
+            self?.tick(p, moved: moved)
         }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
     }
 
     func bind(_ k: String, window: NSWindow?) {
         guard let window else { return }
-        ownerIDs[k] = ObjectIdentifier(window)
+        if windows[k]?.value === window { return }
+        windows[k] = WeakWindow(window)
+        dirty = true
     }
 
     func register(_ k: String, local rect: CGRect, box: CGRect) {
         if let old = rects[k], old.equalTo(rect), boxes[k]?.equalTo(box) == true { return }
         rects[k] = rect
         boxes[k] = box
+        dirty = true
     }
 
-    private func tick() {
-        let p = NSEvent.mouseLocation          // Cocoa 屏幕坐标，y 向上
+    private func tick(_ p: CGPoint, moved: Bool) {
+        // 鼠标没动、布局也没变 → 结果不可能变，直接跳过整轮换算
+        guard moved || dirty else { return }
+        dirty = false
+
         var hit: String?
         var hitArea = CGFloat.greatestFiniteMagnitude
+        // 每帧取一次就够，原来放在循环里等于给每个热区算一遍
+        let mainMaxY = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.maxY
+            ?? NSScreen.main?.frame.maxY ?? 0
 
         for (k, r) in rects {
-            guard let id = ownerIDs[k],
-                  let w = NSApp.windows.first(where: { ObjectIdentifier($0) == id })
-            else { continue }
+            guard let w = windows[k]?.value else { continue }
             let f = w.frame
             guard p.x >= f.minX, p.x <= f.maxX, p.y >= f.minY, p.y <= f.maxY else { continue }
-            let mainMaxY = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.maxY
-                ?? NSScreen.main?.frame.maxY ?? 0
             let winTop = mainMaxY - f.maxY
             let base = boxes[k] ?? .zero
             // 热区上报的是「相对布局容器（hoverBox）左上」的坐标，鼠标换算到同一空间再比较
@@ -58,7 +64,6 @@ final class HoverState: ObservableObject {
         }
 
         if key != hit { key = hit }
-
     }
 }
 

@@ -265,3 +265,46 @@ struct AppShortcut: View {
         .help(name)
     }
 }
+
+// MARK: - 岛内浮层卡片
+
+/// 岛内浮层的标准外壳：圆角 + 描边 + 投影。
+///
+/// 规矩只有一条：**浮层必须画在岛自己的 ZStack 里，不许用 `.popover`。**
+/// `.popover` 是独立的 NSPopover 窗口，鼠标一进它就等于离开了岛，
+/// 会直接触发「移出收起」——推理强度滑到 Max、模型下拉点到最后一项，
+/// 都是这么被收回去的。画在岛内，hitRect 天然兜住整块卡片。
+struct IslandCardChrome: ViewModifier {
+    var scale: CGFloat
+    var radius: CGFloat? = nil
+    var fill: Color? = nil
+
+    func body(content: Content) -> some View {
+        let r = (radius ?? Tokens.R.card) * scale
+        let shape = RoundedRectangle(cornerRadius: r, style: .continuous)
+        return content
+            .background(shape.fill(fill ?? Tokens.S.floating))
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Tokens.S.stroke, lineWidth: 0.7))
+            .shadow(color: .black.opacity(0.38), radius: 16 * scale, y: 6 * scale)
+    }
+}
+
+extension View {
+    /// 把内容装进岛内浮层卡片的统一外壳
+    func islandCard(scale: CGFloat, radius: CGFloat? = nil, fill: Color? = nil) -> some View {
+        modifier(IslandCardChrome(scale: scale, radius: radius, fill: fill))
+    }
+}
+
+/// 浮层背后的半透明遮罩：点一下关掉当前浮层
+struct IslandScrim: View {
+    var opacity: Double = 0.18
+    var close: () -> Void
+
+    var body: some View {
+        Color.black.opacity(opacity)
+            .contentShape(Rectangle())
+            .onTapGesture { withAnimation(IslandModel.quick) { close() } }
+    }
+}

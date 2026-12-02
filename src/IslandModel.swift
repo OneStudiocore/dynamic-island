@@ -78,6 +78,69 @@ struct IslandGeometry: Equatable {
 }
 
 /// 顶部硬件形态：无刘海普通 Mac / 刘海屏 / 灵动岛屏
+/// 展开面板的尺寸来源。
+///
+/// 以前 `geometry` 里每个面板的 h 都是一个孤立的手写数字，内容一改就悄悄溢出，
+/// 主页被切掉 27pt、模型下拉被切掉一截，都是这么来的。
+/// 现在只维护「内容区需要多高」，外壳高度（顶栏 / 分隔线 / 内边距 / 段间距）只写一次，
+/// 面板总高一律由两者相加得出。
+enum PanelMetrics {
+    /// 各面板内容区的设计高度（不含外壳）。数值与 ExpandedViews.content 的布局一一对应。
+    enum Content {
+        static let launcher: CGFloat = 387
+        static let chat: CGFloat = 353
+        static let files: CGFloat = 275
+        static let todo: CGFloat = 295
+        static let notes: CGFloat = 295
+        /// 主页五排卡片：104 + 42 + 96 + 96 + 48 = 386，五排之间 4 段 7pt 间距 = 28，
+        /// 合计 414；再留 5 的余量，避免统计条贴着下圆角。
+        static let home: CGFloat = 419
+        /// 音乐 / 计时 / 剪贴板这类单卡片面板
+        static let standard: CGFloat = 127
+    }
+
+    // 外壳（ExpandedViews.content 里写死的那些数）
+    static let topPad: CGFloat = 12
+    static let bottomPad: CGFloat = 16
+    static let header: CGFloat = 24
+    static let divider: CGFloat = 0.8
+    static let gap: CGFloat = 6
+    /// 顶栏 + 分隔线 + 两段间距 + 上下内边距 = 64.8
+    static var chrome: CGFloat { topPad + bottomPad + header + divider + gap * 2 }
+
+    /// 面板总高 = 内容 + 外壳（取整到整点，避免半像素描边发虚）
+    static func height(_ content: CGFloat) -> CGFloat { (content + chrome).rounded() }
+
+    /// 给一个面板总高，真正能放内容的净高
+    static func room(_ height: CGFloat) -> CGFloat { height - chrome }
+}
+
+extension PanelMetrics {
+    /// 自查表：每个面板的总高、净高、内容设计高、余量。
+    /// 用 `--layout-audit` 启动会打印这张表；改了某个面板的内容就重跑一次，
+    /// 余量变成负数就是又要被圆角切了。
+    static func auditReport() -> String {
+        let rows: [(String, CGFloat)] = [
+            ("home", Content.home),
+            ("launcher", Content.launcher),
+            ("chat", Content.chat),
+            ("files", Content.files),
+            ("todo", Content.todo),
+            ("notes", Content.notes),
+            ("music/timer/clipboard", Content.standard)
+        ]
+        var out = "panel                    h      room   content   slack"
+        for (name, content) in rows {
+            let h = height(content)
+            let room = self.room(h)
+            let slack = room - content
+            let pad = String(repeating: " ", count: max(1, 24 - name.count))
+            out += "\n\(name)\(pad)\(String(format: "%.1f", h))   \(String(format: "%.1f", room))   \(String(format: "%.1f", content))   \(String(format: "%.1f", slack))\(slack < 0 ? "  ⚠ 溢出" : "")"
+        }
+        return out
+    }
+}
+
 enum DeviceKind {
     case standard
     case notch
@@ -118,6 +181,9 @@ struct DisplayProfile {
 final class IslandModel: ObservableObject {
     static let spring = Animation.spring(response: 0.38, dampingFraction: 0.86, blendDuration: 0.22)
     static let quick = Animation.spring(response: 0.46, dampingFraction: 0.88)
+
+    /// 岛内下拉开关：比面板展开快一档，点下去立刻有回音，不用等 0.46 秒
+    static let menuSpring = Animation.spring(response: 0.3, dampingFraction: 0.82)
 
     /// 任务岛：本地模型提出的任务与授权单都在这里
     let taskEngine = TaskEngine()
@@ -428,11 +494,262 @@ final class IslandModel: ObservableObject {
         return list
     }
 
+    // MARK: 图片生成（本机 ComfyUI）
+    /// 一轮出图：用户那句话 + 成片路径（或失败原因）
+    struct ImageTurn: Identifiable, Equatable {
+        var id = UUID()
+        var prompt: String
+        /// 成片落地的本地路径；还在跑或失败了就是 nil
+        var path: String?
+        var failed: String?
+        /// 这一轮用的步数，失败重跑时照抄
+        var steps: Int = 10
+        /// 这一轮用的画幅与档位：卡片要按它自己的比例站，不能拿当前设置凑
+        var ratio: ImageRatio = .r9x16
+        var tier: ImageTier = .hd
+        /// 这一轮收尾走的哪条路，重试时照抄
+        var detail: ImageDetail = .single
+        /// 这一轮是谁画的，重试时照抄，别拿现在选的模型顶替
+        var model: ImageModel = .flux3
+        /// 这一轮是不是照着某张图改的
+        var refPath: String? = nil
+        /// 结果页要不要显示「改这张」按钮（有参考图时按钮文案不同）
+        var edited: Bool { refPath != nil }
+
+        var aspect: CGFloat { ratio.aspect }
+    }
+
+    /// 画幅：出图前选，卡片与请求都跟着它走
+    enum ImageRatio: String, CaseIterable {
+        case r9x16 = "9:16"
+        case r1x1 = "1:1"
+        case r16x9 = "16:9"
+        case r3x4 = "3:4"
+
+        /// 宽 / 高，画进度框用
+        var aspect: CGFloat {
+            switch self {
+            case .r9x16: return 9.0 / 16.0
+            case .r1x1: return 1
+            case .r16x9: return 16.0 / 9.0
+            case .r3x4: return 3.0 / 4.0
+            }
+        }
+    }
+
+    /// 档位：短边按档位走，长边由画幅算出来，全部对齐到 16 的倍数
+    enum ImageTier: String, CaseIterable {
+        case standard = "标准"
+        case hd = "高清"
+        case ultra = "超清"
+
+        /// 竖图高度 / 方图边长 / 横图宽度
+        var longEdge: Int {
+            switch self {
+            case .standard: return 768
+            case .hd: return 1024
+            case .ultra: return 1360
+            }
+        }
+    }
+
+    /// 精细程度：成片收尾走哪条路。三档的差别就是「方块用什么方式消失」。
+    /// 无 = 原图直出；单图超分 = Real-ESRGAN 4 倍后收回 2560；
+    /// 生成式超分 = 先拿原图和原提示词低 denoise 重画一遍，再超分。
+    enum ImageDetail: String, CaseIterable {
+        case off = "无"
+        case single = "单图超分"
+        case generative = "生成式超分"
+
+        /// 胶囊上只放窄文案，完整名字留给下拉，顶栏才挤得下三个
+        var chip: String {
+            switch self {
+            case .off: return "无"
+            case .single: return "单图"
+            case .generative: return "生成式"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .off: return "circle.slash"
+            case .single: return "wand.and.rays"
+            case .generative: return "sparkles.rectangle.stack"
+            }
+        }
+
+        /// 下拉里每行的小字：只放代价，说明留给悬停
+        var note: String {
+            switch self {
+            case .off: return "最快"
+            case .single: return "约 20 秒"
+            case .generative: return "约 3 分钟"
+            }
+        }
+    }
+
+    /// 出图交给哪个模型。三个都跑在本机 ComfyUI 上，只是权重和链路不同：
+    /// FLUX 3 Klein 通用、Qwen 2.1 Turbo 生成+编辑一体、Mage-Flow Turbo 四步极快。
+    enum ImageModel: String, CaseIterable {
+        case flux3
+        case qwen
+        case mage
+
+        /// 下拉里的全名
+        var title: String {
+            switch self {
+            case .flux3: return "FLUX 3 Klein"
+            case .qwen: return "Qwen 2.1 Turbo"
+            case .mage: return "Mage-Flow Turbo"
+            }
+        }
+
+        /// 顶栏胶囊上的窄名字：位置就那么点，认得出是谁就行
+        var chip: String {
+            switch self {
+            case .flux3: return "FLUX 3"
+            case .qwen: return "Qwen 2.1"
+            case .mage: return "Mage"
+            }
+        }
+
+        /// 每行右侧的小字：只说代价和长处
+        var note: String {
+            switch self {
+            case .flux3: return "通用"
+            case .qwen: return "生成 + 编辑"
+            case .mage: return "四步，最快"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .flux3: return "sparkles"
+            case .qwen: return "wand.and.stars"
+            case .mage: return "bolt.fill"
+            }
+        }
+    }
+
+    /// 按画幅 + 档位算出给模型的实际像素（都是 16 的倍数，FLUX 对不齐会糊）
+    static func imageSize(_ ratio: ImageRatio, _ tier: ImageTier) -> (width: Int, height: Int) {
+        switch (ratio, tier) {
+        case (.r9x16, .standard): return (432, 768)
+        case (.r9x16, .hd): return (576, 1024)
+        case (.r9x16, .ultra): return (768, 1360)
+        case (.r1x1, .standard): return (512, 512)
+        case (.r1x1, .hd): return (768, 768)
+        case (.r1x1, .ultra): return (1024, 1024)
+        case (.r16x9, .standard): return (768, 432)
+        case (.r16x9, .hd): return (1024, 576)
+        case (.r16x9, .ultra): return (1360, 768)
+        case (.r3x4, .standard): return (480, 640)
+        case (.r3x4, .hd): return (576, 768)
+        case (.r3x4, .ultra): return (768, 1024)
+        }
+    }
+
+    /// 输入框现在是在跟「图片模型」说话，还是在跟文字模型说话
+    @Published var imageMode = false
+    @Published var imageBusy = false
+    /// 真实采样进度 0…1，来自 ComfyUI 的 ws progress 帧
+    @Published var imageProgress: Double = 0
+    @Published var imageTurns: [ImageTurn] = []
+
+    /// 画幅与档位：改了立刻记住，下次打开还是这个
+    @Published var imageRatio: ImageRatio =
+        ImageRatio(rawValue: UserDefaults.standard.string(forKey: "imggen.ratio") ?? "") ?? .r9x16 {
+        didSet { UserDefaults.standard.set(imageRatio.rawValue, forKey: "imggen.ratio") }
+    }
+    @Published var imageTier: ImageTier =
+        ImageTier(rawValue: UserDefaults.standard.string(forKey: "imggen.tier") ?? "") ?? .hd {
+        didSet { UserDefaults.standard.set(imageTier.rawValue, forKey: "imggen.tier") }
+    }
+
+    /// 精细程度：默认单图超分（老行为不变，谁升级上来都不至于突然慢三分钟）
+    @Published var imageDetail: ImageDetail =
+        ImageDetail(rawValue: UserDefaults.standard.string(forKey: "imggen.detail") ?? "") ?? .single {
+        didSet { UserDefaults.standard.set(imageDetail.rawValue, forKey: "imggen.detail") }
+    }
+
+    /// 出图模型：换了立刻记住，下次进图片模式还是它
+    @Published var imageModel: ImageModel =
+        ImageModel(rawValue: UserDefaults.standard.string(forKey: "imggen.model") ?? "") ?? .flux3 {
+        didSet { UserDefaults.standard.set(imageModel.rawValue, forKey: "imggen.model") }
+    }
+
+    /// 参考图：有它这次就不是「画一张」而是「改这张」，三个模型都有各自的编辑链路
+    @Published var imageRefPath: String? {
+        didSet { imageMenu = nil }
+    }
+
+    /// 三个胶囊共用一个下拉：同一时刻只开一个，点外面就收
+    enum ImageMenu: String { case ratio, tier, detail, model }
+
+    @Published var imageMenu: ImageMenu? {
+        didSet {
+            guard oldValue != imageMenu else { return }
+            if imageMenu != nil {
+                if !pinned { pinned = true; menuPinnedByUs = true }
+            } else if menuPinnedByUs {
+                menuPinnedByUs = false
+                if !locked { pinned = false }
+            }
+        }
+    }
+    private var menuPinnedByUs = false
+
+    func toggleImageMenu(_ m: ImageMenu) {
+        withAnimation(Self.menuSpring) { imageMenu = (imageMenu == m) ? nil : m }
+    }
+
+    func closeImageMenu() {
+        withAnimation(Self.menuSpring) { imageMenu = nil }
+    }
+
+    /// 当前设置对应的真实像素，界面和请求都从这里取，避免两处各算一遍
+    var imagePixelSize: (width: Int, height: Int) {
+        Self.imageSize(imageRatio, imageTier)
+    }
+
+    /// 下拉里点一项：落定 + 收浮层，一步到位
+    func setImageRatio(_ r: ImageRatio) {
+        withAnimation(Self.menuSpring) { imageRatio = r; imageMenu = nil }
+    }
+
+    func setImageTier(_ t: ImageTier) {
+        withAnimation(Self.menuSpring) { imageTier = t; imageMenu = nil }
+    }
+
+    func setImageDetail(_ d: ImageDetail) {
+        withAnimation(Self.menuSpring) { imageDetail = d; imageMenu = nil }
+    }
+
+    func setImageModel(_ m: ImageModel) {
+        withAnimation(Self.menuSpring) { imageModel = m; imageMenu = nil }
+    }
+
+    private var imageTask: Task<Void, Never>?
+
     // 卡片本地 UI 状态（当前编译环境无 SwiftUI 宏，不能用 @State，统一放 model）
     @Published var cloudShowKey: Set<UUID> = []
 
     // 自绘模型下拉
-    @Published var showModelPicker = false
+    @Published var showModelPicker = false {
+        didSet {
+            guard oldValue != showModelPicker else { return }
+            if showModelPicker {
+                // 开着下拉时临时钉住：鼠标顺着列表滑到岛边缘/外侧也不会把岛收掉
+                if !pinned { pinned = true; pickerPinnedByUs = true }
+            } else if pickerPinnedByUs {
+                pickerPinnedByUs = false
+                if !locked { pinned = false }
+            }
+        }
+    }
+
+    /// 下拉是不是我们自己钉住的（不是用户点锁或同步钉住），关掉时只还原这一层
+    private var pickerPinnedByUs = false
     /// 标签栏「更多」是否展开（放不下的标签点对号后再显示第二行）
 
     /// 某服务商在下拉里要展示的全部模型：优先预设常见清单，其次当前模型
@@ -803,7 +1120,6 @@ final class IslandModel: ObservableObject {
     private var expandWork: DispatchWorkItem?
     private var cursorInside = false
     private var transientWork: DispatchWorkItem?
-    private var ticker: Timer?
     private var tickCount = 0
     private var lastVolume: Double = -1
     private var lastPasteboardCount = NSPasteboard.general.changeCount
@@ -878,19 +1194,19 @@ final class IslandModel: ObservableObject {
             switch panel {
             case .launcher:
                 w = base + 156          // 560
-                h = 452
+                h = PanelMetrics.height(PanelMetrics.Content.launcher)   // 452
             case .chat:
                 w = base + 116          // 520
-                h = 418
+                h = PanelMetrics.height(PanelMetrics.Content.chat)       // 418
             case .files:
                 w = base + 56           // 460
-                h = 340
+                h = PanelMetrics.height(PanelMetrics.Content.files)      // 340
             case .todo:
-                h = 360
+                h = PanelMetrics.height(PanelMetrics.Content.todo)       // 360
             case .notes:
-                h = 360
+                h = PanelMetrics.height(PanelMetrics.Content.notes)      // 360
             case .home:
-                h = 452
+                h = PanelMetrics.height(PanelMetrics.Content.home)       // 484
             case .music, .timer, .clipboard:
                 break
             }
@@ -963,11 +1279,10 @@ final class IslandModel: ObservableObject {
         refreshStats()
         pollNowPlaying()
 
-        let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.tick() }
+        // 不再单开 4Hz 定时器：挂到全 App 唯一的时钟上，每 5 帧跑一次（20Hz ÷ 5 = 250ms）
+        PointerClock.shared.addEvery(frames: 5) { [weak self] in
+            MainActor.assumeIsolated { self?.tick() }
         }
-        RunLoop.main.add(t, forMode: .common)
-        ticker = t
     }
 
     private func tick() {
@@ -1025,6 +1340,8 @@ final class IslandModel: ObservableObject {
             let work = DispatchWorkItem { [weak self] in
                 guard let self, !self.locked, !self.blockingCollapse, !self.fullScreenPeek else { return }
                 withAnimation(Self.spring) {
+                    // 真离开岛了：先把模型下拉关掉，别让它跟着岛一起消失留下半开状态
+                    self.showModelPicker = false
                     self.hovered = false
                     self.pinned = false
                 }
@@ -1585,6 +1902,135 @@ final class IslandModel: ObservableObject {
     /// 停止当前生成（气泡保留已生成的部分，可重试）
     func stopChat() {
         chatTask?.cancel()
+    }
+
+    // MARK: 图片模式
+
+    /// 图片图标点一下：输入框从「跟文字模型聊」切到「跟图片模型聊」，再点回去
+    func toggleImageMode() {
+        withAnimation(Self.quick) {
+            imageMode.toggle()
+            imageMenu = nil
+            showModelPicker = false
+            showAttachMenu = false
+            showReasoningPanel = false
+            showQuickPrompts = false
+        }
+        pinned = true
+        if imageMode { followUps.removeAll() }
+    }
+
+    func sendImagePrompt() {
+        let text = chatDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !imageBusy else { return }
+
+        chatDraft = ""
+        pinned = true
+        imageProgress = 0
+        imageBusy = true
+
+        let index = imageTurns.count
+        let ratio = imageRatio
+        let tier = imageTier
+        let detail = imageDetail
+        let model = imageModel
+        let ref = imageRefPath
+        let size = Self.imageSize(ratio, tier)
+        imageTurns.append(ImageTurn(prompt: text, ratio: ratio, tier: tier,
+                                    detail: detail, model: model, refPath: ref))
+
+        imageTask?.cancel()
+        imageTask = Task { [weak self] in
+            var job = ImageGenService.Job(prompt: text)
+            job.width = size.width
+            job.height = size.height
+            job.detail = detail
+            job.model = model
+            job.referencePath = ref
+            do {
+                let url = try await ImageGenService.shared.generate(job) { p in
+                    Task { @MainActor in self?.imageProgress = p }
+                }
+                await MainActor.run {
+                    guard let self else { return }
+                    if index < self.imageTurns.count {
+                        self.imageTurns[index].path = url.path
+                    }
+                    self.imageProgress = 1
+                    self.imageBusy = false
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.imageBusy = false
+                    self.imageProgress = 0
+                    let msg = (error as? LocalizedError)?.errorDescription ?? "出图失败"
+                    if index < self.imageTurns.count {
+                        self.imageTurns[index].failed = msg
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: 参考图（编辑入口）
+
+    /// 挑一张本地图当参考：接了它，这次出图就从「画一张」变成「改这张」
+    func pickImageReference() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.png, .jpeg, .heic, .tiff, .webP]
+        panel.prompt = "用这张"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        withAnimation(Self.quick) { imageRefPath = url.path }
+    }
+
+    /// 上一张成片直接回填成参考图——改自己画的东西是最常见的一步
+    func useLastImageAsReference() {
+        guard let last = imageTurns.last(where: { $0.path != nil }),
+              let path = last.path else { return }
+        withAnimation(Self.quick) { imageRefPath = path }
+    }
+
+    func clearImageReference() {
+        withAnimation(Self.quick) { imageRefPath = nil }
+    }
+
+    var lastImagePath: String? {
+        imageTurns.last(where: { $0.path != nil })?.path
+    }
+
+    func stopImageGen() {        ImageGenService.shared.stop()
+        imageTask?.cancel()
+        imageTask = nil
+        imageBusy = false
+        imageProgress = 0
+        // 半成品那一轮直接撤掉，别在对话里留一个停住的进度卡
+        if let last = imageTurns.last, last.path == nil {
+            imageTurns.removeLast()
+        }
+    }
+
+    /// 失败了点重试：原话重发一遍
+    func retryImageGen(_ turn: ImageTurn) {
+        guard !imageBusy else { return }
+        if let i = imageTurns.firstIndex(where: { $0.id == turn.id }) {
+            imageTurns.remove(at: i)
+        }
+        chatDraft = turn.prompt
+        // 重试按当初那张的画幅、档位、模型重来，不跟着现在的设置跑偏
+        imageRatio = turn.ratio
+        imageTier = turn.tier
+        imageDetail = turn.detail
+        imageModel = turn.model
+        imageRefPath = turn.refPath
+        sendImagePrompt()
+    }
+
+    func clearImageTurns() {
+        imageTurns.removeAll()
     }
 
     /// 重试上一次失败的请求
