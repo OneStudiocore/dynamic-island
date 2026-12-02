@@ -643,6 +643,24 @@ struct GeneralPage: View {
                     model.hudDuration = v; model.saveSettings() }
             }
 
+            SettingsCard(title: L("实时活动")) {
+                ToggleRow(label: L("电源状态"),
+                          hint: LiveActivityCenter.hasBattery
+                              ? L("插上电源、充满、电量低于 20% 时在顶部提示")
+                              : L("这台 Mac 没有内置电池，插拔电源不会触发"),
+                          isOn: model.livePowerOn) { on in
+                    model.livePowerOn = on; model.saveSettings() }
+                    .disabled(!LiveActivityCenter.hasBattery)
+                ToggleRow(label: L("蓝牙设备"),
+                          hint: L("蓝牙耳机等设备连上或断开时提示"),
+                          isOn: model.liveBluetoothOn) { on in
+                    model.liveBluetoothOn = on; model.saveSettings() }
+                ToggleRow(label: L("麦克风占用"),
+                          hint: L("有 App 开始用麦克风时提示；首次使用需在系统设置里允许"),
+                          isOn: model.liveMicOn) { on in
+                    model.liveMicOn = on; model.saveSettings() }
+            }
+
             SettingsCard(title: L("健康提醒")) {
                 ToggleRow(label: L("喝水提醒"), hint: L("每隔一段时间提醒你喝水"),
                           isOn: model.waterReminderOn) { on in

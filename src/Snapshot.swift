@@ -80,6 +80,10 @@ enum SnapshotMode {
         model.volume = 0.62
         scenes.append(("08", "音量 HUD", render(model)))
 
+        // 9. 实时活动
+        model.transient = .live(LiveEvent(kind: .charging, title: L("正在充电"), detail: "68%", symbol: "bolt.fill"))
+        scenes.append(("09", "实时活动 · 充电", render(model)))
+
         compose(scenes: scenes, to: outputPath)
     }
 

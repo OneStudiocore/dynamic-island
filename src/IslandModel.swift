@@ -56,6 +56,7 @@ enum Transient: Equatable {
     case volume
     case clipboard
     case timerDone
+    case live(LiveEvent)
     case notice(String)
 }
 
@@ -189,9 +190,13 @@ final class IslandModel: ObservableObject {
     let taskEngine = TaskEngine()
     @Published var showTaskShelf = false
 
+    /// 实时活动：电源 / 蓝牙 / 麦克风的系统状态变化
+    private let liveCenter = LiveActivityCenter()
+
     init() {
         taskEngine.requestKeyboard = { [weak self] in self?.onNeedKeyboard?() }
         loadChatHistory()
+        startLiveActivities()
         primeCloudCatalog()
         // 启动后把填过 Key 的服务商拉一遍，清单永远来自厂商
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
@@ -1070,6 +1075,14 @@ final class IslandModel: ObservableObject {
     @Published var hudDuration: Double =
         UserDefaults.standard.object(forKey: "hud.duration") as? Double ?? 1.8
 
+    /// 实时活动开关
+    @Published var livePowerOn: Bool =
+        UserDefaults.standard.object(forKey: "live.power") as? Bool ?? true
+    @Published var liveBluetoothOn: Bool =
+        UserDefaults.standard.object(forKey: "live.bluetooth") as? Bool ?? true
+    @Published var liveMicOn: Bool =
+        UserDefaults.standard.object(forKey: "live.mic") as? Bool ?? false
+
     /// 当前是否处于免打扰时段（支持跨午夜，如 22 → 8）
     var inQuietHours: Bool {
         guard dndScheduleEnabled else { return false }
@@ -1350,6 +1363,8 @@ final class IslandModel: ObservableObject {
             w = baseW + 120; h = baseH + 4
         case .notice:
             w = baseW + 92; h = baseH
+        case .live:
+            w = baseW + 96; h = baseH
         case .none:
             if timer.running {
                 w = baseW + 52; h = baseH
@@ -2484,6 +2499,34 @@ final class IslandModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
     }
 
+    // MARK: - 实时活动
+
+    private func startLiveActivities() {
+        liveCenter.onEvent = { [weak self] event in
+            guard let self else { return }
+            guard self.liveEnabled(event.kind) else { return }
+            guard !self.inQuietHours else { return }
+            self.showTransient(.live(event), duration: max(2.2, self.hudDuration + 0.6))
+        }
+        liveCenter.start()
+
+        // 自检：带这个变量启动就演示一次实时活动胶囊
+        if ProcessInfo.processInfo.environment["ISLAND_LIVE_DEMO"] == "1" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                let demo = LiveEvent(kind: .charging, title: L("正在充电"), detail: "68%", symbol: "bolt.fill")
+                self?.showTransient(.live(demo), duration: 6)
+            }
+        }
+    }
+
+    private func liveEnabled(_ kind: LiveEvent.Kind) -> Bool {
+        switch kind {
+        case .charging, .batteryFull, .batteryLow, .batteryUnplugged: return livePowerOn
+        case .bluetoothOn, .bluetoothOff: return liveBluetoothOn
+        case .micOn: return liveMicOn
+        }
+    }
+
     // MARK: - 音乐
 
     func pollNowPlaying() {
@@ -2902,6 +2945,9 @@ final class IslandModel: ObservableObject {
         d.set(showClipboardHUD, forKey: "hud.clipboard")
         d.set(showTimerHUD, forKey: "hud.timer")
         d.set(hudDuration, forKey: "hud.duration")
+        d.set(livePowerOn, forKey: "live.power")
+        d.set(liveBluetoothOn, forKey: "live.bluetooth")
+        d.set(liveMicOn, forKey: "live.mic")
 
         // 精细调节
         d.set(customAccent, forKey: "tune.accent")

@@ -38,6 +38,11 @@ if let index = CommandLine.arguments.firstIndex(of: "--settings-shot") {
     exit(0)
 }
 
+if CommandLine.arguments.contains("--probe-live") {
+    print(LiveActivityCenter.probeDescription())
+    exit(0)
+}
+
 if CommandLine.arguments.contains("--probe") {
     MainActor.assumeIsolated {
         let probe = AppDelegate()

@@ -79,6 +79,45 @@ struct TimerPill: View {
     }
 }
 
+// MARK: - 实时活动
+
+struct LiveActivityPill: View {
+    @ObservedObject var model: IslandModel
+    var event: LiveEvent
+    private var s: CGFloat { model.compactScale }
+
+    var body: some View {
+        HStack(spacing: 9 * s) {
+            ZStack {
+                Circle()
+                    .fill(model.effectiveAccent.opacity(0.16))
+                    .frame(width: 20 * s, height: 20 * s)
+                Image(systemName: event.symbol)
+                    .font(.system(size: 10.5 * s, weight: .semibold))
+                    .foregroundColor(model.effectiveAccent)
+            }
+
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 6 * s) {
+                    Text(event.title)
+                        .font(.system(size: 11 * s, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.92))
+                        .lineLimit(1)
+                    Text(event.detail)
+                        .font(.system(size: 10 * s, weight: .medium))
+                        .foregroundColor(.white.opacity(0.42))
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 10 * s)
+        .padding(.trailing, 10 * s)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 // MARK: - 音量 HUD
 
 struct VolumeHUD: View {

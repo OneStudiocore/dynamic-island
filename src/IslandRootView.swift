@@ -243,6 +243,8 @@ struct IslandRootView: View {
                 ClipboardToast(model: model)
             case .timerDone:
                 TimerDoneView(model: model)
+            case .live(let event):
+                LiveActivityPill(model: model, event: event)
             case .notice(let text):
                 NoticeView(model: model, text: text)
             }
