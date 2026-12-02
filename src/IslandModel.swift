@@ -2592,7 +2592,7 @@ final class IslandModel: ObservableObject {
 
     private func liveEnabled(_ kind: LiveEvent.Kind) -> Bool {
         switch kind {
-        case .charging, .batteryFull, .batteryLow, .batteryUnplugged: return livePowerOn
+        case .charging, .batteryFull, .batteryLow, .batteryUnplugged, .lowPower: return livePowerOn
         case .bluetoothOn, .bluetoothOff: return liveBluetoothOn
         case .micOn: return liveMicOn
         case .extensionEvent: return extensionsOn

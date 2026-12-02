@@ -70,19 +70,50 @@ struct Equalizer: View {
     var bars: Int = 4
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 40.0, paused: !playing)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 50.0, paused: !playing)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
-            HStack(alignment: .center, spacing: 2 * scale) {
+            HStack(alignment: .center, spacing: 1.8 * scale) {
                 ForEach(0..<bars, id: \.self) { i in
-                    let phase = t * (playing ? 2.6 : 0) + Double(i) * 0.85
-                    let h = playing ? (0.18 + 0.82 * abs(sin(phase))) : 0.16
+                    // 低频慢、高频快，四根条各自呼吸，像 iPhone 的播放波形
+                    let speed = 2.0 + Double(i) * 0.55
+                    let phase = t * speed + Double(i) * 1.15
+                    let wave = 0.5 + 0.5 * sin(phase)
+                    let h = playing ? (0.18 + 0.82 * wave) : (0.14 + 0.10 * Double(i % 3))
                     Capsule()
-                        .fill(color.opacity(playing ? 0.9 : 0.45))
-                        .frame(width: 2 * scale, height: (3 + 12 * h) * scale)
+                        .fill(LinearGradient(colors: [color.opacity(playing ? 0.95 : 0.45),
+                                                      color.opacity(playing ? 0.55 : 0.28)],
+                                             startPoint: .bottom,
+                                             endPoint: .top))
+                        .frame(width: (i == 1 ? 2.4 : 2.0) * scale, height: (3.5 + 11.5 * h) * scale)
                 }
             }
             .frame(height: 16 * scale)
         }
+    }
+}
+
+// MARK: - 蓝牙符文（SF Symbols 没有蓝牙标志，这里自己画）
+
+struct BluetoothMark: View {
+    var color: Color
+    var size: CGFloat
+
+    var body: some View {
+        Path { p in
+            let w = size
+            let h = size
+            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * w, y: y * h) }
+            p.move(to: pt(0.5, 0.04))
+            p.addLine(to: pt(0.5, 0.96))
+            p.move(to: pt(0.5, 0.04))
+            p.addLine(to: pt(0.92, 0.30))
+            p.addLine(to: pt(0.08, 0.70))
+            p.move(to: pt(0.5, 0.96))
+            p.addLine(to: pt(0.92, 0.70))
+            p.addLine(to: pt(0.08, 0.30))
+        }
+        .stroke(color, style: StrokeStyle(lineWidth: max(1, size * 0.13), lineCap: .round, lineJoin: .round))
+        .frame(width: size, height: size)
     }
 }
 

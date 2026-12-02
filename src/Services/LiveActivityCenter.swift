@@ -2,6 +2,7 @@ import Foundation
 import IOKit.ps
 import IOBluetooth
 import CoreAudio
+import CoreGraphics
 
 // MARK: - 实时活动事件
 
@@ -14,6 +15,7 @@ struct LiveEvent: Equatable {
         case batteryUnplugged
         case bluetoothOn
         case bluetoothOff
+        case lowPower
         case micOn
         /// 扩展脚本弹的提示，走同一个胶囊
         case extensionEvent
@@ -23,6 +25,8 @@ struct LiveEvent: Equatable {
     var title: String
     var detail: String
     var symbol: String
+    /// 拔电那一刻的屏幕亮度（0–100），只有 .batteryUnplugged 会带
+    var brightness: Int? = nil
 }
 
 // MARK: - 系统状态轮询
@@ -37,6 +41,7 @@ final class LiveActivityCenter {
     private var lastCharging: Bool?
     private var lastExternal: Bool?
     private var lastBluetooth: Set<String>?
+    private var lastLowPower: Bool?
     private var lastMicInUse: Bool?
     private var started = false
 
@@ -50,6 +55,7 @@ final class LiveActivityCenter {
             lastExternal = b.external
         }
         lastBluetooth = Self.connectedBluetoothNames()
+        lastLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         lastMicInUse = Self.micInUse()
 
         let t = Timer(timeInterval: 4.0, repeats: true) { [weak self] _ in
@@ -67,6 +73,7 @@ final class LiveActivityCenter {
 
     private func tick() {
         checkPower()
+        checkLowPower()
         checkBluetooth()
         checkMic()
     }
@@ -93,7 +100,12 @@ final class LiveActivityCenter {
             if b.external {
                 emit(.charging, L("正在充电"), "\(b.percent)%", "bolt.fill")
             } else {
-                emit(.batteryUnplugged, L("已断开电源"), "\(b.percent)%", "powerplug.fill")
+                let event = LiveEvent(kind: .batteryUnplugged,
+                                      title: L("已断开电源"),
+                                      detail: "\(b.percent)%",
+                                      symbol: "powerplug.fill",
+                                      brightness: Self.screenBrightness())
+                emit(event)
             }
             return
         }
@@ -106,7 +118,7 @@ final class LiveActivityCenter {
 
         // 电量低（只在跨过 20% 那一刻提示一次）
         if !b.charging, let prev = lastPercent, prev > 20, b.percent <= 20 {
-            emit(.batteryLow, L("电量偏低"), "剩余 \(b.percent)%", "battery.25")
+            emit(.batteryLow, L("电量不足"), "剩余 \(b.percent)%", "battery.25")
         }
     }
 
@@ -133,6 +145,15 @@ final class LiveActivityCenter {
         return nil
     }
 
+    // MARK: 低电量模式
+
+    private func checkLowPower() {
+        let now = ProcessInfo.processInfo.isLowPowerModeEnabled
+        defer { lastLowPower = now }
+        guard let prev = lastLowPower, prev != now else { return }
+        emit(.lowPower, L("低电量模式"), now ? L("已开启") : L("已关闭"), "battery.50")
+    }
+
     // MARK: 蓝牙
 
     private func checkBluetooth() {
@@ -141,9 +162,9 @@ final class LiveActivityCenter {
         guard let prev = lastBluetooth else { return }
 
         if let added = now.subtracting(prev).first {
-            emit(.bluetoothOn, L("已连接"), added, "headphones")
+            emit(.bluetoothOn, added, L("已连接"), "antenna.radiowaves.left.and.right")
         } else if let removed = prev.subtracting(now).first {
-            emit(.bluetoothOff, L("已断开"), removed, "headphones.slash")
+            emit(.bluetoothOff, removed, L("已断开"), "antenna.radiowaves.left.and.right")
         }
     }
 
@@ -154,6 +175,23 @@ final class LiveActivityCenter {
             if let name = d.name, !name.isEmpty { names.insert(name) }
         }
         return names
+    }
+
+    // MARK: 屏幕亮度
+
+    /// macOS 没有公开亮度 API；CoreDisplay 的私有函数能拿到 0–1 的用户亮度。
+    /// 外接屏不一定给得出，取不到就返回 nil，胶囊只显示电量。
+    static func screenBrightness() -> Int? {
+        guard let handle = dlopen("/System/Library/Frameworks/CoreDisplay.framework/CoreDisplay", RTLD_LAZY) else {
+            return nil
+        }
+        defer { dlclose(handle) }
+        guard let sym = dlsym(handle, "CoreDisplay_Display_GetUserBrightness") else { return nil }
+        typealias GetBrightness = @convention(c) (CGDirectDisplayID) -> Double
+        let fn = unsafeBitCast(sym, to: GetBrightness.self)
+        let value = fn(CGMainDisplayID())
+        guard value.isFinite, value > 0.001 else { return nil }
+        return Int((min(max(value, 0), 1) * 100).rounded())
     }
 
     // MARK: 麦克风
@@ -207,13 +245,18 @@ final class LiveActivityCenter {
         let names = connectedBluetoothNames().sorted()
         lines.append("蓝牙已连接: " + (names.isEmpty ? "无" : names.joined(separator: " / ")))
         lines.append("麦克风占用: " + (micInUse() ? "是" : "否"))
+        lines.append("低电量模式: " + (ProcessInfo.processInfo.isLowPowerModeEnabled ? "开" : "关"))
+        lines.append("屏幕亮度: " + (screenBrightness().map { "\($0)%" } ?? "读不到"))
         return lines.joined(separator: "\n")
     }
 
     // MARK: 派发
 
     private func emit(_ kind: LiveEvent.Kind, _ title: String, _ detail: String, _ symbol: String) {
-        let event = LiveEvent(kind: kind, title: title, detail: detail, symbol: symbol)
+        emit(LiveEvent(kind: kind, title: title, detail: detail, symbol: symbol))
+    }
+
+    private func emit(_ event: LiveEvent) {
         DispatchQueue.main.async { [weak self] in
             self?.onEvent?(event)
         }

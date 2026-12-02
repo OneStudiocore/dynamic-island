@@ -34,9 +34,13 @@ struct NotchLeadingBadge: View {
                         .font(.system(size: 12 * s, weight: .semibold))
                         .foregroundColor(model.effectiveAccent)
                 case .live(let event):
-                    Image(systemName: event.symbol)
-                        .font(.system(size: 11 * s, weight: .semibold))
-                        .foregroundColor(model.effectiveAccent)
+                    if event.kind == .bluetoothOn || event.kind == .bluetoothOff {
+                        BluetoothMark(color: liveTint(event.kind, accent: model.effectiveAccent), size: 11 * s)
+                    } else {
+                        Image(systemName: event.symbol)
+                            .font(.system(size: 11 * s, weight: .semibold))
+                            .foregroundColor(liveTint(event.kind, accent: model.effectiveAccent))
+                    }
                 case .notice:
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 11.5 * s, weight: .semibold))
@@ -144,30 +148,42 @@ struct LiveActivityPill: View {
     @ObservedObject var model: IslandModel
     var event: LiveEvent
     private var s: CGFloat { model.compactScale }
+    private var tint: Color { liveTint(event.kind, accent: model.effectiveAccent) }
 
     var body: some View {
         HStack(spacing: 9 * s) {
             if !model.isNotchSplit {
                 ZStack {
                     Circle()
-                        .fill(model.effectiveAccent.opacity(0.16))
+                        .fill(tint.opacity(0.16))
                         .frame(width: 20 * s, height: 20 * s)
-                    Image(systemName: event.symbol)
-                        .font(.system(size: 10.5 * s, weight: .semibold))
-                        .foregroundColor(model.effectiveAccent)
+                    if event.kind == .bluetoothOn || event.kind == .bluetoothOff {
+                        BluetoothMark(color: tint, size: 11 * s)
+                    } else {
+                        Image(systemName: event.symbol)
+                            .font(.system(size: 10.5 * s, weight: .semibold))
+                            .foregroundColor(tint)
+                    }
                 }
             }
 
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 6 * s) {
-                    Text(event.title)
-                        .font(.system(size: 11 * s, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.92))
-                        .lineLimit(1)
-                    Text(event.detail)
-                        .font(.system(size: 10 * s, weight: .medium))
-                        .foregroundColor(.white.opacity(0.42))
-                        .lineLimit(1)
+            switch event.kind {
+            case .batteryUnplugged:
+                unpluggedMetrics
+            default:
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 6 * s) {
+                        Text(event.title)
+                            .font(.system(size: 11 * s, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.92))
+                            .lineLimit(1)
+                        if !event.detail.isEmpty {
+                            Text(event.detail)
+                                .font(.system(size: 10 * s, weight: .medium))
+                                .foregroundColor(.white.opacity(0.42))
+                                .lineLimit(1)
+                        }
+                    }
                 }
             }
 
@@ -176,6 +192,58 @@ struct LiveActivityPill: View {
         .padding(.leading, 10 * s)
         .padding(.trailing, 10 * s)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// 拔电：只报两个当下最该看的数——亮度和电量
+    private var unpluggedMetrics: some View {
+        HStack(spacing: 8 * s) {
+            metric("sun.max.fill", value: event.brightness.map { "\($0)%" } ?? "--")
+            Rectangle()
+                .fill(Color.white.opacity(0.12))
+                .frame(width: 1, height: 12 * s)
+            metric(batterySymbol, value: event.detail)
+        }
+    }
+
+    private func metric(_ symbol: String, value: String) -> some View {
+        HStack(spacing: 4 * s) {
+            Image(systemName: symbol)
+                .font(.system(size: 10.5 * s, weight: .semibold))
+                .foregroundColor(tint)
+            Text(value)
+                .font(.system(size: 11.5 * s, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundColor(.white.opacity(0.92))
+                .lineLimit(1)
+        }
+    }
+
+    private var batterySymbol: String {
+        let percent = Int(event.detail.filter(\.isNumber)) ?? 100
+        switch percent {
+        case ..<13: return "battery.0"
+        case ..<38: return "battery.25"
+        case ..<63: return "battery.50"
+        case ..<88: return "battery.75"
+        default: return "battery.100"
+        }
+    }
+}
+
+/// 实时活动的强调色：电源绿、低电红、低电量模式黄、蓝牙蓝、麦克风橙
+func liveTint(_ kind: LiveEvent.Kind, accent: Color) -> Color {
+    switch kind {
+    case .charging, .batteryFull:
+        return Color(red: 0.28, green: 0.86, blue: 0.46)
+    case .batteryLow:
+        return Color(red: 1.0, green: 0.33, blue: 0.30)
+    case .lowPower:
+        return Color(red: 1.0, green: 0.78, blue: 0.22)
+    case .bluetoothOn, .bluetoothOff:
+        return Color(red: 0.36, green: 0.62, blue: 1.0)
+    case .micOn:
+        return Color(red: 1.0, green: 0.55, blue: 0.22)
+    case .batteryUnplugged, .extensionEvent:
+        return accent
     }
 }
 

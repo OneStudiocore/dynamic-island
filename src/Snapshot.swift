@@ -104,6 +104,32 @@ enum SnapshotMode {
                                           symbol: "clock.fill"))
         scenes.append(("12", "刘海 14\" · 扩展气泡让开相机", render(model)))
 
+        // 13–16. 实时活动的四种专属排版
+        model.screenScale = 1.0
+        model.deviceKind = .standard
+        model.forceNotchMode = false
+        model.topCutout = 0
+        model.notchWidth = 0
+
+        model.transient = .live(LiveEvent(kind: .lowPower, title: L("低电量模式"), detail: L("已开启"), symbol: "battery.50"))
+        scenes.append(("13", "低电量模式", render(model)))
+
+        model.transient = .live(LiveEvent(kind: .batteryLow, title: L("电量不足"), detail: "剩余 18%", symbol: "battery.25"))
+        scenes.append(("14", "电量不足", render(model)))
+
+        model.transient = .live(LiveEvent(kind: .batteryUnplugged, title: L("已断开电源"), detail: "68%",
+                                          symbol: "powerplug.fill", brightness: 62))
+        scenes.append(("15", "拔电 · 亮度 / 电量", render(model)))
+
+        model.transient = .live(LiveEvent(kind: .bluetoothOn, title: "AirPods Pro", detail: L("已连接"),
+                                          symbol: "antenna.radiowaves.left.and.right"))
+        scenes.append(("16", "蓝牙 · 设备名", render(model)))
+
+        // 17. 播放：封面在左，波形跟着音乐跳
+        model.transient = nil
+        model.nowPlaying = sampleNowPlaying(artwork: artwork, playing: true)
+        scenes.append(("17", "播放 · 封面 + 波形", render(model)))
+
         compose(scenes: scenes, to: outputPath)
     }
 
