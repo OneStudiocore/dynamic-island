@@ -90,6 +90,20 @@ enum SnapshotMode {
                                           symbol: "clock.fill"))
         scenes.append(("10", "扩展 · 整点报时", render(model)))
 
+        // 11/12. 真刘海机型（14"：相机 185×32），内容要让开相机
+        // 14" 实际逻辑宽 1512pt，界面缩放 0.875，和真机一致
+        model.screenScale = 0.875
+        model.deviceKind = .notch
+        model.forceNotchMode = false
+        model.topCutout = 32
+        model.notchWidth = 185
+        model.transient = .live(LiveEvent(kind: .charging, title: L("正在充电"), detail: "68%", symbol: "bolt.fill"))
+        scenes.append(("11", "刘海 14\" · 实时活动让开相机", render(model)))
+        model.transient = .live(LiveEvent(kind: .extensionEvent,
+                                          title: L("整点报时"), detail: "14 点整",
+                                          symbol: "clock.fill"))
+        scenes.append(("12", "刘海 14\" · 扩展气泡让开相机", render(model)))
+
         compose(scenes: scenes, to: outputPath)
     }
 
@@ -215,6 +229,25 @@ struct SnapshotScene: View {
         ZStack(alignment: .top) {
             Color.clear
             IslandRootView(model: model)
+            // 预览专用：把物理相机画出来，方便核对文字有没有真的让开
+            if model.deviceKind == .notch, !model.expanded, model.notchWidth > 1 {
+                let h = max(26, model.topCutout)
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color.black)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.8)
+                        )
+                        .frame(width: model.notchWidth, height: h)
+                    Circle()
+                        .fill(Color.white.opacity(0.10))
+                        .frame(width: 5, height: 5)
+                        .offset(x: model.notchWidth / 2 - 12)
+                }
+                .frame(maxHeight: .infinity, alignment: .top)
+                .accessibilityHidden(true)
+            }
         }
     }
 }

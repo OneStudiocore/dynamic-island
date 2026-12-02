@@ -76,6 +76,8 @@ struct IslandGeometry: Equatable {
     var topInset: CGFloat
     var topRadius: CGFloat
     var bottomRadius: CGFloat
+    /// 刘海屏上为让相机空隙居中而整体横移的量（SwiftUI 点）
+    var xOffset: CGFloat = 0
 }
 
 /// 顶部硬件形态：无刘海普通 Mac / 刘海屏 / 灵动岛屏
@@ -158,6 +160,9 @@ struct DisplayProfile {
     let backingScale: CGFloat
     let form: DeviceKind
     let touch: Bool
+    /// 顶部相机遮挡的宽、高（逻辑点）；无刘海为 0
+    var notchWidth: CGFloat = 0
+    var notchHeight: CGFloat = 0
 
     /// 已知机型精确档案（按原生像素匹配）
     static let known: [DisplayProfile] = [
@@ -166,11 +171,20 @@ struct DisplayProfile {
                        backingScale: 2, form: .dynamicIsland, touch: true),
         DisplayProfile(nativeWidth: 3472, nativeHeight: 2266, pointWidth: 1736, pointHeight: 1133,
                        backingScale: 2, form: .dynamicIsland, touch: true),
-        // 2026.03 Liquid Retina XDR 刘海（无触控）
+        // 2026.03 Liquid Retina XDR 刘海（无触控）：14" 185×32 / 16" 220×38
         DisplayProfile(nativeWidth: 3024, nativeHeight: 1964, pointWidth: 1512, pointHeight: 982,
-                       backingScale: 2, form: .notch, touch: false),
+                       backingScale: 2, form: .notch, touch: false,
+                       notchWidth: 185, notchHeight: 32),
         DisplayProfile(nativeWidth: 3456, nativeHeight: 2234, pointWidth: 1728, pointHeight: 1117,
-                       backingScale: 2, form: .notch, touch: false)
+                       backingScale: 2, form: .notch, touch: false,
+                       notchWidth: 220, notchHeight: 38),
+        // MacBook Air 13.6 / 15.3（M2 起）：原生 2560×1664 / 2880×1864，刘海约屏宽 12.2%
+        DisplayProfile(nativeWidth: 2560, nativeHeight: 1664, pointWidth: 1280, pointHeight: 832,
+                       backingScale: 2, form: .notch, touch: false,
+                       notchWidth: 176, notchHeight: 32),
+        DisplayProfile(nativeWidth: 2880, nativeHeight: 1864, pointWidth: 1440, pointHeight: 932,
+                       backingScale: 2, form: .notch, touch: false,
+                       notchWidth: 196, notchHeight: 32)
     ]
 
     static func match(nativeWidth: Int, nativeHeight: Int) -> DisplayProfile? {
@@ -235,8 +249,35 @@ final class IslandModel: ObservableObject {
     @Published var deviceKind: DeviceKind = .standard
     /// 顶部刘海/灵动岛的高度（屏幕逻辑点，未乘 screenScale）
     @Published var topCutout: CGFloat = 0
+    /// 顶部相机遮挡的宽度（屏幕逻辑点）；0 = 没有遮挡
+    @Published var notchWidth: CGFloat = 0
     /// 是否存在顶部遮挡
     var hasTopCutout: Bool { topCutout > 0.5 }
+
+    /// 收起态要躲开的相机宽度（SwiftUI 点，已乘 screenScale）；0 = 不用躲
+    var collapsedNotchGap: CGFloat {
+        // 刘海和「灵动岛」机型都可能压着摄像头；没有实测遮挡（notchWidth=0）时自然为 0
+        guard effectiveDeviceKind != .standard, !expanded else { return 0 }
+        // 手动切到刘海模式（普通屏预览）时按 14" 的 185pt 演练
+        let width = notchWidth > 1 ? notchWidth : (forceNotchMode ? 185 : 0)
+        guard width > 1 else { return 0 }
+        // 相机是硬件尺寸，单位就是 pt，不能跟着界面缩放走，否则小屏会把文字重新塞回相机下面
+        return width
+    }
+
+    /// 收起态是否真的有内容要躲（没内容时让黑条自然藏在相机后面就行）
+    var collapsedHasContent: Bool {
+        transient != nil || timer.running || nowPlaying != nil || cameraMirrorOpen
+    }
+
+    /// 刘海态左右分栏：相机左边放一个状态图标，文字全部挪到相机右边。
+    /// 镜子要拍相机本身，不参与分栏。
+    var isNotchSplit: Bool {
+        collapsedNotchGap > 0 && collapsedHasContent && !cameraMirrorOpen
+    }
+
+    /// 分栏时相机左侧图标槽的宽度（SwiftUI 点）
+    var notchLeadingSlot: CGFloat { isNotchSplit ? 32 * screenScale : 0 }
 
     /// 机型是否为 MacBook（笔记本：刘海/灵动岛在屏幕顶部，需要把内容向下避让）
     private static let hardwareIsMacBook = detectMacBook()
@@ -1275,7 +1316,8 @@ final class IslandModel: ObservableObject {
 
     var hitRect: CGRect {
         let g = geometry
-        return CGRect(x: (windowSize.width - g.size.width) / 2,
+        // 刘海态整条黑条会右移让开相机，命中框必须跟着走，否则点不到
+        return CGRect(x: (windowSize.width - g.size.width) / 2 + g.xOffset,
                       y: g.topInset,
                       width: g.size.width,
                       height: g.size.height)
@@ -1387,14 +1429,32 @@ final class IslandModel: ObservableObject {
         }
         r = h / 2
 
+        // 刘海屏：相机位置不能显示任何像素，给它留一条正中空隙，内容整体挪到右侧。
+        // 空隙宽度来自系统实测（NSScreen 辅助区），不是猜的。
+        let gap = collapsedNotchGap
+        var xOffset: CGFloat = 0
+        if gap > 0, collapsedHasContent {
+            let contentW = w * c
+            let lead = notchLeadingSlot
+            // 左右分栏：图标在相机左，文字在相机右，空隙始终压在屏幕正中。
+            // 空隙在整条里的中心是 lead + gap/2，比黑条中心偏左 (lead-content)/2，
+            // 所以整条要往右挪同样多，符号不能反。
+            xOffset = (contentW - lead) / 2
+            w = (lead + gap + contentW) / c
+        } else if gap > 0, w * c < gap {
+            w = gap / c                     // 空闲态：黑条正好和刘海一样宽，不露肩
+        }
+
         let size = CGSize(width: w * c, height: h * c)
         if notchForm {
             // 真刘海：贴住屏幕最顶（无 topInset），上圆角 0，底部保留小圆角
             let bottomR = min(10, h / 2) * c
-            return IslandGeometry(size: size, topInset: 0, topRadius: 0, bottomRadius: bottomR)
+            return IslandGeometry(size: size, topInset: 0, topRadius: 0,
+                                  bottomRadius: bottomR, xOffset: xOffset)
         }
         let radius = r * c
-        return IslandGeometry(size: size, topInset: CGFloat(compactTopInset) * c, topRadius: radius, bottomRadius: radius)
+        return IslandGeometry(size: size, topInset: CGFloat(compactTopInset) * c,
+                              topRadius: radius, bottomRadius: radius, xOffset: xOffset)
     }
 
     // MARK: - 生命周期

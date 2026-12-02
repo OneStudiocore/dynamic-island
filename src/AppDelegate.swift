@@ -669,6 +669,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.touchScreen = false
         }
 
+        // 相机遮挡有多宽：优先用系统的辅助区实测（刘海两侧的可用矩形），
+        // 任何刘海机型都适用，不依赖机型表；测不到再查表，最后才按屏宽 12.2% 兜底。
+        var notchW: CGFloat = 0
+        if cutout > 0.5 {
+            if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+                notchW = max(0, screen.frame.width - left.width - right.width)
+            }
+            if notchW < 40, let profile = DisplayProfile.match(nativeWidth: nativeW, nativeHeight: nativeH),
+               profile.notchWidth > 0 {
+                notchW = profile.notchWidth
+            }
+            if notchW < 40 { notchW = screen.frame.width * 0.122 }
+        }
+        model.notchWidth = notchW
+
         let windowSize = CGSize(width: 880 * scale, height: 640 * scale)
         model.windowSize = windowSize
 

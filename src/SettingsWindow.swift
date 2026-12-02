@@ -768,7 +768,11 @@ struct GeneralPage: View {
     private var currentFormText: String {
         switch model.effectiveDeviceKind {
         case .standard: return L("当前生效：普通 Mac（无顶部遮挡）")
-        case .notch: return L("当前生效：刘海屏，避让") + " \(String(format: "%.0f", model.notchClearance))px"
+        case .notch:
+            let notch = model.notchWidth > 1
+                ? " · " + L("相机") + " " + String(format: "%.0f×%.0f", model.notchWidth, model.topCutout)
+                : ""
+            return L("当前生效：刘海屏，避让") + " \(String(format: "%.0f", model.notchClearance))px" + notch
         case .dynamicIsland: return L("当前生效：灵动岛，避让") + " \(String(format: "%.0f", model.notchClearance))px"
         }
     }

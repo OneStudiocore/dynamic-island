@@ -63,7 +63,7 @@ struct IslandRootView: View {
                     .offset(x: model.lockSize * 0.35, y: model.lockSize * 0.15)
             }
         }
-        .offset(y: geo.topInset)
+        .offset(x: geo.xOffset, y: geo.topInset)
     }
 
     // MARK: - 右下角锁头（图标 + 毛玻璃圆形底框）
@@ -112,8 +112,16 @@ struct IslandRootView: View {
         // 内容按「目标几何」一次性布局好，形变期间不再参与任何布局计算。
         // 动画交给外层的 frame + clipShape：那是 GPU 合成侧的活，
         // 内容树只是被裁剪出来的一块，不用每帧重排、也不用按宽度算透明度。
-        content(geo: geo)
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+        let gap = model.collapsedNotchGap
+        let lead = model.notchLeadingSlot
+        let inset = (gap > 0 && model.collapsedHasContent) ? gap : 0
+        return HStack(spacing: 0) {
+            if lead > 0 { NotchLeadingBadge(model: model).frame(width: lead) }
+            if inset > 0 { Color.clear.frame(width: inset) }
+            content(geo: geo)
+                .frame(width: geo.size.width - lead - inset, height: geo.size.height, alignment: .top)
+        }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
             .transaction { $0.animation = nil }
             .allowsHitTesting(model.expanded)
             .animation(.easeInOut(duration: 0.26), value: model.expanded)

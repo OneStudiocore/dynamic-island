@@ -11,6 +11,61 @@ struct IdleNotch: View {
     }
 }
 
+// MARK: - 刘海态左侧图标（相机左边那一格）
+
+struct NotchLeadingBadge: View {
+    @ObservedObject var model: IslandModel
+    private var s: CGFloat { model.compactScale }
+
+    var body: some View {
+        Group {
+            if let transient = model.transient {
+                switch transient {
+                case .volume:
+                    Image(systemName: volumeSymbol)
+                        .font(.system(size: 11 * s, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.9))
+                case .clipboard:
+                    Image(systemName: "doc.on.clipboard.fill")
+                        .font(.system(size: 11 * s, weight: .semibold))
+                        .foregroundColor(model.effectiveAccent)
+                case .timerDone:
+                    Image(systemName: "bell.badge.fill")
+                        .font(.system(size: 12 * s, weight: .semibold))
+                        .foregroundColor(model.effectiveAccent)
+                case .live(let event):
+                    Image(systemName: event.symbol)
+                        .font(.system(size: 11 * s, weight: .semibold))
+                        .foregroundColor(model.effectiveAccent)
+                case .notice:
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 11.5 * s, weight: .semibold))
+                        .foregroundColor(model.effectiveAccent)
+                }
+            } else if model.timer.running {
+                ZStack {
+                    Circle().stroke(Color.white.opacity(0.14), lineWidth: 2 * s)
+                    Circle()
+                        .trim(from: 0, to: max(0.002, model.timer.progress))
+                        .stroke(model.effectiveAccent, style: StrokeStyle(lineWidth: 2 * s, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+                .frame(width: 14 * s, height: 14 * s)
+            } else if let np = model.nowPlaying {
+                ArtworkView(image: np.artwork, size: 20 * s, radius: 5 * s, accent: model.effectiveAccent)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var volumeSymbol: String {
+        if model.volume < 0.001 { return "speaker.slash.fill" }
+        if model.volume < 0.33 { return "speaker.wave.1.fill" }
+        if model.volume < 0.66 { return "speaker.wave.2.fill" }
+        return "speaker.wave.3.fill"
+    }
+}
+
 // MARK: - 播放中（收起态）
 
 struct MusicPill: View {
@@ -20,7 +75,9 @@ struct MusicPill: View {
 
     var body: some View {
         HStack(spacing: 7 * s) {
-            ArtworkView(image: np.artwork, size: 21 * s, radius: 5.5 * s, accent: model.effectiveAccent)
+            if !model.isNotchSplit {
+                ArtworkView(image: np.artwork, size: 21 * s, radius: 5.5 * s, accent: model.effectiveAccent)
+            }
 
             Equalizer(playing: np.isPlaying, color: model.effectiveAccent, scale: s)
 
@@ -53,15 +110,17 @@ struct TimerPill: View {
 
     var body: some View {
         HStack(spacing: 8 * s) {
-            ZStack {
-                Circle()
-                    .stroke(Color.white.opacity(0.12), lineWidth: 2.4 * s)
-                Circle()
-                    .trim(from: 0, to: max(0.002, model.timer.progress))
-                    .stroke(model.effectiveAccent, style: StrokeStyle(lineWidth: 2.4 * s, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
+            if !model.isNotchSplit {
+                ZStack {
+                    Circle()
+                        .stroke(Color.white.opacity(0.12), lineWidth: 2.4 * s)
+                    Circle()
+                        .trim(from: 0, to: max(0.002, model.timer.progress))
+                        .stroke(model.effectiveAccent, style: StrokeStyle(lineWidth: 2.4 * s, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+                .frame(width: 15 * s, height: 15 * s)
             }
-            .frame(width: 15 * s, height: 15 * s)
 
             Text(timeString(model.timer.remaining))
                 .font(.system(size: 12 * s, weight: .semibold, design: .rounded).monospacedDigit())
@@ -88,13 +147,15 @@ struct LiveActivityPill: View {
 
     var body: some View {
         HStack(spacing: 9 * s) {
-            ZStack {
-                Circle()
-                    .fill(model.effectiveAccent.opacity(0.16))
-                    .frame(width: 20 * s, height: 20 * s)
-                Image(systemName: event.symbol)
-                    .font(.system(size: 10.5 * s, weight: .semibold))
-                    .foregroundColor(model.effectiveAccent)
+            if !model.isNotchSplit {
+                ZStack {
+                    Circle()
+                        .fill(model.effectiveAccent.opacity(0.16))
+                        .frame(width: 20 * s, height: 20 * s)
+                    Image(systemName: event.symbol)
+                        .font(.system(size: 10.5 * s, weight: .semibold))
+                        .foregroundColor(model.effectiveAccent)
+                }
             }
 
             VStack(alignment: .leading, spacing: 0) {
@@ -126,10 +187,12 @@ struct VolumeHUD: View {
 
     var body: some View {
         HStack(spacing: 9 * s) {
-            Image(systemName: speakerSymbol)
-                .font(.system(size: 11 * s, weight: .semibold))
-                .foregroundColor(.white.opacity(0.9))
-                .frame(width: 15 * s)
+            if !model.isNotchSplit {
+                Image(systemName: speakerSymbol)
+                    .font(.system(size: 11 * s, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.9))
+                    .frame(width: 15 * s)
+            }
 
             VolumeSegments(value: model.volume, scale: s, tint: model.effectiveAccent)
 
@@ -157,9 +220,11 @@ struct ClipboardToast: View {
 
     var body: some View {
         HStack(spacing: 8 * s) {
-            Image(systemName: "doc.on.clipboard.fill")
-                .font(.system(size: 11 * s, weight: .semibold))
-                .foregroundColor(model.effectiveAccent)
+            if !model.isNotchSplit {
+                Image(systemName: "doc.on.clipboard.fill")
+                    .font(.system(size: 11 * s, weight: .semibold))
+                    .foregroundColor(model.effectiveAccent)
+            }
 
             Text(L("已复制"))
                 .font(.system(size: 11.5 * s, weight: .semibold))
@@ -185,9 +250,11 @@ struct TimerDoneView: View {
 
     var body: some View {
         HStack(spacing: 9 * s) {
-            Image(systemName: "bell.badge.fill")
-                .font(.system(size: 13 * s, weight: .semibold))
-                .foregroundColor(model.effectiveAccent)
+            if !model.isNotchSplit {
+                Image(systemName: "bell.badge.fill")
+                    .font(.system(size: 13 * s, weight: .semibold))
+                    .foregroundColor(model.effectiveAccent)
+            }
 
             Text(L("时间到"))
                 .font(.system(size: 12.5 * s, weight: .semibold))
@@ -210,9 +277,11 @@ struct NoticeView: View {
 
     var body: some View {
         HStack(spacing: 7 * s) {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 12 * s, weight: .semibold))
-                .foregroundColor(model.effectiveAccent)
+            if !model.isNotchSplit {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 12 * s, weight: .semibold))
+                    .foregroundColor(model.effectiveAccent)
+            }
             Text(text)
                 .font(.system(size: 11.5 * s, weight: .medium))
                 .foregroundColor(.white.opacity(0.88))
