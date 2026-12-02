@@ -1,5 +1,7 @@
 # 灵动岛 · Dynamic Island for Mac
 
+[![Build](https://github.com/OneStudiocore/dynamic-island/actions/workflows/build.yml/badge.svg)](https://github.com/OneStudiocore/dynamic-island/actions/workflows/build.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](LICENSE) [![macOS 26+](https://img.shields.io/badge/macOS-26%2B-black.svg)](#安装)
+
 macOS 顶部那颗胶囊：鼠标靠近就张开，里面装着天气、番茄钟、应用启动台、文件暂存、音乐、剪贴板、待办、笔记，还有一个能直连本机 Ollama 和 13 家云端大模型的 AI 面板——包括用本机 ComfyUI 出图和改图。
 
 原生 AppKit + SwiftUI，没有 Xcode 工程，`swiftc` 直接编成 `.app`。玻璃用 macOS 26 官方的 `glassEffect(_:in:)`，不是画出来的假模糊。
