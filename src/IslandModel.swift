@@ -197,6 +197,7 @@ final class IslandModel: ObservableObject {
         taskEngine.requestKeyboard = { [weak self] in self?.onNeedKeyboard?() }
         loadChatHistory()
         startLiveActivities()
+        startExtensions()
         primeCloudCatalog()
         // 启动后把填过 Key 的服务商拉一遍，清单永远来自厂商
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
@@ -1083,6 +1084,13 @@ final class IslandModel: ObservableObject {
     @Published var liveMicOn: Bool =
         UserDefaults.standard.object(forKey: "live.mic") as? Bool ?? false
 
+    /// 扩展：本地 JS 小脚本，定时跑一次，能通过 island.notify 往岛上说话
+    @Published var extensionsOn: Bool =
+        UserDefaults.standard.object(forKey: "extensions.on") as? Bool ?? true
+    @Published var extensions: [IslandExtension] = []
+    @Published var disabledExtensions: Set<String> =
+        Set(UserDefaults.standard.stringArray(forKey: "extensions.disabled") ?? [])
+
     /// 当前是否处于免打扰时段（支持跨午夜，如 22 → 8）
     var inQuietHours: Bool {
         guard dndScheduleEnabled else { return false }
@@ -1363,8 +1371,11 @@ final class IslandModel: ObservableObject {
             w = baseW + 120; h = baseH + 4
         case .notice:
             w = baseW + 92; h = baseH
-        case .live:
-            w = baseW + 96; h = baseH
+        case .live(let ev):
+            // 扩展可以随便写标题，宽度跟着字走，长到 260 就打住
+            let chars = ev.title.count + ev.detail.count
+            let extra = 96 + CGFloat(max(0, chars - 18)) * 6.2
+            w = baseW + min(260, extra); h = baseH
         case .none:
             if timer.running {
                 w = baseW + 52; h = baseH
@@ -2524,7 +2535,90 @@ final class IslandModel: ObservableObject {
         case .charging, .batteryFull, .batteryLow, .batteryUnplugged: return livePowerOn
         case .bluetoothOn, .bluetoothOff: return liveBluetoothOn
         case .micOn: return liveMicOn
+        case .extensionEvent: return extensionsOn
         }
+    }
+
+    // MARK: - 扩展
+
+    private func startExtensions() {
+        ExtensionCenter.shared.seedExampleIfNeeded()
+        ExtensionCenter.shared.onNotify = { [weak self] title, detail, symbol, seconds in
+            self?.postExtensionEvent(title: title, detail: detail, symbol: symbol, seconds: seconds)
+        }
+        ExtensionCenter.shared.stateJSON = { [weak self] in
+            self?.extensionStateJSON() ?? "{}"
+        }
+        reloadExtensions()
+    }
+
+    /// 重新扫扩展目录，并按开关起停
+    func reloadExtensions() {
+        extensions = ExtensionCenter.shared.scan()
+        applyExtensionRunState()
+    }
+
+    private func applyExtensionRunState() {
+        let enabled: Set<String> = extensionsOn
+            ? Set(extensions.map(\.id)).subtracting(disabledExtensions)
+            : []
+        ExtensionCenter.shared.reload(extensions, enabled: enabled)
+    }
+
+    func setExtensionsOn(_ on: Bool) {
+        extensionsOn = on
+        saveSettings()
+        applyExtensionRunState()
+    }
+
+    func setExtension(_ id: String, enabled: Bool) {
+        if enabled { disabledExtensions.remove(id) } else { disabledExtensions.insert(id) }
+        saveSettings()
+        applyExtensionRunState()
+    }
+
+    func openExtensionsFolder() {
+        ExtensionCenter.shared.openFolder()
+    }
+
+    private func postExtensionEvent(title: String, detail: String, symbol: String, seconds: Double) {
+        guard extensionsOn, !inQuietHours else { return }
+        let event = LiveEvent(kind: .extensionEvent, title: title, detail: detail, symbol: symbol)
+        showTransient(.live(event), duration: seconds)
+    }
+
+    /// 给脚本读的一份系统状态（主线程组装，扩展在后台线程就会同步要）
+    private func extensionStateJSON() -> String {
+        let build: () -> String = { [weak self] in
+            guard let self else { return "{}" }
+            var dict: [String: Any] = [:]
+            if let b = LiveActivityCenter.battery() {
+                dict["battery"] = b.percent
+                dict["charging"] = b.charging
+                dict["full"] = b.full
+                dict["onAC"] = b.external
+            }
+            dict["bluetooth"] = LiveActivityCenter.connectedBluetoothNames().sorted()
+            dict["micInUse"] = LiveActivityCenter.micInUse()
+            dict["quiet"] = self.inQuietHours
+            dict["hour"] = Calendar.current.component(.hour, from: Date())
+            dict["minute"] = Calendar.current.component(.minute, from: Date())
+            if let np = self.nowPlaying, !np.title.isEmpty {
+                dict["music"] = [
+                    "title": np.title,
+                    "artist": np.artist,
+                    "playing": np.isPlaying,
+                    "elapsed": np.liveElapsed,
+                    "duration": np.duration
+                ]
+            }
+            guard let data = try? JSONSerialization.data(withJSONObject: dict),
+                  let s = String(data: data, encoding: .utf8) else { return "{}" }
+            return s
+        }
+
+        if Thread.isMainThread { return build() }
+        return DispatchQueue.main.sync(execute: build)
     }
 
     // MARK: - 音乐
@@ -2948,6 +3042,8 @@ final class IslandModel: ObservableObject {
         d.set(livePowerOn, forKey: "live.power")
         d.set(liveBluetoothOn, forKey: "live.bluetooth")
         d.set(liveMicOn, forKey: "live.mic")
+        d.set(extensionsOn, forKey: "extensions.on")
+        d.set(Array(disabledExtensions).sorted(), forKey: "extensions.disabled")
 
         // 精细调节
         d.set(customAccent, forKey: "tune.accent")

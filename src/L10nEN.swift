@@ -530,5 +530,15 @@ enum L10nEN {
     ("已断开","Disconnected"),
     ("麦克风正在使用","Microphone in use"),
     ("有 App 打开了麦克风","An app turned on the mic"),
+    ("整点报时","Hourly chime"),
+    ("扩展","Extensions"),
+    ("启用扩展","Enable extensions"),
+    ("本地 JS 小脚本，定时跑一次，能在岛上弹提示","Local JS scripts that run on a timer and can post to the island"),
+    ("把扩展文件夹放进 ~/Library/Application Support/灵动岛/extensions","Drop extension folders into ~/Library/Application Support/灵动岛/extensions"),
+    ("打开扩展文件夹","Open extensions folder"),
+    ("重新扫描","Rescan"),
+    ("缺少或读不懂 manifest.json","Missing or unreadable manifest.json"),
+    ("找不到脚本文件","Script file not found"),
+    ("脚本拿不到文件和网络，只能读系统状态、往岛上弹提示","Scripts get no file or network access — only system state and notices"),
 ]
 }

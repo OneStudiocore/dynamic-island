@@ -307,6 +307,24 @@ struct SettingRow<Content: View>: View {
     }
 }
 
+struct ExtensionButton: View {
+    var title: String
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(.white.opacity(0.75))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Color.white.opacity(0.08)))
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 struct ToggleRow: View {
     var label: String
     var hint: String?
@@ -660,6 +678,60 @@ struct GeneralPage: View {
                           hint: L("有 App 开始用麦克风时提示；首次使用需在系统设置里允许"),
                           isOn: model.liveMicOn) { on in
                     model.liveMicOn = on; model.saveSettings() }
+            }
+
+            SettingsCard(title: L("扩展")) {
+                ToggleRow(label: L("启用扩展"),
+                          hint: L("本地 JS 小脚本，定时跑一次，能在岛上弹提示"),
+                          isOn: model.extensionsOn) { on in
+                    model.setExtensionsOn(on) }
+
+                if model.extensions.isEmpty {
+                    Text(L("把扩展文件夹放进 ~/Library/Application Support/灵动岛/extensions"))
+                        .font(.system(size: 10))
+                        .foregroundColor(.white.opacity(0.35))
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ForEach(model.extensions) { ext in
+                        HStack(alignment: .center, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(ext.name)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundColor(.white.opacity(0.85))
+                                    Text(ext.version.isEmpty ? "" : "v\(ext.version)")
+                                        .font(.system(size: 9, weight: .medium))
+                                        .foregroundColor(.white.opacity(0.3))
+                                }
+                                Text(ext.problem ?? (ext.summary.isEmpty ? "\(Int(ext.interval)) " + L("秒") : "\(ext.summary) · \(Int(ext.interval)) " + L("秒")))
+                                    .font(.system(size: 10))
+                                    .foregroundColor(ext.problem == nil ? .white.opacity(0.4) : Color(red: 1, green: 0.55, blue: 0.3))
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 8)
+                            Toggle("", isOn: Binding(
+                                get: { !model.disabledExtensions.contains(ext.id) },
+                                set: { model.setExtension(ext.id, enabled: $0) }
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.mini)
+                            .tint(Color(red: 0.36, green: 0.66, blue: 1.0))
+                            .disabled(!model.extensionsOn || ext.problem != nil)
+                            .opacity(ext.problem == nil ? 1 : 0.4)
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    ExtensionButton(title: L("打开扩展文件夹")) { model.openExtensionsFolder() }
+                    ExtensionButton(title: L("重新扫描")) { model.reloadExtensions() }
+                }
+
+                Text(L("脚本拿不到文件和网络，只能读系统状态、往岛上弹提示"))
+                    .font(.system(size: 9.5))
+                    .foregroundColor(.white.opacity(0.28))
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             SettingsCard(title: L("健康提醒")) {

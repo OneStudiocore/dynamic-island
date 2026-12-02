@@ -4,6 +4,10 @@
 !src/**
 !Tools/
 !Tools/**
+!docs/
+!docs/**
+!examples/
+!examples/**
 !assets/
 !assets/**
 !Package.swift

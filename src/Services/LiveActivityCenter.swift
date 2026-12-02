@@ -15,6 +15,8 @@ struct LiveEvent: Equatable {
         case bluetoothOn
         case bluetoothOff
         case micOn
+        /// 扩展脚本弹的提示，走同一个胶囊
+        case extensionEvent
     }
 
     var kind: Kind
@@ -71,7 +73,7 @@ final class LiveActivityCenter {
 
     // MARK: 电源
 
-    private struct Battery {
+    struct BatterySnapshot {
         var percent: Int
         var charging: Bool
         var external: Bool
@@ -108,7 +110,7 @@ final class LiveActivityCenter {
         }
     }
 
-    private static func battery() -> Battery? {
+    static func battery() -> BatterySnapshot? {
         guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
               let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else {
             return nil
@@ -126,7 +128,7 @@ final class LiveActivityCenter {
             let full = d[kIOPSIsChargedKey as String] as? Bool ?? false
             let state = d[kIOPSPowerSourceStateKey as String] as? String
             let external = state == (kIOPSACPowerValue as String)
-            return Battery(percent: percent, charging: charging, external: external, full: full)
+            return BatterySnapshot(percent: percent, charging: charging, external: external, full: full)
         }
         return nil
     }
@@ -145,7 +147,7 @@ final class LiveActivityCenter {
         }
     }
 
-    private static func connectedBluetoothNames() -> Set<String> {
+    static func connectedBluetoothNames() -> Set<String> {
         guard let devices = IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] else { return [] }
         var names = Set<String>()
         for d in devices where d.isConnected() {
@@ -165,7 +167,7 @@ final class LiveActivityCenter {
         }
     }
 
-    private static func micInUse() -> Bool {
+    static func micInUse() -> Bool {
         var device = AudioDeviceID(0)
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         var addr = AudioObjectPropertyAddress(

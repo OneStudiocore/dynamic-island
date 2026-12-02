@@ -57,6 +57,10 @@ xattr -dr com.apple.quarantine "/Applications/灵动岛.app"
 - 中 / 英 / 日三套文案，全部走 `L()` 查表，缺译不空白。
 - 收起态自己会报系统动静：插上电源、充满、跌破 20%，蓝牙耳机连上或断开，某个 App 开了麦克风。四秒扫一遍，只报变化，免打扰时段闭嘴。
 
+### 扩展
+
+`~/Library/Application Support/灵动岛/extensions/` 下一个文件夹就是一个扩展：`manifest.json` 写名字和运行间隔，`main.js` 里放 `onTick()`，用 `island.notify()` 往岛上说话，用 `island.state()` 读电量、蓝牙、麦克风、正在播放的歌。脚本跑在后台线程，不联网也不碰文件。示例和 API 见 [docs/extensions.md](docs/extensions.md)。
+
 ## 从源码构建
 
 ```bash

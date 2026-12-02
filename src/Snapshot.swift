@@ -84,6 +84,12 @@ enum SnapshotMode {
         model.transient = .live(LiveEvent(kind: .charging, title: L("正在充电"), detail: "68%", symbol: "bolt.fill"))
         scenes.append(("09", "实时活动 · 充电", render(model)))
 
+        // 10. 扩展弹的提示（宽度跟着文案走）
+        model.transient = .live(LiveEvent(kind: .extensionEvent,
+                                          title: L("整点报时"), detail: "14 点整",
+                                          symbol: "clock.fill"))
+        scenes.append(("10", "扩展 · 整点报时", render(model)))
+
         compose(scenes: scenes, to: outputPath)
     }
 

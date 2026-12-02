@@ -1,0 +1,7 @@
+{
+  "name": "整点报时",
+  "version": "1.0",
+  "description": "每到整点，在岛上敲一声",
+  "interval": 30,
+  "entry": "main.js"
+}
