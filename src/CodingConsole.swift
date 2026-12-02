@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // MARK: - 数据
@@ -21,17 +22,291 @@ struct CodingFolder: Identifiable, Hashable {
 }
 
 struct CodingEntry: Identifiable, Equatable {
-    enum Kind { case user, system, assistant, command, output, file, error }
+    enum Kind { case user, system, assistant, command, output, file, code, error }
     let id = UUID()
     let kind: Kind
     var text: String
+    var code: CodingCodeBlock? = nil
     let time = Date()
+}
+
+/// 中间主对话里的一块真实代码改动。
+struct CodingCodeBlock: Equatable {
+    let path: String
+    let action: String
+    let before: String?
+    let after: String
+
+    var language: String {
+        let ext = (path as NSString).pathExtension.lowercased()
+        switch ext {
+        case "swift": return "swift"
+        case "js", "ts", "tsx", "jsx": return ext
+        case "py": return "python"
+        case "sh", "zsh": return "shell"
+        case "json": return "json"
+        case "md": return "markdown"
+        default: return ext.isEmpty ? "text" : ext
+        }
+    }
+
+    var lineCount: Int {
+        after.components(separatedBy: .newlines).count
+    }
+}
+
+/// 左栏执行计划的一项。模型先在 thought 里给出计划，再按 step 逐项执行。
+struct CodingPlanItem: Identifiable, Equatable {
+    enum State: Equatable { case pending, running, done, failed, skipped }
+    let id = UUID()
+    var title: String
+    var detail: String = ""
+    var state: State = .pending
+}
+
+/// 左栏的一步执行过程。只记录真实发生的动作，不编造模型内心戏。
+struct CodingStep: Identifiable, Equatable {
+    enum State: Equatable { case running, done, failed }
+    let id = UUID()
+    let title: String
+    var detail: String
+    var state: State
+    let time = Date()
+}
+
+/// 右栏项目文件树的一行。
+struct CodingProjectFile: Identifiable, Equatable {
+    var id: String { path }
+    let path: String
+    let name: String
+    let depth: Int
+    let isDir: Bool
+}
+
+/// 转圈：未执行慢速、执行中快速；用时间轴驱动，窗口失焦时也不停。
+private struct CodingSpinner: View {
+    let color: Color
+    let size: CGFloat
+    let lineWidth: CGFloat
+    let running: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            let period = running ? 0.72 : 1.9
+            let phase = t.truncatingRemainder(dividingBy: period) / period
+            ZStack {
+                Circle()
+                    .stroke(color.opacity(running ? 0.16 : 0.10), lineWidth: lineWidth)
+                Circle()
+                    .trim(from: 0.06, to: 0.72)
+                    .stroke(
+                        AngularGradient(colors: [color.opacity(0.12), color, color.opacity(0.16)],
+                                        center: .center),
+                        style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                    )
+                    .rotationEffect(.degrees(phase * 360))
+                    .shadow(color: running ? color.opacity(0.55) : .clear,
+                            radius: running ? 2.2 : 0)
+            }
+            .frame(width: size, height: size)
+        }
+    }
+}
+
+/// 思考进行中的呼吸小点。
+private struct CodingPulseDot: View {
+    let color: Color
+    let s: CGFloat
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            let pulse = 0.55 + 0.45 * (0.5 + 0.5 * sin(t * 4.2))
+            Circle()
+                .fill(color)
+                .frame(width: 4.2 * s, height: 4.2 * s)
+                .shadow(color: color.opacity(0.7), radius: 3 * s)
+                .opacity(pulse)
+        }
+    }
+}
+
+/// 主对话里的文字按真实时间逐字显示；生成未结束时，末尾保留呼吸点。
+private struct CodingTypingText: View {
+    let text: String
+    let startedAt: Date
+    let s: CGFloat
+    let font: Font
+    let color: Color
+    var lineSpacing: CGFloat = 0
+    var live: Bool = false
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
+            let elapsed = max(0, context.date.timeIntervalSince(startedAt))
+            let duration = min(9.0, max(0.9, Double(text.count) / 240.0))
+            let fraction = min(1, elapsed / duration)
+            let shown = Int(Double(text.count) * fraction)
+            let typing = shown < text.count
+            let pulse = 0.45 + 0.55 * (0.5 + 0.5 * sin(context.date.timeIntervalSinceReferenceDate * 4.2))
+            let visible = String(text.prefix(shown))
+            let dot = (typing || live) ? " ●" : ""
+            (Text(visible).font(font).foregroundColor(color)
+             + Text(dot).font(.system(size: 5.2 * s)).foregroundColor(color.opacity(pulse)))
+                .lineSpacing(lineSpacing)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// 主对话代码卡：行号按时间逐行出现，写完前末尾保留呼吸点。
+private struct CodingCodeCard: View {
+    let block: CodingCodeBlock
+    let s: CGFloat
+    let live: Bool
+    let startedAt: Date
+
+    private var tint: Color {
+        block.action == "修改"
+            ? Color(red: 0.78, green: 0.66, blue: 1.0)
+            : Color(red: 0.45, green: 0.82, blue: 1.0)
+    }
+
+    private var allLines: [String] {
+        block.after.components(separatedBy: .newlines)
+    }
+
+    private var shownLines: [String] {
+        Array(allLines.prefix(400))
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+            let shown = shownLines
+            let total = shown.count
+            let elapsed = max(0, context.date.timeIntervalSince(startedAt))
+            let duration = min(8.0, max(1.6, Double(total) * 0.18))
+            let fraction = min(1, elapsed / duration)
+            let visible = min(total, Int(Double(total) * fraction))
+            card(shown: shown, visible: visible)
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 8 * s, style: .continuous)
+                .fill(Color(red: 0.045, green: 0.05, blue: 0.065))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8 * s, style: .continuous)
+                .strokeBorder(tint.opacity(0.22), lineWidth: 0.6)
+        )
+        .overlay(alignment: .top) {
+            LinearGradient(colors: [tint.opacity(0.55), .clear],
+                           startPoint: .leading, endPoint: .trailing)
+                .frame(height: 1.2 * s)
+                .clipShape(RoundedRectangle(cornerRadius: 8 * s, style: .continuous))
+        }
+        .padding(.vertical, 2 * s)
+    }
+
+    private func card(shown: [String], visible: Int) -> some View {
+        let revealing = visible < shown.count
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 4.5 * s) {
+                Image(systemName: block.action == "修改" ? "pencil.line" : "doc.badge.plus")
+                    .font(.system(size: 7.6 * s, weight: .semibold))
+                    .foregroundColor(tint)
+                Text(block.path)
+                    .font(.system(size: 8.4 * s, weight: .semibold, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.82))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(block.action)
+                    .font(.system(size: 6.6 * s, weight: .semibold))
+                    .foregroundColor(tint)
+                    .padding(.horizontal, 4 * s)
+                    .padding(.vertical, 1.3 * s)
+                    .background(Capsule().fill(tint.opacity(0.12)))
+                Spacer(minLength: 2 * s)
+                Text(revealing ? "\(min(visible, shown.count))/\(block.lineCount) 行" : "\(block.lineCount) 行")
+                    .font(.system(size: 6.6 * s, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.28))
+                if revealing || live {
+                    CodingPulseDot(color: tint, s: s)
+                } else {
+                    Circle()
+                        .fill(Color(red: 0.42, green: 0.84, blue: 0.58))
+                        .frame(width: 3.5 * s, height: 3.5 * s)
+                }
+            }
+            .padding(.horizontal, 8 * s)
+            .padding(.vertical, 6 * s)
+
+            Rectangle().fill(tint.opacity(0.16)).frame(height: 0.6 * s)
+
+            ScrollView(.vertical) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(shown.prefix(max(0, visible)).enumerated()), id: \.offset) { pair in
+                        HStack(alignment: .top, spacing: 6 * s) {
+                            Text(String(format: "%03d", pair.offset + 1))
+                                .font(.system(size: 6.4 * s, weight: .medium, design: .monospaced))
+                                .foregroundColor(.white.opacity(0.18))
+                                .frame(width: 18 * s, alignment: .trailing)
+                            Text(pair.element.isEmpty ? " " : pair.element)
+                                .font(.system(size: 7.3 * s, design: .monospaced))
+                                .foregroundColor(codeLineColor(pair.element))
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.vertical, 0.8 * s)
+                    }
+                    if revealing || live {
+                        HStack(spacing: 4 * s) {
+                            CodingPulseDot(color: tint, s: s)
+                            Text(revealing ? "正在写入…" : "等待下一步…")
+                                .font(.system(size: 7 * s))
+                                .foregroundColor(.white.opacity(0.3))
+                        }
+                        .padding(.vertical, 4 * s)
+                    }
+                    if !revealing, allLines.count > shown.count {
+                        Text("只显示前 400 行；完整文件已经写入磁盘。")
+                            .font(.system(size: 7 * s))
+                            .foregroundColor(.white.opacity(0.3))
+                            .padding(.vertical, 4 * s)
+                    }
+                }
+                .padding(.horizontal, 7 * s)
+                .padding(.vertical, 5 * s)
+            }
+            .frame(maxHeight: 252 * s)
+        }
+    }
+
+    private func codeLineColor(_ line: String) -> Color {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("//") || trimmed.hasPrefix("#") || trimmed.hasPrefix("/*") {
+            return .white.opacity(0.32)
+        }
+        if line.contains("\"") || line.contains("'") {
+            return Color(red: 0.66, green: 0.86, blue: 0.7)
+        }
+        if trimmed.hasPrefix("import ") || trimmed.hasPrefix("func ")
+            || trimmed.hasPrefix("struct ") || trimmed.hasPrefix("class ")
+            || trimmed.hasPrefix("enum ") || trimmed.hasPrefix("let ")
+            || trimmed.hasPrefix("var ") {
+            return Color(red: 0.78, green: 0.72, blue: 1.0)
+        }
+        return Color(red: 0.78, green: 0.85, blue: 0.96)
+    }
 }
 
 // MARK: - 代码控制台
 
 struct CodingConsoleView: View {
     @ObservedObject var model: IslandModel
+    @FocusState private var inputFocused: Bool
     private var s: CGFloat { model.screenScale }
 
     private var draft: Binding<String> {
@@ -48,12 +323,457 @@ struct CodingConsoleView: View {
             VStack(spacing: 0) {
                 header
                 Rectangle().fill(Color.white.opacity(0.14)).frame(height: 0.7 * s)
-                log
-                inputBar
+                HStack(alignment: .top, spacing: 7 * s) {
+                    progressColumn
+                        .frame(width: 218 * s)
+                    conversationColumn
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    projectColumn
+                        .frame(width: 246 * s)
+                }
+                .padding(.top, 7 * s)
+                .padding(.bottom, 2 * s)
             }
 
             if model.codingModelMenu { modelMenu }
             if model.codingKeyEditor { keyEditor }
+        }
+        .onAppear { grabKeyboard(after: 0.35) }
+        .onChange(of: model.chatBusy) { _, busy in
+            if !busy { grabKeyboard(after: 0.05) }
+        }
+    }
+
+    private var conversationColumn: some View {
+        VStack(spacing: 0) {
+            log
+            inputBar
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: 左右辅助栏
+
+    private var progressColumn: some View {
+        auxCard {
+            HStack(spacing: 4 * s) {
+                Text("执行计划")
+                    .font(.system(size: 8.6 * s, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.64))
+                Spacer(minLength: 2 * s)
+                if !model.codingPlan.isEmpty {
+                    Text("\(planDoneCount)/\(model.codingPlan.count)")
+                        .font(.system(size: 7.2 * s, weight: .medium, design: .monospaced))
+                        .foregroundColor(.white.opacity(0.34))
+                } else if !model.codingSteps.isEmpty {
+                    Text("\(doneStepCount)/\(model.codingSteps.count)")
+                        .font(.system(size: 7.2 * s, weight: .medium, design: .monospaced))
+                        .foregroundColor(.white.opacity(0.3))
+                } else {
+                    Text("待命")
+                        .font(.system(size: 7.2 * s))
+                        .foregroundColor(.white.opacity(0.28))
+                }
+            }
+            .padding(.bottom, 5 * s)
+
+            planProgressBar
+                .padding(.bottom, 7 * s)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if !model.codingPlan.isEmpty {
+                        ForEach(Array(model.codingPlan.enumerated()), id: \.element.id) { pair in
+                            planRow(pair.element, index: pair.offset + 1)
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+                        }
+                    } else if model.codingSteps.isEmpty {
+                        Text("开始任务后，模型会先把计划写进思考过程，再一步步执行。")
+                            .font(.system(size: 8.2 * s))
+                            .foregroundColor(.white.opacity(0.3))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 3 * s)
+                    } else {
+                        ForEach(Array(model.codingSteps.enumerated()), id: \.element.id) { pair in
+                            stepRow(pair.element, last: pair.offset == model.codingSteps.count - 1)
+                        }
+                    }
+                }
+                .padding(.bottom, 3 * s)
+                .animation(.spring(response: 0.36, dampingFraction: 0.82), value: model.codingPlan)
+            }
+            .frame(maxHeight: .infinity)
+            .layoutPriority(1)
+
+            Rectangle()
+                .fill(Color.white.opacity(0.08))
+                .frame(height: 0.6 * s)
+                .padding(.vertical, 8 * s)
+
+            HStack(spacing: 4 * s) {
+                Image(systemName: "brain.head.profile")
+                    .font(.system(size: 8 * s, weight: .semibold))
+                    .foregroundColor(model.effectiveAccent.opacity(0.8))
+                Text("思考过程")
+                    .font(.system(size: 8.4 * s, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.64))
+                Spacer(minLength: 2 * s)
+                if model.chatBusy {
+                    CodingPulseDot(color: model.effectiveAccent, s: s)
+                }
+            }
+            .padding(.bottom, 5 * s)
+
+            ScrollView {
+                CodingTypingText(text: thoughtText,
+                                 startedAt: model.codingThoughtStartedAt,
+                                 s: s,
+                                 font: .system(size: 7.9 * s),
+                                 color: .white.opacity(0.55),
+                                 lineSpacing: 2 * s,
+                                 live: model.chatBusy)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(7 * s)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8 * s, style: .continuous)
+                            .fill(Color.white.opacity(0.035))
+                    )
+                    .overlay(alignment: .leading) {
+                        Capsule()
+                            .fill(model.effectiveAccent.opacity(model.chatBusy ? 0.8 : 0.25))
+                            .frame(width: 1.4 * s)
+                            .padding(.vertical, 6 * s)
+                            .padding(.leading, 0.8 * s)
+                    }
+            }
+            .frame(height: 300 * s)
+            .animation(.easeOut(duration: 0.2), value: model.codingThought)
+        }
+    }
+
+    private var planProgressBar: some View {
+        GeometryReader { geo in
+            let total = max(model.codingPlan.count, model.codingSteps.count, 1)
+            let done = model.codingPlan.isEmpty ? doneStepCount : planDoneCount
+            let fraction = min(1, CGFloat(done) / CGFloat(total))
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.06))
+                Capsule()
+                    .fill(LinearGradient(colors: [model.effectiveAccent.opacity(0.55),
+                                                  model.effectiveAccent],
+                                         startPoint: .leading, endPoint: .trailing))
+                    .frame(width: max(0, geo.size.width * fraction))
+                    .overlay(alignment: .trailing) {
+                        if done > 0 {
+                            Circle()
+                                .fill(Color.white.opacity(0.9))
+                                .frame(width: 3.2 * s, height: 3.2 * s)
+                                .shadow(color: model.effectiveAccent.opacity(0.8), radius: 3 * s)
+                        }
+                    }
+                    .animation(.spring(response: 0.5, dampingFraction: 0.78), value: fraction)
+            }
+        }
+        .frame(height: 2.6 * s)
+    }
+
+    private var planDoneCount: Int {
+        model.codingPlan.filter { $0.state == .done }.count
+    }
+
+    private func planRow(_ item: CodingPlanItem, index: Int) -> some View {
+        HStack(alignment: .top, spacing: 6 * s) {
+            planIcon(item.state)
+                .frame(width: 11 * s, height: 11 * s)
+
+            VStack(alignment: .leading, spacing: 1.5 * s) {
+                HStack(spacing: 3 * s) {
+                    Text(String(format: "%02d", index))
+                        .font(.system(size: 6.6 * s, weight: .semibold, design: .monospaced))
+                        .foregroundColor(.white.opacity(0.2))
+                    Text(item.title)
+                        .font(.system(size: 8.6 * s, weight: .medium))
+                        .foregroundColor(item.state == .running ? .white.opacity(0.95)
+                                         : item.state == .pending ? .white.opacity(0.62)
+                                         : .white.opacity(0.75))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text(planStatus(item.state))
+                    .font(.system(size: 7.2 * s))
+                    .foregroundColor(item.state == .running
+                                     ? model.effectiveAccent.opacity(0.8)
+                                     : .white.opacity(0.3))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 5 * s)
+        .background(
+            RoundedRectangle(cornerRadius: 6 * s, style: .continuous)
+                .fill(item.state == .running ? model.effectiveAccent.opacity(0.055) : .clear)
+        )
+    }
+
+    private func planStatus(_ state: CodingPlanItem.State) -> String {
+        switch state {
+        case .pending: return "等待执行"
+        case .running: return "正在执行"
+        case .done: return "已完成"
+        case .failed: return "失败"
+        case .skipped: return "未执行"
+        }
+    }
+
+    @ViewBuilder
+    private func planIcon(_ state: CodingPlanItem.State) -> some View {
+        switch state {
+        case .pending:
+            CodingSpinner(color: .white.opacity(0.35), size: 8 * s,
+                          lineWidth: 1.1 * s, running: false)
+        case .running:
+            CodingSpinner(color: model.effectiveAccent, size: 9 * s,
+                          lineWidth: 1.4 * s, running: true)
+        case .done:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 8.4 * s))
+                .foregroundColor(Color(red: 0.42, green: 0.84, blue: 0.58))
+                .symbolEffect(.bounce, value: state)
+        case .failed:
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 8.4 * s))
+                .foregroundColor(Color(red: 1, green: 0.48, blue: 0.45))
+        case .skipped:
+            Image(systemName: "circle.dashed")
+                .font(.system(size: 8 * s))
+                .foregroundColor(.white.opacity(0.22))
+        }
+    }
+
+    private var doneStepCount: Int {
+        model.codingSteps.filter { $0.state == .done }.count
+    }
+
+    private var thoughtText: String {
+        if !model.codingThought.isEmpty { return model.codingThought }
+        if model.chatBusy { return "模型正在生成思考…" }
+        return "这个模型没有返回思考内容。"
+    }
+
+    private func stepRow(_ step: CodingStep, last: Bool) -> some View {
+        HStack(alignment: .top, spacing: 6 * s) {
+            VStack(spacing: 2 * s) {
+                stepIcon(step.state)
+                if !last {
+                    Rectangle()
+                        .fill(Color.white.opacity(0.1))
+                        .frame(width: 1 * s)
+                        .frame(maxHeight: .infinity)
+                }
+            }
+            .frame(width: 11 * s)
+
+            VStack(alignment: .leading, spacing: 1.5 * s) {
+                Text(step.title)
+                    .font(.system(size: 8.7 * s, weight: .medium))
+                    .foregroundColor(step.state == .running
+                                     ? .white.opacity(0.9) : .white.opacity(0.68))
+                    .lineLimit(1)
+                if !step.detail.isEmpty {
+                    Text(step.detail)
+                        .font(.system(size: 7.5 * s))
+                        .foregroundColor(.white.opacity(0.34))
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.bottom, last ? 0 : 7 * s)
+
+            Spacer(minLength: 0)
+        }
+    }
+
+    @ViewBuilder
+    private func stepIcon(_ state: CodingStep.State) -> some View {
+        switch state {
+        case .running:
+            Circle()
+                .fill(model.effectiveAccent)
+                .frame(width: 6 * s, height: 6 * s)
+                .overlay(
+                    Circle()
+                        .stroke(model.effectiveAccent.opacity(0.35), lineWidth: 2 * s)
+                        .scaleEffect(1.8)
+                )
+                .padding(.top, 2 * s)
+        case .done:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 8 * s))
+                .foregroundColor(Color(red: 0.42, green: 0.84, blue: 0.58))
+                .padding(.top, 0.5 * s)
+        case .failed:
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 8 * s))
+                .foregroundColor(Color(red: 1, green: 0.48, blue: 0.45))
+                .padding(.top, 0.5 * s)
+        }
+    }
+
+    private var projectColumn: some View {
+        VStack(spacing: 7 * s) {
+            filesCard
+                .frame(maxHeight: .infinity)
+            runCard
+                .frame(height: 184 * s)
+        }
+    }
+
+    private var filesCard: some View {
+        auxCard {
+            HStack(spacing: 4 * s) {
+                Text("项目文件")
+                    .font(.system(size: 8.6 * s, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.64))
+                if !model.codingChangedFiles.isEmpty {
+                    Text("\(model.codingChangedFiles.count) 改动")
+                        .font(.system(size: 6.8 * s, weight: .semibold))
+                        .foregroundColor(Color(red: 0.45, green: 0.82, blue: 1.0))
+                        .padding(.horizontal, 4 * s)
+                        .padding(.vertical, 1.5 * s)
+                        .background(Capsule().fill(Color(red: 0.35, green: 0.7, blue: 1.0).opacity(0.12)))
+                }
+                Spacer(minLength: 2 * s)
+                Button { model.refreshCodingFiles() } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 7.5 * s, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.34))
+                }
+                .buttonStyle(.plain)
+                .help("刷新项目文件")
+            }
+            .padding(.bottom, 5 * s)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 1 * s) {
+                    if model.codingProjectFiles.isEmpty {
+                        Text("项目里还没有文件，或者这个目录读不了。")
+                            .font(.system(size: 8 * s))
+                            .foregroundColor(.white.opacity(0.3))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(model.codingProjectFiles) { file in
+                        fileRow(file)
+                    }
+                }
+                .padding(.bottom, 2 * s)
+            }
+        }
+    }
+
+    private func fileRow(_ file: CodingProjectFile) -> some View {
+        let changed = model.codingChangedFiles.contains(file.path)
+        return HStack(spacing: 3.5 * s) {
+            Image(systemName: file.isDir ? "folder.fill" : fileIcon(file.name))
+                .font(.system(size: 7.4 * s))
+                .foregroundColor(file.isDir
+                                 ? model.effectiveAccent.opacity(0.6)
+                                 : .white.opacity(0.3))
+                .frame(width: 10 * s)
+            Text(file.name)
+                .font(.system(size: 7.9 * s))
+                .foregroundColor(changed ? Color(red: 0.55, green: 0.86, blue: 1.0)
+                                 : .white.opacity(0.58))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            if changed {
+                Circle()
+                    .fill(Color(red: 0.42, green: 0.8, blue: 1.0))
+                    .frame(width: 3.5 * s, height: 3.5 * s)
+            }
+        }
+        .padding(.leading, CGFloat(file.depth) * 8 * s)
+        .frame(height: 17 * s)
+        .contentShape(Rectangle())
+    }
+
+    private func fileIcon(_ name: String) -> String {
+        let ext = (name as NSString).pathExtension.lowercased()
+        switch ext {
+        case "swift": return "chevron.left.forwardslash.chevron.right"
+        case "md", "txt": return "doc.text"
+        case "json", "yml", "yaml", "toml": return "curlybraces"
+        case "sh", "zsh": return "terminal"
+        case "png", "jpg", "jpeg", "gif", "webp": return "photo"
+        default: return "doc"
+        }
+    }
+
+    private var runCard: some View {
+        auxCard {
+            HStack(spacing: 4 * s) {
+                Text("运行")
+                    .font(.system(size: 8.6 * s, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.64))
+                if model.codingRunActive {
+                    Circle()
+                        .fill(model.effectiveAccent)
+                        .frame(width: 4.5 * s, height: 4.5 * s)
+                }
+                Spacer(minLength: 2 * s)
+                Text(model.codingRunActive ? "进行中" : "命令输出")
+                    .font(.system(size: 6.8 * s))
+                    .foregroundColor(.white.opacity(0.25))
+            }
+            .padding(.bottom, 5 * s)
+
+            if model.codingLastCommand.isEmpty {
+                Text("模型跑构建或测试时，命令和实时输出会出现在这里。")
+                    .font(.system(size: 8 * s))
+                    .foregroundColor(.white.opacity(0.3))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("$ \(model.codingLastCommand)")
+                    .font(.system(size: 7.9 * s, design: .monospaced))
+                    .foregroundColor(Color(red: 0.55, green: 0.9, blue: 0.66))
+                    .lineLimit(2)
+                    .padding(.bottom, 4 * s)
+
+                ScrollView {
+                    Text(model.codingLastRunOutput.isEmpty
+                         ? (model.codingRunActive ? "等待输出…" : "(no output)")
+                         : String(model.codingLastRunOutput.prefix(3000)))
+                        .font(.system(size: 7.3 * s, design: .monospaced))
+                        .foregroundColor(.white.opacity(0.42))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+
+    private func auxCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content()
+        }
+        .padding(8 * s)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous)
+                .fill(Tokens.S.sunken)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous)
+                .strokeBorder(Tokens.S.stroke, lineWidth: 0.6)
+        )
+    }
+
+    /// 非激活悬浮面板里，第一次点输入框经常只激活窗口、不落光标。
+    /// 进控制台、任务结束后主动把窗口设成 key，再把 FocusState 打到输入框。
+    private func grabKeyboard(after delay: Double) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            NSApp.activate(ignoringOtherApps: true)
+            if let w = NSApp.windows.first(where: { $0 is IslandWindow }) {
+                w.makeKeyAndOrderFront(nil)
+            }
+            inputFocused = true
         }
     }
 
@@ -92,9 +812,13 @@ struct CodingConsoleView: View {
 
             if !model.codingStatus.isEmpty {
                 HStack(spacing: 3 * s) {
-                    Circle()
-                        .fill(model.chatBusy ? model.effectiveAccent : Color.white.opacity(0.3))
-                        .frame(width: 4.5 * s, height: 4.5 * s)
+                    if model.chatBusy {
+                        CodingPulseDot(color: model.effectiveAccent, s: s)
+                    } else {
+                        Circle()
+                            .fill(Color.white.opacity(0.3))
+                            .frame(width: 4.5 * s, height: 4.5 * s)
+                    }
                     Text(model.codingStatus)
                         .font(.system(size: 8 * s, weight: .medium))
                         .foregroundColor(.white.opacity(0.55))
@@ -172,13 +896,32 @@ struct CodingConsoleView: View {
 
     // MARK: 日志
 
+    private var showsCenterLiveRow: Bool {
+        guard model.chatBusy, let last = model.codingTurns.last else { return false }
+        switch last.kind {
+        case .assistant, .code: return false
+        default: return true
+        }
+    }
+
     private var log: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 5 * s) {
                     if model.codingTurns.isEmpty { emptyState }
-                    ForEach(model.codingTurns) { entry in
-                        entryRow(entry).id(entry.id)
+                    ForEach(Array(model.codingTurns.enumerated()), id: \.element.id) { pair in
+                        entryRow(pair.element,
+                                 live: model.chatBusy && pair.offset == model.codingTurns.count - 1)
+                            .id(pair.element.id)
+                    }
+                    if showsCenterLiveRow {
+                        HStack(spacing: 4 * s) {
+                            CodingPulseDot(color: model.effectiveAccent, s: s)
+                            Text("模型正在生成，尚未完成…")
+                                .font(.system(size: 8.2 * s, weight: .medium))
+                                .foregroundColor(.white.opacity(0.38))
+                        }
+                        .padding(.vertical, 2 * s)
                     }
                     Color.clear.frame(height: 1).id("coding-bottom")
                 }
@@ -186,6 +929,11 @@ struct CodingConsoleView: View {
                 .padding(.vertical, 8 * s)
             }
             .onChange(of: model.codingTurns.count) { _, _ in
+                withAnimation(.easeOut(duration: 0.12)) {
+                    proxy.scrollTo("coding-bottom", anchor: .bottom)
+                }
+            }
+            .onChange(of: model.chatBusy) { _, _ in
                 withAnimation(.easeOut(duration: 0.12)) {
                     proxy.scrollTo("coding-bottom", anchor: .bottom)
                 }
@@ -224,7 +972,7 @@ struct CodingConsoleView: View {
     }
 
     @ViewBuilder
-    private func entryRow(_ entry: CodingEntry) -> some View {
+    private func entryRow(_ entry: CodingEntry, live: Bool = false) -> some View {
         switch entry.kind {
         case .user:
             HStack {
@@ -240,16 +988,21 @@ struct CodingConsoleView: View {
                     )
             }
         case .assistant:
-            Text(entry.text)
-                .font(.system(size: 9.5 * s))
-                .foregroundColor(.white.opacity(0.84))
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+            CodingTypingText(text: entry.text,
+                             startedAt: entry.time,
+                             s: s,
+                             font: .system(size: 9.5 * s),
+                             color: .white.opacity(0.84),
+                             lineSpacing: 0,
+                             live: live)
         case .system:
-            Text(entry.text)
-                .font(.system(size: 7.8 * s, weight: .medium))
-                .foregroundColor(.white.opacity(0.3))
-                .textSelection(.enabled)
+            HStack(spacing: 3 * s) {
+                Text(entry.text)
+                    .font(.system(size: 7.8 * s, weight: .medium))
+                    .foregroundColor(.white.opacity(0.3))
+                    .textSelection(.enabled)
+                if live { CodingPulseDot(color: model.effectiveAccent, s: s) }
+            }
         case .command:
             Text(entry.text)
                 .font(.system(size: 9 * s, design: .monospaced))
@@ -283,12 +1036,17 @@ struct CodingConsoleView: View {
             .background(
                 Capsule().fill(Color(red: 0.35, green: 0.7, blue: 1.0).opacity(0.10))
             )
+        case .code:
+            if let block = entry.code {
+                CodingCodeCard(block: block, s: s, live: live, startedAt: entry.time)
+            }
         case .error:
-            Text(entry.text)
-                .font(.system(size: 8.8 * s, weight: .medium))
-                .foregroundColor(Color(red: 1.0, green: 0.52, blue: 0.5))
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+            CodingTypingText(text: entry.text,
+                             startedAt: entry.time,
+                             s: s,
+                             font: .system(size: 8.8 * s, weight: .medium),
+                             color: Color(red: 1.0, green: 0.52, blue: 0.5),
+                             live: live)
         }
     }
 
@@ -305,6 +1063,7 @@ struct CodingConsoleView: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 10 * s, design: .monospaced))
                 .foregroundColor(.white.opacity(0.9))
+                .focused($inputFocused)
                 .padding(.vertical, 6 * s)
                 .overlay(alignment: .leading) {
                     if model.codingDraft.isEmpty {
@@ -314,11 +1073,16 @@ struct CodingConsoleView: View {
                             .allowsHitTesting(false)
                     }
                 }
-                .onSubmit { model.sendCodingConsolePrompt() }
+                .onSubmit {
+                    model.sendCodingConsolePrompt()
+                    grabKeyboard(after: 0.05)
+                }
+                .simultaneousGesture(TapGesture().onEnded { grabKeyboard(after: 0) })
                 .help("描述要改什么；模型会在当前项目里执行")
 
             Button {
                 model.sendCodingConsolePrompt()
+                grabKeyboard(after: 0.05)
             } label: {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 9.5 * s, weight: .bold))

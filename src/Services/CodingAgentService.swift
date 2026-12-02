@@ -27,9 +27,12 @@ final class CodingAgentService: ObservableObject {
 
     enum Event {
         case status(String)
+        case thought(String)
+        case plan([String])
+        case step(Int, String)      // 1-based 计划序号；0 表示让界面顺延到下一个未完成项
         case command(String)
         case output(String)
-        case file(String, String)
+        case file(String, String, String?, String)   // path, 动作, 改前, 改后
         case message(String)
         case failed(String)
         case finished
@@ -99,11 +102,16 @@ final class CodingAgentService: ObservableObject {
             try Task.checkCancellation()
             if step > 0 { onEvent(.status("思考中")) }
 
-            let raw = try await Self.request(config: config, messages: messages)
+            let reply = try await Self.request(config: config, messages: messages)
+            let raw = reply.content
+            if !reply.reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                onEvent(.thought(reply.reasoning))
+            }
             guard let action = Self.parseAction(raw) else {
+                try? raw.write(toFile: "/tmp/coding-last-raw.txt", atomically: true, encoding: .utf8)
                 parseFailures += 1
                 if parseFailures >= 2 {
-                    onEvent(.message(raw.trimmingCharacters(in: .whitespacesAndNewlines)))
+                    onEvent(.message("模型返回的格式无法解析，任务已停止。原始响应已保存到 /tmp/coding-last-raw.txt。"))
                     return
                 }
                 messages.append(["role": "assistant", "content": String(raw.prefix(4000))])
@@ -115,6 +123,16 @@ final class CodingAgentService: ObservableObject {
             }
 
             parseFailures = 0
+            if reply.reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let thought = action.json["thought"] as? String,
+               !thought.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                onEvent(.thought(thought))
+            }
+            if let plan = action.json["plan"] as? [String] {
+                let titles = plan.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                if !titles.isEmpty { onEvent(.plan(titles)) }
+            }
             let name = action.name
             if name == "finish" || name == "done" {
                 let summary = (action.json["summary"] as? String)
@@ -124,6 +142,8 @@ final class CodingAgentService: ObservableObject {
                 return
             }
 
+            let planStep = action.json["step"] as? Int ?? 0
+            onEvent(.step(planStep, "running"))
             onEvent(.status(Self.statusText(for: action)))
             let observation: String
             do {
@@ -133,6 +153,7 @@ final class CodingAgentService: ObservableObject {
             } catch {
                 observation = "ERROR: \(error.localizedDescription)"
             }
+            onEvent(.step(planStep, observation.hasPrefix("ERROR:") ? "failed" : "done"))
 
             messages.append(["role": "assistant", "content": String(raw.prefix(6000))])
             messages.append(["role": "user", "content": """
@@ -185,10 +206,11 @@ final class CodingAgentService: ObservableObject {
             let rel = action.json["path"] as? String ?? ""
             let content = action.json["content"] as? String ?? ""
             let url = try resolve(rel, in: workspace)
+            let before = try? String(contentsOf: url, encoding: .utf8)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
             try content.write(to: url, atomically: true, encoding: .utf8)
-            onEvent(.file(relativePath(url, root: workspace), "写入"))
+            onEvent(.file(relativePath(url, root: workspace), "写入", before, content))
             return "WROTE \(relativePath(url, root: workspace)) (\(content.count) chars)"
 
         case "replace", "edit":
@@ -196,13 +218,13 @@ final class CodingAgentService: ObservableObject {
             let old = action.json["old"] as? String ?? ""
             let new = action.json["new"] as? String ?? ""
             let url = try resolve(rel, in: workspace)
-            var text = try String(contentsOf: url, encoding: .utf8)
-            guard !old.isEmpty, text.contains(old) else {
+            let before = try String(contentsOf: url, encoding: .utf8)
+            guard !old.isEmpty, before.contains(old) else {
                 return "ERROR: old text not found in \(rel). Read the file again and copy the exact text."
             }
-            text = text.replacingOccurrences(of: old, with: new)
-            try text.write(to: url, atomically: true, encoding: .utf8)
-            onEvent(.file(relativePath(url, root: workspace), "修改"))
+            let after = before.replacingOccurrences(of: old, with: new)
+            try after.write(to: url, atomically: true, encoding: .utf8)
+            onEvent(.file(relativePath(url, root: workspace), "修改", before, after))
             return "PATCHED \(relativePath(url, root: workspace))"
 
         case "run", "shell", "command":
@@ -248,15 +270,83 @@ final class CodingAgentService: ObservableObject {
         guard let start = text.firstIndex(of: "{"),
               let end = text.lastIndex(of: "}") else { return nil }
         text = String(text[start...end])
+        text = repairJSONStrings(text)
         guard let data = text.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
-        let name = (object["action"] as? String)
+        // Gemma 等小模型常把动作套一层：{"action":{"type":"write", ...}, "plan":[...]}
+        var json = object
+        var name = (object["action"] as? String)
             ?? (object["tool"] as? String)
             ?? (object["name"] as? String)
+        if let nested = object["action"] as? [String: Any] {
+            name = (nested["type"] as? String)
+                ?? (nested["action"] as? String)
+                ?? (nested["name"] as? String)
+            for (key, value) in nested where json[key] == nil {
+                json[key] = value
+            }
+        }
         guard let name, !name.isEmpty else { return nil }
-        return Action(name: name.lowercased(), json: object)
+        return Action(name: name.lowercased(), json: json)
+    }
+
+    /// 小模型经常在 JSON 字符串里直接换行、或写出没转义的引号。
+    /// 这里按“字符串结束后的下一个非空白字符”判断闭合：只有 , } ] : 或结尾才算闭合，
+    /// 其余引号一律当作内容里的裸引号补上反斜杠。
+    static func repairJSONStrings(_ text: String) -> String {
+        let chars = Array(text)
+        var out = ""
+        var inString = false
+        var escaped = false
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if inString {
+                if escaped {
+                    out.append(c)
+                    escaped = false
+                    i += 1
+                    continue
+                }
+                if c == "\\" {
+                    out.append(c)
+                    escaped = true
+                    i += 1
+                    continue
+                }
+                if c == "\"" {
+                    var j = i + 1
+                    while j < chars.count, chars[j].isWhitespace { j += 1 }
+                    let next: Character? = j < chars.count ? chars[j] : nil
+                    if next == nil || next == "," || next == "}" || next == "]" || next == ":" {
+                        out.append(c)
+                        inString = false
+                    } else {
+                        out.append("\\\"")
+                    }
+                    i += 1
+                    continue
+                }
+                switch c {
+                case "\n": out.append(contentsOf: "\\n")
+                case "\r": out.append(contentsOf: "\\r")
+                case "\t": out.append(contentsOf: "\\t")
+                default:
+                    if let scalar = c.unicodeScalars.first, scalar.value < 0x20 {
+                        out.append(contentsOf: String(format: "\\u%04x", scalar.value))
+                    } else {
+                        out.append(c)
+                    }
+                }
+            } else {
+                if c == "\"" { inString = true }
+                out.append(c)
+            }
+            i += 1
+        }
+        return out
     }
 
     private static func statusText(for action: Action) -> String {
@@ -285,6 +375,21 @@ final class CodingAgentService: ObservableObject {
         {"action":"replace","path":"relative/file","old":"exact old text","new":"new text"}
         {"action":"run","command":"shell command"}
         {"action":"finish","summary":"short summary of what changed"}
+
+        You may add fields "thought", "plan" and "step" to any action.
+        "thought" is shown verbatim in the side panel: write your FULL reasoning there,
+        not a one-line summary. Explain what you know, what you will do next, and why.
+        Put the plan in that thought in plain language. Do not hide or abbreviate it.
+        "plan" is an ordered array of 3-6 short execution steps for this task. Send it
+        on the first action. "step" is the 1-based index of the plan item this action
+        executes. The app marks it done after the action succeeds.
+        Example:
+        {"action":"read","path":"README.md","step":1,
+         "plan":["读取 README，确认标题行","把标题改成 Hello Island","复核改动"],
+         "thought":"先读 README，确认标题在第 1 行。\n计划：1. 读取并确认；2. 只改标题这一行；3. 再读一遍确认没有动到 hello。\n现在执行第 1 步。"}
+
+        When you write or replace a file, the app also shows the real new code in the
+        main conversation, so make "content"/"new" the complete code you intend.
 
         Rules:
         - Paths are relative to the workspace. Never use absolute paths or "..".
@@ -412,10 +517,19 @@ final class CodingAgentService: ObservableObject {
         struct Choice: Decodable { let message: InMessage? }
         let choices: [Choice]
     }
-    private struct InMessage: Decodable { let content: String? }
+    private struct InMessage: Decodable {
+        let content: String?
+        let reasoning: String?
+        let reasoning_content: String?
+    }
+
+    private struct ModelReply {
+        let content: String
+        let reasoning: String
+    }
 
     private static func request(config: CodingModelConfig,
-                                messages: [[String: String]]) async throws -> String {
+                                messages: [[String: String]]) async throws -> ModelReply {
         guard let url = endpoint(config.baseURL) else { throw CodingError.badURL }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -437,11 +551,13 @@ final class CodingAgentService: ObservableObject {
             throw CodingError.http(code, String(body.prefix(300)))
         }
         guard let decoded = try? JSONDecoder().decode(Response.self, from: data),
-              let content = decoded.choices.first?.message?.content,
+              let message = decoded.choices.first?.message,
+              let content = message.content,
               !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw CodingError.empty
         }
-        return content
+        let reasoning = message.reasoning ?? message.reasoning_content ?? ""
+        return ModelReply(content: content, reasoning: reasoning)
     }
 
     private static func endpoint(_ base: String) -> URL? {

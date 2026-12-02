@@ -92,8 +92,8 @@ enum PanelMetrics {
     enum Content {
         static let launcher: CGFloat = 387
         static let chat: CGFloat = 353
-        /// 代码控制台：比聊天面板高一截，留出命令时间线和输入行
-        static let coding: CGFloat = 520
+        /// 代码控制台：三栏布局，主对话在中间，左右各留一条辅助栏
+        static let coding: CGFloat = 680
         static let files: CGFloat = 275
         static let todo: CGFloat = 295
         static let notes: CGFloat = 295
@@ -512,6 +512,22 @@ final class IslandModel: ObservableObject {
     @Published var codingStatus = ""
     /// 控制台里的对话 / 命令 / 文件变更
     @Published var codingTurns: [CodingEntry] = []
+    /// 左侧执行进度
+    @Published var codingSteps: [CodingStep] = []
+    /// 模型先给出的执行计划；有它时左栏优先显示真实计划
+    @Published var codingPlan: [CodingPlanItem] = []
+    private var codingPlanCursor = 0
+    /// 左侧模型说明 / 思考
+    @Published var codingThought = ""
+    @Published var codingThoughtStartedAt = Date()
+    /// 右侧项目文件树与改动
+    @Published var codingProjectFiles: [CodingProjectFile] = []
+    @Published var codingChangedFiles: Set<String> = []
+    /// 右侧运行区
+    @Published var codingLastCommand = ""
+    @Published var codingLastRunOutput = ""
+    @Published var codingRunActive = false
+    private var codingAwaitingRunOutput = false
     @Published var codingDraft = ""
     @Published var codingModelMenu = false
     @Published var codingKeyEditor = false
@@ -1418,8 +1434,8 @@ final class IslandModel: ObservableObject {
                 h = PanelMetrics.height(PanelMetrics.Content.launcher)   // 452
             case .chat:
                 if codingMode {
-                    w = base + 286      // 690
-                    h = PanelMetrics.height(PanelMetrics.Content.coding) // 585
+                    w = base + 680      // 三栏控制台：中间主对话 + 左右辅助栏
+                    h = PanelMetrics.height(PanelMetrics.Content.coding)
                 } else {
                     w = base + 116      // 520
                     h = PanelMetrics.height(PanelMetrics.Content.chat)   // 418
@@ -1855,6 +1871,13 @@ final class IslandModel: ObservableObject {
         codexWorkspace = target
         UserDefaults.standard.set(target, forKey: "codex.workspace")
         if changed { codingTurns.removeAll() }
+        codingSteps.removeAll()
+        codingThought = ""
+        codingChangedFiles.removeAll()
+        codingLastCommand = ""
+        codingLastRunOutput = ""
+        codingRunActive = false
+        refreshCodingFiles()
         codingSetup = false
         codingSetupError = nil
         withAnimation(Self.quick) {
@@ -1989,6 +2012,7 @@ final class IslandModel: ObservableObject {
         pinned = true
         chatBusy = true
         codingStatus = "连接 \(config.model)"
+        resetCodingProgress(task: text)
         codingTurns.append(.init(kind: .user, text: text))
         codingTurns.append(.init(kind: .system, text: "模型：\(config.displayName) · 目录：\(codexWorkspaceName)"))
 
@@ -1998,30 +2022,258 @@ final class IslandModel: ObservableObject {
             switch event {
             case .status(let s):
                 self.codingStatus = s
+                if s == "思考中" {
+                    self.noteRunningCodingStep("模型正在决定下一步")
+                } else if s == "已停止" {
+                    self.finishRunningCodingSteps(failed: true)
+                    self.finishPlan(failed: true)
+                    if self.codingPlan.isEmpty {
+                        self.appendCodingStep("已停止", detail: "任务被手动停止", state: .failed)
+                    }
+                } else {
+                    self.noteRunningCodingStep(s)
+                }
+            case .thought(let thought):
+                let trimmed = thought.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    if self.codingThought.isEmpty {
+                        self.codingThought = trimmed
+                        self.codingThoughtStartedAt = Date()
+                    } else if !self.codingThought.contains(trimmed) {
+                        let oldCount = self.codingThought.count
+                        self.codingThoughtStartedAt = Date().addingTimeInterval(-Double(oldCount) / 240.0)
+                        self.codingThought += "\n\n—— 下一步 ——\n" + trimmed
+                    }
+                }
+                self.noteRunningCodingStep(thought)
+            case .plan(let titles):
+                self.applyCodingPlan(titles)
+            case .step(let index, let phase):
+                self.updatePlanStep(index, phase: phase)
             case .command(let cmd):
                 self.appendCoding(.command, "$ \(cmd)")
                 self.codingStatus = "执行命令"
+                self.codingLastCommand = cmd
+                self.codingLastRunOutput = ""
+                self.codingRunActive = true
+                self.codingAwaitingRunOutput = true
+                if self.codingPlan.isEmpty {
+                    self.appendCodingStep("运行命令", detail: cmd, state: .running)
+                }
             case .output(let output):
                 self.appendCoding(.output, output)
-            case .file(let path, let action):
+                if self.codingAwaitingRunOutput {
+                    self.codingLastRunOutput = output
+                    self.codingAwaitingRunOutput = false
+                    self.codingRunActive = false
+                    self.finishRunningCodingSteps()
+                }
+            case .file(let path, let action, let before, let after):
                 self.appendCoding(.file, "\(action) \(path)")
+                self.appendCoding(.code, "", code: .init(path: path, action: action,
+                                                         before: before, after: after))
                 self.codingStatus = "改文件"
+                self.codingChangedFiles.insert(path)
+                if self.codingPlan.isEmpty {
+                    self.appendCodingStep("\(action)文件", detail: path, state: .done)
+                }
+                self.refreshCodingFiles()
             case .message(let message):
                 self.appendCoding(.assistant, message)
                 self.codingStatus = "完成"
+                self.finishRunningCodingSteps()
+                // finish 的总结就是计划里的“报告结果”这一步；把它标成完成，而不是未执行。
+                if !self.codingPlan.contains(where: { $0.state == .failed }),
+                   let lastPending = self.codingPlan.lastIndex(where: { $0.state == .pending || $0.state == .running }) {
+                    self.codingPlan[lastPending].state = .done
+                }
+                self.finishPlan(failed: false)
+                // 不把模型总结原样当成步骤文案：模型可能声称写了文件，但实际没有触发 write。
+                if self.codingPlan.isEmpty {
+                    let changed = self.codingChangedFiles.count
+                    self.appendCodingStep("完成",
+                                          detail: changed > 0 ? "本轮改动 \(changed) 个文件"
+                                                              : "本轮完成，未改动文件",
+                                          state: .done)
+                }
+                if self.codingThought.isEmpty {
+                    self.codingThought = "模型没有提供逐步说明，结果见中间对话。"
+                    self.codingThoughtStartedAt = Date()
+                }
             case .failed(let reason):
                 self.appendCoding(.error, reason)
                 self.codingStatus = "出错了"
+                self.finishRunningCodingSteps(failed: true)
+                self.finishPlan(failed: true)
+                if self.codingPlan.isEmpty {
+                    self.appendCodingStep("失败", detail: reason, state: .failed)
+                }
+                if self.codingThought.isEmpty {
+                    self.codingThought = reason
+                    self.codingThoughtStartedAt = Date()
+                } else {
+                    let oldCount = self.codingThought.count
+                    self.codingThoughtStartedAt = Date().addingTimeInterval(-Double(oldCount) / 240.0)
+                    self.codingThought += "\n\n[错误] \(reason)"
+                }
             case .finished:
                 self.chatBusy = false
+                self.codingRunActive = false
+                self.codingAwaitingRunOutput = false
                 if self.codingStatus != "出错了" { self.codingStatus = "空闲" }
+                self.finishRunningCodingSteps()
             }
         }
     }
 
-    private func appendCoding(_ kind: CodingEntry.Kind, _ text: String) {
-        codingTurns.append(.init(kind: kind, text: text))
+    private func appendCoding(_ kind: CodingEntry.Kind, _ text: String,
+                              code: CodingCodeBlock? = nil) {
+        codingTurns.append(.init(kind: kind, text: text, code: code))
         if codingTurns.count > 120 { codingTurns.removeFirst(codingTurns.count - 120) }
+    }
+
+    // MARK: 控制台左右栏
+
+    private func resetCodingProgress(task: String) {
+        codingSteps = [.init(title: "理解任务",
+                             detail: String(task.prefix(90)),
+                             state: .running)]
+        codingPlan = []
+        codingPlanCursor = 0
+        codingThought = ""
+        codingThoughtStartedAt = Date()
+        codingLastCommand = ""
+        codingLastRunOutput = ""
+        codingRunActive = false
+        codingAwaitingRunOutput = false
+        codingChangedFiles.removeAll()
+        refreshCodingFiles()
+    }
+
+    /// 模型在 thought 里写好计划后，用 plan 数组发过来。
+    /// 一个任务只认第一份计划：后面模型再发新计划也不改，避免步骤序号和状态错位。
+    private func applyCodingPlan(_ titles: [String]) {
+        guard codingPlan.isEmpty else { return }
+        let normalized = titles.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !normalized.isEmpty else { return }
+        codingPlan = normalized.map { .init(title: $0) }
+        codingPlanCursor = 0
+    }
+
+    /// index 从 1 开始；0 表示让界面顺延到下一个未完成项。
+    private func updatePlanStep(_ index: Int, phase: String) {
+        guard !codingPlan.isEmpty else { return }
+        var target: Int?
+        if index >= 1 && index <= codingPlan.count {
+            target = index - 1
+        } else if index == 0 {
+            switch phase {
+            case "running":
+                target = codingPlan.indices.first {
+                    $0 >= codingPlanCursor && codingPlan[$0].state == .pending
+                } ?? codingPlan.indices.first { codingPlan[$0].state == .pending }
+            case "done", "failed":
+                target = codingPlan.indices.last { codingPlan[$0].state == .running }
+            default:
+                break
+            }
+        }
+        guard let i = target, codingPlan.indices.contains(i) else { return }
+
+        switch phase {
+        case "running":
+            for j in codingPlan.indices where codingPlan[j].state == .running && j != i {
+                codingPlan[j].state = .done
+            }
+            codingPlan[i].state = .running
+            codingPlan[i].detail = ""
+            codingPlanCursor = i
+        case "done":
+            if codingPlan[i].state != .skipped { codingPlan[i].state = .done }
+            codingPlanCursor = min(i + 1, codingPlan.count)
+        case "failed":
+            codingPlan[i].state = .failed
+            codingPlanCursor = min(i + 1, codingPlan.count)
+        default:
+            break
+        }
+    }
+
+    /// 任务结束时：正在跑的收尾；没跑的停止转圈，标记为未执行，不伪造对勾。
+    private func finishPlan(failed: Bool) {
+        for i in codingPlan.indices {
+            switch codingPlan[i].state {
+            case .running:
+                codingPlan[i].state = failed ? .failed : .done
+            case .pending:
+                codingPlan[i].state = .skipped
+            case .done, .failed, .skipped:
+                break
+            }
+        }
+    }
+
+    private func appendCodingStep(_ title: String, detail: String, state: CodingStep.State) {
+        codingSteps.append(.init(title: title, detail: detail, state: state))
+        if codingSteps.count > 12 { codingSteps.removeFirst(codingSteps.count - 12) }
+    }
+
+    private func finishRunningCodingSteps(failed: Bool = false) {
+        let placeholders: Set<String> = ["模型正在决定下一步", "思考中", "准备中", "执行命令", "改文件"]
+        for i in codingSteps.indices where codingSteps[i].state == .running {
+            codingSteps[i].state = failed ? .failed : .done
+            if failed {
+                if codingSteps[i].detail.isEmpty { codingSteps[i].detail = "失败" }
+            } else if placeholders.contains(codingSteps[i].detail) {
+                codingSteps[i].detail = "已完成"
+            }
+        }
+    }
+
+    private func noteRunningCodingStep(_ detail: String) {
+        guard let i = codingSteps.lastIndex(where: { $0.state == .running }) else { return }
+        codingSteps[i].detail = detail
+    }
+
+    func refreshCodingFiles() {
+        guard codexWorkspaceIsValid else {
+            codingProjectFiles = []
+            return
+        }
+        let root = URL(fileURLWithPath: codexWorkspace).standardizedFileURL
+        let skip: Set<String> = [".git", ".build", ".swiftpm", "node_modules", "Library",
+                                 "DerivedData", ".next", "dist", "build", ".venv", "__pycache__"]
+        var rows: [CodingProjectFile] = []
+        let limit = 260
+
+        func walk(_ dir: URL, depth: Int) {
+            guard rows.count < limit, depth <= 3 else { return }
+            let items = (try? FileManager.default.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles])) ?? []
+            let sorted = items.sorted { a, b in
+                let ad = (try? a.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                let bd = (try? b.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                if ad != bd { return ad && !bd }
+                return a.lastPathComponent.localizedStandardCompare(b.lastPathComponent) == .orderedAscending
+            }
+            for item in sorted {
+                guard rows.count < limit else { break }
+                let name = item.lastPathComponent
+                if skip.contains(name) { continue }
+                let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                var rel = item.standardizedFileURL.path
+                let base = root.path.hasSuffix("/") ? root.path : root.path + "/"
+                if rel.hasPrefix(base) { rel = String(rel.dropFirst(base.count)) }
+                rows.append(.init(path: rel, name: name, depth: depth, isDir: isDir))
+                if isDir { walk(item, depth: depth + 1) }
+            }
+        }
+
+        walk(root, depth: 0)
+        codingProjectFiles = rows
     }
 
     /// 兼容旧聊天入口：编码模式下也把话交给控制台

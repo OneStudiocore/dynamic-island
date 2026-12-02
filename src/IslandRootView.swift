@@ -51,11 +51,18 @@ struct IslandRootView: View {
         // 收起态悬停给一个极轻微的放大反馈，让用户知道“这里有反应、可以点”
         .scaleEffect(!model.expanded && model.hovered ? 1.03 : 1.0)
         .animation(.spring(response: 0.34, dampingFraction: 0.72), value: model.hovered)
-        .onTapGesture { if !model.expanded { model.toggleExpanded() } }
-        .accessibilityElement(children: .ignore)
+        // 只在收起态铺一层点击层。展开后这层必须消失，否则会抢走输入框/按钮的第一下点击。
+        .overlay {
+            if !model.expanded {
+                Color.clear
+                    .contentShape(shape)
+                    .onTapGesture { model.toggleExpanded() }
+            }
+        }
+        .accessibilityElement(children: model.expanded ? .contain : .ignore)
         .accessibilityLabel(L("灵动岛"))
         .accessibilityHint("点一下展开，再点收起")
-        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(model.expanded ? AccessibilityTraits() : .isButton)
         .overlay(alignment: .bottomTrailing) {
             // 锁头浮在面板右下角外侧（在 clipShape 之外，不会被圆角裁切）
             if model.expanded && !model.snapshotHideLock {

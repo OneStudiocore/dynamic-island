@@ -17,7 +17,10 @@ final class IslandWindow: NSPanel {
         isMovableByWindowBackground = false
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
-        becomesKeyOnlyIfNeeded = true
+        // 输入框要能在不激活整个 App 的情况下拿到键盘焦点。
+        // 之前 becomesKeyOnlyIfNeeded = true，第一次点输入框只会把面板点亮，
+        // click 被吞掉，表现就是「点不进去、打不了字」。
+        becomesKeyOnlyIfNeeded = false
         acceptsMouseMovedEvents = true
         ignoresMouseEvents = false
         animationBehavior = .none
@@ -25,6 +28,16 @@ final class IslandWindow: NSPanel {
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    /// 第一次点进来就先成为 key window，再派发点击。
+    /// 否则非激活的悬浮面板会把这一下只当成“唤醒”，输入框拿不到第一响应者。
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown {
+            if !isKeyWindow { makeKey() }
+            if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+        }
+        super.sendEvent(event)
+    }
 }
 
 /// 只让「岛」本身接收鼠标事件，窗口透明区域全部穿透到桌面/菜单栏
@@ -43,6 +56,9 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
 
     private var trackingAreaRef: NSTrackingArea?
     private var inside = false
+
+    /// 岛是常驻悬浮面板，用户点进来就是要操作；第一下鼠标不能只用来激活窗口。
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
