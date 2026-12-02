@@ -81,7 +81,7 @@ enum SnapshotMode {
         scenes.append(("08", "音量 HUD", render(model)))
 
         // 9. 实时活动
-        model.transient = .live(LiveEvent(kind: .charging, title: L("正在充电"), detail: "68%", symbol: "bolt.fill"))
+        model.transient = .live(LiveEvent(kind: .charging, title: L("正在充电"), detail: "68%", symbol: "bolt.fill", batteryPercent: 68))
         scenes.append(("09", "实时活动 · 充电", render(model)))
 
         // 10. 扩展弹的提示（宽度跟着文案走）
@@ -97,7 +97,7 @@ enum SnapshotMode {
         model.forceNotchMode = false
         model.topCutout = 32
         model.notchWidth = 185
-        model.transient = .live(LiveEvent(kind: .charging, title: L("正在充电"), detail: "68%", symbol: "bolt.fill"))
+        model.transient = .live(LiveEvent(kind: .charging, title: L("正在充电"), detail: "68%", symbol: "bolt.fill", batteryPercent: 68))
         scenes.append(("11", "刘海 14\" · 实时活动让开相机", render(model)))
         model.transient = .live(LiveEvent(kind: .extensionEvent,
                                           title: L("整点报时"), detail: "14 点整",
@@ -111,14 +111,14 @@ enum SnapshotMode {
         model.topCutout = 0
         model.notchWidth = 0
 
-        model.transient = .live(LiveEvent(kind: .lowPower, title: L("低电量模式"), detail: L("已开启"), symbol: "battery.50"))
+        model.transient = .live(LiveEvent(kind: .lowPower, title: L("低电量模式"), detail: L("已开启"), symbol: "battery.50", batteryPercent: 18))
         scenes.append(("13", "低电量模式", render(model)))
 
-        model.transient = .live(LiveEvent(kind: .batteryLow, title: L("电量不足"), detail: "剩余 18%", symbol: "battery.25"))
+        model.transient = .live(LiveEvent(kind: .batteryLow, title: L("电量不足"), detail: "剩余 18%", symbol: "battery.25", batteryPercent: 18))
         scenes.append(("14", "电量不足", render(model)))
 
         model.transient = .live(LiveEvent(kind: .batteryUnplugged, title: L("已断开电源"), detail: "68%",
-                                          symbol: "powerplug.fill", brightness: 62))
+                                          symbol: "powerplug.fill", brightness: 62, batteryPercent: 68))
         scenes.append(("15", "拔电 · 亮度 / 电量", render(model)))
 
         model.transient = .live(LiveEvent(kind: .bluetoothOn, title: "AirPods Pro", detail: L("已连接"),

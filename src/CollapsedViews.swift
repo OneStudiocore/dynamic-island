@@ -36,6 +36,12 @@ struct NotchLeadingBadge: View {
                 case .live(let event):
                     if event.kind == .bluetoothOn || event.kind == .bluetoothOff {
                         BluetoothMark(color: liveTint(event.kind, accent: model.effectiveAccent), size: 11 * s)
+                    } else if isBatteryKind(event.kind) {
+                        BatteryGlyph(percent: event.batteryPercent ?? 100,
+                                     style: event.kind == .charging ? .charging : .normal,
+                                     height: 10 * s,
+                                     showsPercent: false,
+                                     tintOverride: liveTint(event.kind, accent: model.effectiveAccent))
                     } else {
                         Image(systemName: event.symbol)
                             .font(.system(size: 11 * s, weight: .semibold))
@@ -67,6 +73,15 @@ struct NotchLeadingBadge: View {
         if model.volume < 0.33 { return "speaker.wave.1.fill" }
         if model.volume < 0.66 { return "speaker.wave.2.fill" }
         return "speaker.wave.3.fill"
+    }
+
+    private func isBatteryKind(_ kind: LiveEvent.Kind) -> Bool {
+        switch kind {
+        case .charging, .batteryFull, .batteryLow, .batteryUnplugged, .lowPower:
+            return true
+        default:
+            return false
+        }
     }
 }
 
@@ -152,80 +167,117 @@ struct LiveActivityPill: View {
 
     var body: some View {
         HStack(spacing: 9 * s) {
-            if !model.isNotchSplit {
-                ZStack {
-                    Circle()
-                        .fill(tint.opacity(0.16))
-                        .frame(width: 20 * s, height: 20 * s)
-                    if event.kind == .bluetoothOn || event.kind == .bluetoothOff {
-                        BluetoothMark(color: tint, size: 11 * s)
-                    } else {
-                        Image(systemName: event.symbol)
-                            .font(.system(size: 10.5 * s, weight: .semibold))
-                            .foregroundColor(tint)
-                    }
-                }
-            }
-
             switch event.kind {
+            case .charging, .batteryFull, .batteryLow, .lowPower:
+                batteryLayout
             case .batteryUnplugged:
                 unpluggedMetrics
             default:
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: 6 * s) {
-                        Text(event.title)
-                            .font(.system(size: 11 * s, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.92))
-                            .lineLimit(1)
-                        if !event.detail.isEmpty {
-                            Text(event.detail)
-                                .font(.system(size: 10 * s, weight: .medium))
-                                .foregroundColor(.white.opacity(0.42))
-                                .lineLimit(1)
-                        }
-                    }
-                }
+                leadingBadge
+                textLayout
+                Spacer(minLength: 0)
             }
-
-            Spacer(minLength: 0)
         }
-        .padding(.leading, 10 * s)
-        .padding(.trailing, 10 * s)
+        .padding(.horizontal, 10 * s)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// 拔电：只报两个当下最该看的数——亮度和电量
+    /// 普通事件：圆形底 + 符号
+    @ViewBuilder private var leadingBadge: some View {
+        if !model.isNotchSplit {
+            ZStack {
+                Circle()
+                    .fill(tint.opacity(0.16))
+                    .frame(width: 20 * s, height: 20 * s)
+                if event.kind == .bluetoothOn || event.kind == .bluetoothOff {
+                    BluetoothMark(color: tint, size: 11 * s)
+                } else {
+                    Image(systemName: event.symbol)
+                        .font(.system(size: 10.5 * s, weight: .semibold))
+                        .foregroundColor(tint)
+                }
+            }
+        }
+    }
+
+    private var textLayout: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6 * s) {
+                Text(event.title)
+                    .font(.system(size: 11 * s, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.92))
+                    .lineLimit(1)
+                if !event.detail.isEmpty {
+                    Text(event.detail)
+                        .font(.system(size: 10 * s, weight: .medium))
+                        .foregroundColor(.white.opacity(0.42))
+                        .lineLimit(1)
+                }
+            }
+        }
+    }
+
+    /// 电池类事件：iPhone 式左文右图标，数字用系统字体
+    private var batteryLayout: some View {
+        HStack(spacing: 8 * s) {
+            VStack(alignment: .leading, spacing: 0.5 * s) {
+                Text(event.title)
+                    .font(.system(size: 11 * s, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.94))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                if !event.detail.isEmpty {
+                    Text(event.detail)
+                        .font(.system(size: 9.5 * s, weight: .medium))
+                        .foregroundColor(.white.opacity(0.40))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+            Spacer(minLength: 2 * s)
+            batteryAccessory
+        }
+    }
+
+    @ViewBuilder private var batteryAccessory: some View {
+        switch event.kind {
+        case .lowPower:
+            // 黄底黑电池，照 iOS 26 低电量模式弹窗
+            BatteryGlyph(percent: batteryPercent, style: .lowPower, height: 11 * s, showsPercent: false)
+                .padding(.horizontal, 6 * s)
+                .padding(.vertical, 3.5 * s)
+                .background(Capsule().fill(tint))
+        case .batteryLow:
+            BatteryGlyph(percent: batteryPercent, style: .low, height: 16 * s, showsPercent: false, pulsing: true)
+        case .charging:
+            BatteryGlyph(percent: batteryPercent, style: .charging, height: 16 * s, showsPercent: false)
+        default:
+            BatteryGlyph(percent: batteryPercent, style: .charging, height: 15 * s)
+        }
+    }
+
+    /// 拔电：亮度 + iPhone 式电池（数字内嵌）
     private var unpluggedMetrics: some View {
         HStack(spacing: 8 * s) {
-            metric("sun.max.fill", value: event.brightness.map { "\($0)%" } ?? "--")
+            HStack(spacing: 4 * s) {
+                Image(systemName: "sun.max.fill")
+                    .font(.system(size: 10.5 * s, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.85))
+                Text(event.brightness.map { "\($0)%" } ?? "--")
+                    .font(.system(size: 11.5 * s, weight: .semibold).monospacedDigit())
+                    .foregroundColor(.white.opacity(0.92))
+                    .lineLimit(1)
+            }
             Rectangle()
                 .fill(Color.white.opacity(0.12))
                 .frame(width: 1, height: 12 * s)
-            metric(batterySymbol, value: event.detail)
+            BatteryGlyph(percent: batteryPercent, style: .normal, height: 14 * s)
         }
     }
 
-    private func metric(_ symbol: String, value: String) -> some View {
-        HStack(spacing: 4 * s) {
-            Image(systemName: symbol)
-                .font(.system(size: 10.5 * s, weight: .semibold))
-                .foregroundColor(tint)
-            Text(value)
-                .font(.system(size: 11.5 * s, weight: .semibold, design: .rounded).monospacedDigit())
-                .foregroundColor(.white.opacity(0.92))
-                .lineLimit(1)
-        }
-    }
-
-    private var batterySymbol: String {
-        let percent = Int(event.detail.filter(\.isNumber)) ?? 100
-        switch percent {
-        case ..<13: return "battery.0"
-        case ..<38: return "battery.25"
-        case ..<63: return "battery.50"
-        case ..<88: return "battery.75"
-        default: return "battery.100"
-        }
+    private var batteryPercent: Int {
+        if let p = event.batteryPercent { return p }
+        return Int(event.detail.filter(\.isNumber)) ?? 100
     }
 }
 

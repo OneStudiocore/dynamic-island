@@ -27,6 +27,8 @@ struct LiveEvent: Equatable {
     var symbol: String
     /// 拔电那一刻的屏幕亮度（0–100），只有 .batteryUnplugged 会带
     var brightness: Int? = nil
+    /// 事件发生时的电量，电池类图标按真实电量画填充
+    var batteryPercent: Int? = nil
 }
 
 // MARK: - 系统状态轮询
@@ -98,13 +100,14 @@ final class LiveActivityCenter {
         // 插上 / 拔掉电源
         if let ext = lastExternal, ext != b.external {
             if b.external {
-                emit(.charging, L("正在充电"), "\(b.percent)%", "bolt.fill")
+                emit(.charging, L("正在充电"), "\(b.percent)%", "bolt.fill", batteryPercent: b.percent)
             } else {
                 let event = LiveEvent(kind: .batteryUnplugged,
                                       title: L("已断开电源"),
                                       detail: "\(b.percent)%",
                                       symbol: "powerplug.fill",
-                                      brightness: Self.screenBrightness())
+                                      brightness: Self.screenBrightness(),
+                                      batteryPercent: b.percent)
                 emit(event)
             }
             return
@@ -112,13 +115,13 @@ final class LiveActivityCenter {
 
         // 充满
         if b.charging, b.full, lastPercent != 100 {
-            emit(.batteryFull, L("已充满"), "100%", "battery.100.bolt")
+            emit(.batteryFull, L("已充满"), "100%", "battery.100.bolt", batteryPercent: 100)
             return
         }
 
         // 电量低（只在跨过 20% 那一刻提示一次）
         if !b.charging, let prev = lastPercent, prev > 20, b.percent <= 20 {
-            emit(.batteryLow, L("电量不足"), "剩余 \(b.percent)%", "battery.25")
+            emit(.batteryLow, L("电量不足"), "剩余 \(b.percent)%", "battery.25", batteryPercent: b.percent)
         }
     }
 
@@ -151,7 +154,8 @@ final class LiveActivityCenter {
         let now = ProcessInfo.processInfo.isLowPowerModeEnabled
         defer { lastLowPower = now }
         guard let prev = lastLowPower, prev != now else { return }
-        emit(.lowPower, L("低电量模式"), now ? L("已开启") : L("已关闭"), "battery.50")
+        emit(.lowPower, L("低电量模式"), now ? L("已开启") : L("已关闭"), "battery.50",
+             batteryPercent: Self.battery()?.percent)
     }
 
     // MARK: 蓝牙
@@ -252,8 +256,8 @@ final class LiveActivityCenter {
 
     // MARK: 派发
 
-    private func emit(_ kind: LiveEvent.Kind, _ title: String, _ detail: String, _ symbol: String) {
-        emit(LiveEvent(kind: kind, title: title, detail: detail, symbol: symbol))
+    private func emit(_ kind: LiveEvent.Kind, _ title: String, _ detail: String, _ symbol: String, batteryPercent: Int? = nil) {
+        emit(LiveEvent(kind: kind, title: title, detail: detail, symbol: symbol, batteryPercent: batteryPercent))
     }
 
     private func emit(_ event: LiveEvent) {

@@ -2577,7 +2577,11 @@ final class IslandModel: ObservableObject {
             guard let self else { return }
             guard self.liveEnabled(event.kind) else { return }
             guard !self.inQuietHours else { return }
-            self.showTransient(.live(event), duration: max(2.2, self.hudDuration + 0.6))
+            let base = max(2.2, self.hudDuration + 0.6)
+            // 电池类要留够时间看脉冲/电量变化
+            let batteryLive: Set<LiveEvent.Kind> = [.charging, .batteryFull, .batteryLow, .lowPower]
+            let duration = batteryLive.contains(event.kind) ? max(6.0, base) : base
+            self.showTransient(.live(event), duration: duration)
         }
         liveCenter.start()
 

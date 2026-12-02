@@ -117,6 +117,114 @@ struct BluetoothMark: View {
     }
 }
 
+// MARK: - iPhone 风格电池（描边 + 电量填充 + 数字内嵌 + 充电闪电）
+
+enum BatteryGlyphStyle {
+    case normal
+    case charging
+    case low
+    case lowPower
+}
+
+struct BatteryGlyph: View {
+    var percent: Int
+    var style: BatteryGlyphStyle = .normal
+    var height: CGFloat
+    var showsPercent: Bool = true
+    /// 低电量时的红色雷达脉冲（照 iOS 26 灵动岛 20% 警告）
+    var pulsing: Bool = false
+    var tintOverride: Color? = nil
+
+    private var tint: Color {
+        if let tintOverride { return tintOverride }
+        switch style {
+        case .normal:   return .white
+        case .charging: return Color(red: 0.28, green: 0.86, blue: 0.46)
+        case .low:      return Color(red: 1.0, green: 0.33, blue: 0.30)
+        case .lowPower: return Color(red: 1.0, green: 0.78, blue: 0.22)
+        }
+    }
+
+    private var strokeColor: Color {
+        style == .lowPower ? .black : tint
+    }
+
+    private var fillColor: Color {
+        style == .lowPower ? .black : tint
+    }
+
+    private var numberColor: Color {
+        switch style {
+        case .normal, .charging: return .black
+        case .low:               return .white
+        case .lowPower:          return tint
+        }
+    }
+
+    var body: some View {
+        let bodyW = height * 1.92
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !pulsing)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            HStack(spacing: max(0.8, height * 0.07)) {
+                ZStack {
+                    if pulsing {
+                        let phase = (t / 1.5).truncatingRemainder(dividingBy: 1)
+                        Circle()
+                            .fill(tint.opacity(0.16))
+                            .frame(width: height * 2.3, height: height * 2.3)
+                        ForEach(0..<2, id: \.self) { i in
+                            let p = (phase + Double(i) * 0.5).truncatingRemainder(dividingBy: 1)
+                            Circle()
+                                .stroke(tint.opacity(0.68 * (1 - p)), lineWidth: max(1, height * 0.08))
+                                .frame(width: height * (1.45 + 0.95 * CGFloat(p)),
+                                       height: height * (1.45 + 0.95 * CGFloat(p)))
+                        }
+                    }
+
+                    GeometryReader { geo in
+                        let w = geo.size.width
+                        let h = geo.size.height
+                        let inset = max(1, h * 0.10)
+                        let frac = max(0, min(CGFloat(percent) / 100, 1))
+                        ZStack(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: h * 0.30, style: .continuous)
+                                .fill(strokeColor.opacity(style == .lowPower ? 0.14 : 0.16))
+                            RoundedRectangle(cornerRadius: max(0.5, h * 0.17), style: .continuous)
+                                .fill(fillColor)
+                                .frame(width: max(0, (w - inset * 2) * frac))
+                                .padding(inset)
+                        }
+                        .overlay(
+                            RoundedRectangle(cornerRadius: h * 0.30, style: .continuous)
+                                .stroke(strokeColor, lineWidth: max(1, h * 0.085))
+                        )
+                    }
+                    .frame(width: bodyW, height: height)
+
+                    if showsPercent {
+                        Text("\(percent)")
+                            .font(.system(size: max(6, height * 0.53), weight: .bold))
+                            .monospacedDigit()
+                            .foregroundColor(numberColor)
+                            .minimumScaleFactor(0.55)
+                            .lineLimit(1)
+                            .padding(.horizontal, height * 0.10)
+                    } else if style == .charging {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: height * 0.62, weight: .bold))
+                            .foregroundColor(.black)
+                    }
+                }
+                .frame(width: bodyW, height: max(height, pulsing ? height * 2 : height))
+
+                Capsule()
+                    .fill(strokeColor)
+                    .frame(width: max(1, height * 0.11), height: height * 0.38)
+            }
+        }
+    }
+}
+
 // MARK: - 细进度条
 
 struct ThinProgress: View {
