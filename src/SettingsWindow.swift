@@ -1304,7 +1304,7 @@ struct CloudAIPage: View {
                                         HStack(spacing: 3) {
                                             Image(systemName: preset.modelIcon)
                                                 .font(.system(size: 8, weight: .medium))
-                                            Text(preset.model)
+                                            Text(URL(string: preset.baseURL)?.host ?? L("OpenAI 兼容接口"))
                                                 .font(.system(size: 8.5, design: .monospaced))
                                                 .lineLimit(1)
                                         }
@@ -1440,6 +1440,42 @@ private struct CloudProviderCard: View {
             }
 
             CloudModelRow(provider: provider, model: model, preset: preset)
+
+            Divider().opacity(0.12)
+
+            if let preset {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "key.horizontal")
+                        .font(.system(size: 9))
+                        .foregroundColor(.white.opacity(0.4))
+                        .padding(.top, 1)
+                    Text(L("还没有 Key？去厂商控制台创建一个，填进来就会自动列出账号能用的模型"))
+                        .font(.system(size: 10))
+                        .foregroundColor(.white.opacity(0.42))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 6)
+                    Button {
+                        if let url = URL(string: preset.keyURL) { NSWorkspace.shared.open(url) }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(L("获取 API Key"))
+                                .font(.system(size: 10, weight: .semibold))
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 8, weight: .bold))
+                        }
+                        .foregroundColor(Color(red: 0.36, green: 0.66, blue: 1.0))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color(red: 0.36, green: 0.66, blue: 1.0).opacity(0.12)))
+                    }
+                    .buttonStyle(.plain)
+                    .help(preset.keyURL)
+                }
+            } else {
+                Text(L("自定义服务商：模型清单同样从接口的 /models 实时拉取，不写死"))
+                    .font(.system(size: 10))
+                    .foregroundColor(.white.opacity(0.38))
+            }
         }
     }
 
@@ -1475,25 +1511,18 @@ private struct CloudProviderCard: View {
     }
 }
 
-/// 模型一行：实时拉厂商的模型清单，点开在列表里选，不再靠手打名字
+/// 模型一行：清单只来自厂商的 /models，填完 Key 自动拉，不再摆预设
 private struct CloudModelRow: View {
     let provider: CloudProvider
     @ObservedObject var model: IslandModel
     let preset: CloudPreset?
-    @ObservedObject var box: CloudModelBox
 
-    init(provider: CloudProvider, model: IslandModel, preset: CloudPreset?) {
-        self.provider = provider
-        self.model = model
-        self.preset = preset
-        self.box = CloudModelBox.registry.box(for: provider.id)
-    }
-
-    private var fallback: [String] { preset?.knownModels ?? [] }
+    private var st: CloudModelCatalog.State { model.cloudState(provider) }
+    private var query: String { model.cloudModelQuery[provider.id] ?? "" }
+    private var open: Bool { model.cloudPickerOpen.contains(provider.id) }
     private var shown: [String] {
-        let base = box.models.isEmpty ? fallback : box.models
-        guard !box.query.isEmpty else { return base }
-        return base.filter { $0.localizedCaseInsensitiveContains(box.query) }
+        guard !query.isEmpty else { return st.models }
+        return st.models.filter { $0.localizedCaseInsensitiveContains(query) }
     }
 
     var body: some View {
@@ -1505,8 +1534,9 @@ private struct CloudModelRow: View {
                     .frame(width: 52, alignment: .leading)
 
                 Button {
-                    box.query = ""
-                    box.showPicker.toggle()
+                    model.cloudModelQuery[provider.id] = ""
+                    if open { model.cloudPickerOpen.remove(provider.id) }
+                    else { model.cloudPickerOpen.insert(provider.id) }
                 } label: {
                     HStack(spacing: 6) {
                         Text(provider.model.isEmpty ? L("选择模型") : provider.model)
@@ -1526,15 +1556,18 @@ private struct CloudModelRow: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .popover(isPresented: $box.showPicker, arrowEdge: .bottom) {
+                .popover(isPresented: Binding(
+                    get: { open },
+                    set: { if !$0 { model.cloudPickerOpen.remove(provider.id) } }
+                ), arrowEdge: .bottom) {
                     picker.background(PopoverDark())
                 }
 
                 Button {
-                    box.reload(provider)
+                    model.refreshCloudModels(provider)
                 } label: {
                     Group {
-                        if box.loading {
+                        if st.loading {
                             ProgressView().controlSize(.small).scaleEffect(0.6)
                         } else {
                             Image(systemName: "arrow.clockwise")
@@ -1545,29 +1578,35 @@ private struct CloudModelRow: View {
                     .frame(width: 24, height: 26)
                 }
                 .buttonStyle(.plain)
-                .disabled(box.loading)
+                .disabled(st.loading)
                 .help(L("重新获取模型列表"))
             }
 
             Text(statusLine)
                 .font(.system(size: 10))
-                .foregroundColor(box.errorText.isEmpty ? .white.opacity(0.4) : Color(red: 1, green: 0.55, blue: 0.5))
-                .lineLimit(1)
+                .foregroundColor(st.errorText.isEmpty ? .white.opacity(0.4) : Color(red: 1, green: 0.55, blue: 0.5))
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 62)
         }
-        .task(id: "\(provider.baseURL)|\(provider.apiKey)|\(box.nonce)") { await box.loadIfNeeded(provider) }
+        // Key 一改就重拉；首屏也拉一次，保证看到的是厂商真实清单
+        .task(id: "\(provider.baseURL)|\(provider.apiKey)") {
+            if !provider.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                model.refreshCloudModels(provider, debounce: 0.8)
+            }
+        }
     }
 
     private var statusLine: String {
-        if !box.errorText.isEmpty { return box.errorText }
-        if box.loading { return L("正在从厂商获取模型…") }
-        if box.models.isEmpty {
-            return provider.apiKey.isEmpty
+        if !st.errorText.isEmpty { return st.errorText + " · " + L("点右侧刷新重试") }
+        if st.loading { return L("正在从厂商获取模型…") }
+        if st.models.isEmpty {
+            return provider.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? L("填上 API Key 后会自动获取可选模型")
                 : L("没拿到模型列表，点右侧刷新重试")
         }
-        var s = L("已获取") + " \(box.models.count) " + L("个模型，点开选择")
-        if box.hidden > 0 { s += " · " + L("已过滤") + " \(box.hidden) " + L("个非对话模型") }
+        var s = L("已获取") + " \(st.models.count) " + L("个模型，点开选择")
+        if st.hidden > 0 { s += " · " + L("已过滤") + " \(st.hidden) " + L("个非对话模型") }
         return s
     }
 
@@ -1577,11 +1616,13 @@ private struct CloudModelRow: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 10))
                     .foregroundColor(.white.opacity(0.45))
-                TextField(L("搜索模型"), text: $box.query)
+                TextField(L("搜索模型"), text: Binding(
+                    get: { query },
+                    set: { model.cloudModelQuery[provider.id] = $0 }))
                     .textFieldStyle(.plain)
                     .font(.system(size: 11))
                     .foregroundColor(.white)
-                Button { box.showPicker = false } label: {
+                Button { model.cloudPickerOpen.remove(provider.id) } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundColor(.white.opacity(0.45))
@@ -1603,7 +1644,7 @@ private struct CloudModelRow: View {
                             var p = provider
                             p.model = m
                             model.updateProvider(p)
-                            box.showPicker = false
+                            model.cloudPickerOpen.remove(provider.id)
                         } label: {
                             HStack(spacing: 6) {
                                 Text(m)
@@ -1625,7 +1666,7 @@ private struct CloudModelRow: View {
                         .buttonStyle(PickerRowStyle())
                     }
                     if shown.isEmpty {
-                        Text(box.models.isEmpty ? L("还没有模型列表") : L("没有匹配的模型"))
+                        Text(st.models.isEmpty ? L("还没有模型列表") : L("没有匹配的模型"))
                             .font(.system(size: 11))
                             .foregroundColor(.white.opacity(0.4))
                             .frame(maxWidth: .infinity)
@@ -1645,7 +1686,7 @@ private struct CloudModelRow: View {
                     set: {
                         var p = provider
                         p.model = $0
-                        model.updateProvider(p)
+                        model.updateProvider(p, refetch: false)
                     }))
                     .textFieldStyle(.plain)
                     .font(.system(size: 10.5, design: .monospaced))

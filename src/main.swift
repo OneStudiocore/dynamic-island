@@ -25,6 +25,19 @@ if let index = CommandLine.arguments.firstIndex(of: "--snapshot") {
     exit(0)
 }
 
+if let index = CommandLine.arguments.firstIndex(of: "--settings-shot") {
+    let path = CommandLine.arguments.count > index + 1
+        ? CommandLine.arguments[index + 1]
+        : "/tmp/island-settings.png"
+    let section = CommandLine.arguments.count > index + 2
+        ? CommandLine.arguments[index + 2]
+        : "cloudAI"
+    MainActor.assumeIsolated {
+        SettingsShotMode.run(section: section, outputPath: path)
+    }
+    exit(0)
+}
+
 if CommandLine.arguments.contains("--probe") {
     MainActor.assumeIsolated {
         let probe = AppDelegate()

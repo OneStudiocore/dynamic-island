@@ -11,6 +11,15 @@ enum CloudModelCatalog {
         var hiddenCount: Int
     }
 
+    /// 一次拉取的界面状态，由 IslandModel 持有，设置页与岛内下拉共用同一份
+    struct State: Equatable {
+        var models: [String] = []
+        var hidden = 0
+        var loading = false
+        var errorText = ""
+        var fetchedAt: Date?
+    }
+
     enum Failure: LocalizedError {
         case badURL, noKey, http(Int), empty, network(String)
 
@@ -51,6 +60,7 @@ enum CloudModelCatalog {
         guard let http = resp as? HTTPURLResponse else { throw Failure.network(L("没有网络响应")) }
         guard (200..<300).contains(http.statusCode) else {
             if http.statusCode == 401 { throw Failure.network(L("API Key 被拒绝（401）")) }
+            if http.statusCode == 403 { throw Failure.network(L("这个 Key 没有列模型的权限（403）")) }
             if http.statusCode == 404 { throw Failure.network(L("这个地址没有 /models 接口（404）")) }
             throw Failure.http(http.statusCode)
         }
@@ -103,75 +113,26 @@ enum CloudModelCatalog {
     }
 }
 
+/// 拉取结果的本机缓存：下次启动先把上次从厂商拿到的真实清单摆出来，再在后台刷新。
+/// 只缓存厂商返回过的名字，不存任何预设。
+enum CloudModelsCache {
+    private static let key = "cloud.models.cache"
 
-/// 每个服务商一份的模型选择状态（本机编译环境没有 SwiftUI 宏，状态不放在 View 里）
-@MainActor
-final class CloudModelBox: ObservableObject {
-    @Published var models: [String] = []
-    @Published var hidden = 0
-    @Published var loading = false
-    @Published var errorText = ""
-    @Published var showPicker = false
-    @Published var query = ""
-    var nonce = 0
-    private var loadedKey = ""
-    private var task: Task<Void, Never>?
-
-    @MainActor
-    final class Registry {
-        private var boxes: [UUID: CloudModelBox] = [:]
-        func box(for id: UUID) -> CloudModelBox {
-            if let b = boxes[id] { return b }
-            let b = CloudModelBox()
-            boxes[id] = b
-            return b
-        }
+    static func load() -> [String: [String]] {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let map = try? JSONDecoder().decode([String: [String]].self, from: data)
+        else { return [:] }
+        return map
     }
 
-    static let registry = Registry()
-
-    func reload(_ p: CloudProvider) {
-        loadedKey = ""
-        nonce += 1
-        start(p)
+    static func store(_ map: [String: [String]]) {
+        guard let data = try? JSONEncoder().encode(map) else { return }
+        UserDefaults.standard.set(data, forKey: key)
     }
 
-    func loadIfNeeded(_ p: CloudProvider) async {
-        let key = p.baseURL + "|" + p.apiKey
-        if key == loadedKey, !models.isEmpty { return }
-        start(p, immediate: true)
-    }
-
-    private func start(_ p: CloudProvider, immediate: Bool = false) {
-        task?.cancel()
-        let key = p.baseURL + "|" + p.apiKey
-        let trimmedKey = p.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedKey.isEmpty else {
-            models = []; hidden = 0; errorText = ""; loading = false
-            loadedKey = key
-            return
-        }
-        loading = true
-        errorText = ""
-        task = Task { [weak self] in
-            // 输入 Key 时的手抖不去打厂商接口
-            if !immediate { try? await Task.sleep(nanoseconds: 500_000_000) }
-            if Task.isCancelled { return }
-            do {
-                let r = try await CloudModelCatalog.fetch(p)
-                guard let self, !Task.isCancelled else { return }
-                self.models = r.models
-                self.hidden = r.hiddenCount
-                self.errorText = ""
-                self.loading = false
-                self.loadedKey = key
-            } catch {
-                guard let self, !Task.isCancelled else { return }
-                self.models = []
-                self.hidden = 0
-                self.loading = false
-                self.errorText = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            }
-        }
+    /// 用 host 做缓存键：同一个厂商换 Key 也不用重拉两次
+    static func stamp(for baseURL: String) -> String {
+        let host = URL(string: baseURL)?.host ?? baseURL
+        return host.lowercased()
     }
 }

@@ -359,3 +359,39 @@ enum SampleArtwork {
         return image
     }
 }
+
+/// 离屏渲染设置窗口某一页（自检用：`--settings-shot <png> cloudAI`）
+enum SettingsShotMode {
+    @MainActor
+    static func run(section: String, outputPath: String) {
+        SettingsState.shared.section = SettingsSection(rawValue: section) ?? .cloudAI
+        let model = IslandModel()
+        if model.cloudProviders.isEmpty {
+            model.cloudProviders = [
+                CloudProvider(name: "DeepSeek 深度求索",
+                              baseURL: "https://api.deepseek.com/v1",
+                              model: "", presetId: "deepseek")
+            ]
+        }
+        if ProcessInfo.processInfo.environment["ISLAND_STUB_KEY"] == "1" {
+            model.cloudProviders = [
+                CloudProvider(name: "本地桩", baseURL: "http://127.0.0.1:8899/v1",
+                              apiKey: "stub", model: "")
+            ]
+            model.refreshCloudModels(model.cloudProviders[0])
+        }
+        let size = CGSize(width: 780, height: 1500)
+        let host = NSHostingView(rootView: SettingsView(model: model, onClose: {})
+            .frame(width: size.width, height: size.height))
+        host.frame = NSRect(origin: .zero, size: size)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(3.0))
+        host.layoutSubtreeIfNeeded()
+        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+        host.cacheDisplay(in: host.bounds, to: rep)
+        if let data = rep.representation(using: .png, properties: [:]) {
+            try? data.write(to: URL(fileURLWithPath: outputPath))
+            print("settings shot written to \(outputPath)")
+        }
+    }
+}

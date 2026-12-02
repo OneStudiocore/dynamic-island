@@ -979,11 +979,29 @@ struct LlamaPanel: View {
             if !model.cloudProviders.isEmpty {
                 Divider().padding(.vertical, 2 * s)
                 ForEach(model.cloudProviders) { p in
+                    let st = model.cloudState(p)
                     pickerSectionTitle(p.name)
-                    ForEach(model.availableModels(p), id: \.self) { m in
-                        pickerRow(title: m, cloud: true,
-                                  selected: model.activeCloudID == p.id && p.model == m) {
-                            model.chooseCloudModel(p, m)
+                    if p.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        pickerHint(L("还没填 API Key · 去设置里填上"))
+                        pickerRow(title: L("去设置填 API Key"), cloud: false, selected: false) {
+                            model.showModelPicker = false
+                            model.openSettings()
+                        }
+                    } else if st.models.isEmpty {
+                        if st.loading {
+                            pickerHint(L("正在从厂商获取模型…"))
+                        } else {
+                            pickerHint(st.errorText.isEmpty ? L("没拿到模型列表") : st.errorText)
+                            pickerRow(title: L("重新获取"), cloud: true, selected: false) {
+                                model.refreshCloudModels(p)
+                            }
+                        }
+                    } else {
+                        ForEach(st.models, id: \.self) { m in
+                            pickerRow(title: m, cloud: true,
+                                      selected: model.activeCloudID == p.id && p.model == m) {
+                                model.chooseCloudModel(p, m)
+                            }
                         }
                     }
                 }
@@ -997,6 +1015,16 @@ struct LlamaPanel: View {
                                .init(color: .black, location: 0.93),
                                .init(color: .clear, location: 1.0)],
                        startPoint: .top, endPoint: .bottom)
+    }
+
+    /// 下拉里的说明行：加载中 / 出错 / 还没填 Key
+    private func pickerHint(_ t: String) -> some View {
+        Text(t)
+            .font(.system(size: 9.5 * s))
+            .foregroundColor(.white.opacity(0.45))
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 6 * s)
+            .padding(.vertical, 3 * s)
     }
 
     private func pickerSectionTitle(_ t: String) -> some View {

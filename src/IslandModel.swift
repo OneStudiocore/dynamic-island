@@ -192,6 +192,11 @@ final class IslandModel: ObservableObject {
     init() {
         taskEngine.requestKeyboard = { [weak self] in self?.onNeedKeyboard?() }
         loadChatHistory()
+        primeCloudCatalog()
+        // 启动后把填过 Key 的服务商拉一遍，清单永远来自厂商
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            self?.refreshAllCloudModels()
+        }
         // 调试入口：带这个环境变量启动就直接落在任务层
         if ProcessInfo.processInfo.environment["ISLAND_TASKS"] == "1" {
             pinned = true
@@ -486,6 +491,109 @@ final class IslandModel: ObservableObject {
 
     var usingCloudChat: Bool { activeCloudProvider != nil }
 
+    // MARK: 云端模型清单（只认厂商 /models，不摆预设）
+    /// 每家服务商一份：设置页和岛内下拉共用同一份，改一处两边都跟着变
+    @Published var cloudCatalog: [UUID: CloudModelCatalog.State] = [:]
+    /// 设置页里模型下拉的开合与搜索词（本机编译环境没有 @State）
+    @Published var cloudPickerOpen: Set<UUID> = []
+    @Published var cloudModelQuery: [UUID: String] = [:]
+    private var cloudFetchTasks: [UUID: Task<Void, Never>] = [:]
+    private var cloudDebounce: [UUID: DispatchWorkItem] = [:]
+
+    /// 界面读这个：优先实时状态，其次上次缓存的真实清单
+    func cloudState(_ p: CloudProvider) -> CloudModelCatalog.State {
+        if let s = cloudCatalog[p.id] { return s }
+        let cached = CloudModelsCache.load()[CloudModelsCache.stamp(for: p.baseURL)] ?? []
+        return CloudModelCatalog.State(models: cached)
+    }
+
+    /// 把缓存里的清单先塞进状态，打开界面就有东西看，随后再刷新
+    private func primeCloudCatalog() {
+        let cache = CloudModelsCache.load()
+        for p in cloudProviders {
+            let m = cache[CloudModelsCache.stamp(for: p.baseURL)] ?? []
+            if !m.isEmpty { cloudCatalog[p.id] = CloudModelCatalog.State(models: m) }
+        }
+    }
+
+    func refreshAllCloudModels() {
+        for p in cloudProviders where !p.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            startCloudFetch(p)
+        }
+    }
+
+    /// 重新问厂商要清单；debounce 用来扛住输入 Key 时的手抖
+    func refreshCloudModels(_ p: CloudProvider, debounce: TimeInterval = 0) {
+        cloudDebounce[p.id]?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.startCloudFetch(p) }
+        cloudDebounce[p.id] = work
+        if debounce > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + debounce, execute: work)
+        } else {
+            work.perform()
+        }
+    }
+
+    private func startCloudFetch(_ p: CloudProvider) {
+        cloudFetchTasks[p.id]?.cancel()
+        var st = cloudCatalog[p.id] ?? cloudState(p)
+        guard !p.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            st.models = []; st.loading = false; st.errorText = ""; st.fetchedAt = nil
+            cloudCatalog[p.id] = st
+            return
+        }
+        st.loading = true
+        st.errorText = ""
+        cloudCatalog[p.id] = st
+
+        let task = Task { [weak self] in
+            do {
+                let r = try await CloudModelCatalog.fetch(p)
+                if Task.isCancelled { return }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    var s = self.cloudCatalog[p.id] ?? CloudModelCatalog.State()
+                    s.models = r.models
+                    s.hidden = r.hiddenCount
+                    s.loading = false
+                    s.errorText = ""
+                    s.fetchedAt = Date()
+                    self.cloudCatalog[p.id] = s
+                    self.persistCloudModelsCache()
+                    self.adoptFetchedModel(p, models: r.models)
+                }
+            } catch {
+                if Task.isCancelled { return }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    var s = self.cloudCatalog[p.id] ?? CloudModelCatalog.State()
+                    s.loading = false
+                    s.errorText = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                    self.cloudCatalog[p.id] = s
+                }
+            }
+        }
+        cloudFetchTasks[p.id] = task
+    }
+
+    /// 拉回来的清单里没有当前选中的模型，就落到厂商给的第一项（不猜、不编）
+    private func adoptFetchedModel(_ p: CloudProvider, models: [String]) {
+        guard let first = models.first else { return }
+        guard !models.contains(p.model) else { return }
+        var updated = p
+        updated.model = first
+        updateProvider(updated, refetch: false)
+    }
+
+    private func persistCloudModelsCache() {
+        var map = CloudModelsCache.load()
+        for p in cloudProviders {
+            guard let s = cloudCatalog[p.id], !s.models.isEmpty else { continue }
+            map[CloudModelsCache.stamp(for: p.baseURL)] = s.models
+        }
+        CloudModelsCache.store(map)
+    }
+
     private static func loadCloudProviders() -> [CloudProvider] {
         guard let data = UserDefaults.standard.data(forKey: "cloud.providers"),
               let list = try? JSONDecoder().decode([CloudProvider].self, from: data) else {
@@ -752,12 +860,10 @@ final class IslandModel: ObservableObject {
     private var pickerPinnedByUs = false
     /// 标签栏「更多」是否展开（放不下的标签点对号后再显示第二行）
 
-    /// 某服务商在下拉里要展示的全部模型：优先预设常见清单，其次当前模型
+    /// 某服务商在下拉里要展示的模型：只来自厂商 /models（含上次缓存），当前模型兜个底
     func availableModels(_ provider: CloudProvider) -> [String] {
-        if let pid = provider.presetId,
-           let preset = CloudPresets.all.first(where: { $0.id == pid }) {
-            return preset.knownModels
-        }
+        let st = cloudState(provider)
+        if !st.models.isEmpty { return st.models }
         return provider.model.isEmpty ? [] : [provider.model]
     }
 
@@ -2320,7 +2426,7 @@ final class IslandModel: ObservableObject {
         guard cloudProviders.allSatisfy({ $0.presetId != preset.id }) else { return }
         cloudProviders.append(CloudProvider(
             name: preset.name, baseURL: preset.baseURL,
-            model: preset.model, presetId: preset.id))
+            presetId: preset.id))
         persistCloudProviders()
     }
 
@@ -2331,13 +2437,25 @@ final class IslandModel: ObservableObject {
         persistCloudProviders()
     }
 
-    func updateProvider(_ provider: CloudProvider) {
+    func updateProvider(_ provider: CloudProvider, refetch: Bool = true) {
         guard let idx = cloudProviders.firstIndex(where: { $0.id == provider.id }) else { return }
+        let old = cloudProviders[idx]
         cloudProviders[idx] = provider
         persistCloudProviders()
+
+        // Key 或地址一变，等手停下来就去厂商重新拉清单；清空 Key 则把清单一起收掉
+        guard refetch, old.apiKey != provider.apiKey || old.baseURL != provider.baseURL else { return }
+        if provider.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            cloudCatalog[provider.id] = CloudModelCatalog.State()
+        } else {
+            refreshCloudModels(provider, debounce: 0.9)
+        }
     }
 
     func removeProvider(_ id: UUID) {
+        cloudDebounce[id]?.cancel()
+        cloudFetchTasks[id]?.cancel()
+        cloudCatalog[id] = nil
         cloudProviders.removeAll { $0.id == id }
         if activeCloudID == id { setActiveCloud(nil) }
         persistCloudProviders()

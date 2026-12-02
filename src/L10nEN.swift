@@ -503,5 +503,16 @@ enum L10nEN {
     ("暂停计时","Pause timer"),
     ("开始计时","Start timer"),
     ("重置计时","Reset timer"),
+    ("获取 API Key","Get an API key"),
+    ("还没有 Key？去厂商控制台创建一个，填进来就会自动列出账号能用的模型","No key yet? Create one in the provider’s console — paste it here, and we list the models your account can actually use."),
+    ("自定义服务商：模型清单同样从接口的 /models 实时拉取，不写死","Custom provider: the model list is fetched live from /models, nothing hard-coded."),
+    ("还没填 API Key · 去设置里填上","No API key yet · add one in Settings"),
+    ("正在从厂商获取模型…","Fetching models from the provider…"),
+    ("没拿到模型列表","No model list returned"),
+    ("重新获取","Fetch again"),
+    ("点右侧刷新重试","tap refresh on the right"),
+    ("这个 Key 没有列模型的权限（403）","This key cannot list models (403)"),
+    ("去设置填 API Key","Add the key in Settings"),
+    ("OpenAI 兼容接口","OpenAI-compatible"),
 ]
 }
