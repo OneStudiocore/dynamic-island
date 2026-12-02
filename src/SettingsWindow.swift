@@ -1449,7 +1449,9 @@ private struct CloudProviderCard: View {
                         .font(.system(size: 9))
                         .foregroundColor(.white.opacity(0.4))
                         .padding(.top, 1)
-                    Text(L("还没有 Key？去厂商控制台创建一个，填进来就会自动列出账号能用的模型"))
+                    Text(preset.id == "ark"
+                         ? L("豆包的 Key 由字节跳动的火山方舟发放，去控制台创建一个")
+                         : L("还没有 Key？去厂商控制台创建一个，填进来就会自动列出账号能用的模型"))
                         .font(.system(size: 10))
                         .foregroundColor(.white.opacity(0.42))
                         .fixedSize(horizontal: false, vertical: true)
@@ -1458,7 +1460,7 @@ private struct CloudProviderCard: View {
                         if let url = URL(string: preset.keyURL) { NSWorkspace.shared.open(url) }
                     } label: {
                         HStack(spacing: 3) {
-                            Text(L("获取 API Key"))
+                            Text(preset.id == "ark" ? L("字节跳动控制台") : L("获取 API Key"))
                                 .font(.system(size: 10, weight: .semibold))
                             Image(systemName: "arrow.up.right")
                                 .font(.system(size: 8, weight: .bold))

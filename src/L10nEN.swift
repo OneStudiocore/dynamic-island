@@ -505,6 +505,8 @@ enum L10nEN {
     ("重置计时","Reset timer"),
     ("获取 API Key","Get an API key"),
     ("还没有 Key？去厂商控制台创建一个，填进来就会自动列出账号能用的模型","No key yet? Create one in the provider’s console — paste it here, and we list the models your account can actually use."),
+    ("豆包的 Key 由字节跳动的火山方舟发放，去控制台创建一个","Doubao keys are issued by ByteDance’s Ark console — create one there"),
+    ("字节跳动控制台","ByteDance console"),
     ("自定义服务商：模型清单同样从接口的 /models 实时拉取，不写死","Custom provider: the model list is fetched live from /models, nothing hard-coded."),
     ("还没填 API Key · 去设置里填上","No API key yet · add one in Settings"),
     ("正在从厂商获取模型…","Fetching models from the provider…"),
