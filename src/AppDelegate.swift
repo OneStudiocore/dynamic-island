@@ -33,6 +33,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         islandWindow = window
         repositionIsland()
         window.orderFrontRegardless()
+
+        // 面板宽度 / 整体缩放改了以后，窗口也要跟着重算；否则三栏控制台会
+        // 被旧的 978pt 窗口裁掉左右两栏，看起来就是“歪的”。
+        model.$panelWidth
+            .merge(with: model.$panelScale)
+            .debounce(for: .milliseconds(140), scheduler: RunLoop.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.repositionIsland() }
+            }
+            .store(in: &cancellables)
         // 录屏演示：全屏视频的独立 Space 里也把岛重新提到最前，避免录不到
         if ProcessInfo.processInfo.environment["ISLAND_LIVE_DEMO"] == "battery" {
             Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
@@ -291,6 +301,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--open-settings") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                 MainActor.assumeIsolated { self?.settings.show() }
+            }
+        }
+
+        // 自检用：直接展开代码控制台，核对三栏尺寸与收起行为
+        if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--start-coding") }) {
+            let path = arg.split(separator: "=", maxSplits: 1).dropFirst().first.map(String.init)
+            model.panel = .chat
+            model.hovered = true
+            model.pinned = true
+            if CommandLine.arguments.contains("--force-expanded") { model.forceExpanded = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.model.enterCodingConsole(path: path)
+                }
             }
         }
 
@@ -717,7 +741,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         model.notchWidth = notchW
 
-        let windowSize = CGSize(width: 880 * scale, height: 640 * scale)
+        // 窗口必须能装下最大的展开面板（三栏代码控制台），否则 SwiftUI 内容
+        // 比窗口宽时会左右对称溢出，左/中/右三栏一起被裁，视觉上就是歪的。
+        // 预留 28pt 横向呼吸、24pt 纵向（含 topInset 与底部余量）。
+        let compactW = 880 * scale
+        let compactH = 640 * scale
+        let codingW = (CGFloat(model.panelWidth) + 680) * CGFloat(model.panelScale) * scale
+        let codingH = PanelMetrics.height(PanelMetrics.Content.coding)
+            * CGFloat(model.panelScale) * scale + model.notchClearance + 8 * scale
+        let desiredW = max(compactW, codingW + 28 * scale)
+        let desiredH = max(compactH, codingH + 24 * scale)
+        let windowSize = CGSize(width: min(desiredW, screen.frame.width - 16),
+                                height: min(desiredH, screen.frame.height - 8))
         model.windowSize = windowSize
 
         let frame = NSRect(x: screen.frame.midX - windowSize.width / 2,

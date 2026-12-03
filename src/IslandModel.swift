@@ -523,6 +523,8 @@ final class IslandModel: ObservableObject {
     /// 右侧项目文件树与改动
     @Published var codingProjectFiles: [CodingProjectFile] = []
     @Published var codingChangedFiles: Set<String> = []
+    private var codingFilesGeneration = 0
+    private var codingFilesWork: DispatchWorkItem?
     /// 右侧运行区
     @Published var codingLastCommand = ""
     @Published var codingLastRunOutput = ""
@@ -1560,6 +1562,7 @@ final class IslandModel: ObservableObject {
         if tickCount % 2 == 0 { refreshVolume() }
         if tickCount % 4 == 0 { pollNowPlaying() }
         if tickCount % 4 == 0 { refreshStats() }
+        if tickCount % 4 == 0 { healCodingState() }
         if tickCount % 240 == 0 { refreshWeather() }
         if tickCount % 3 == 0 { pollClipboard() }
         if tickCount % 4 == 0 { checkHealthReminders() }
@@ -1617,16 +1620,25 @@ final class IslandModel: ObservableObject {
         }
     }
 
+    /// 任务结束/停止时鼠标已经在外面：重新走一遍离开判定。
+    /// 之前生成中把收起请求挡掉了，结束后又没人再触发，面板就会一直挂着。
+    private func recheckCollapseAfterBusy() {
+        guard hovered, !cursorInside, !locked else { return }
+        setHover(false)
+    }
+
     private func preferredPanel() -> IslandPanel {
         if timer.running { return .timer }
         if nowPlaying != nil { return .music }
         return panel
     }
 
-    /// 正在生成回答或正在输入时，鼠标移出也不收起（免得打断）
+    /// 正在生成回答时，鼠标移出也不收起（免得打断）；草稿不算。
     private var blockingCollapse: Bool {
-        if chatBusy { return true }
-        if panel == .chat && (!chatDraft.isEmpty || editingEndpoint) { return true }
+        // 只有真的在生成时才阻止收起。输入框里有草稿不算——草稿会保留，
+        // 鼠标移开就应该收，不然用户会觉得面板“焊死”在屏幕上。
+        if chatBusy { return codingMode ? codingAgent.running : true }
+        if editingEndpoint { return true }
         return false
     }
 
@@ -1802,8 +1814,9 @@ final class IslandModel: ObservableObject {
 
     /// 点顶栏那枚代码图标：先开岛内的项目选择，不直接进控制台
     func toggleCodingMode() {
-        guard !chatBusy else { return }
+        // 先允许关闭：任务卡住时也必须有一条明确退路，不能被 chatBusy 拦住。
         if codingMode { closeCodingConsole(); return }
+        guard !chatBusy else { return }
         if codingSetup { codingSetup = false; return }
         openCodingSetup()
     }
@@ -1877,9 +1890,12 @@ final class IslandModel: ObservableObject {
         codingLastCommand = ""
         codingLastRunOutput = ""
         codingRunActive = false
-        refreshCodingFiles()
+        codingProjectFiles = []
         codingSetup = false
         codingSetupError = nil
+        // 先把面板长开，文件树在后台扫；之前同步递归扫描会把主线程按住，
+        // 选完文件夹后展开就“卡顿一下子”。
+        beginMorph(0.75)
         withAnimation(Self.quick) {
             imageMode = false
             codingMode = true
@@ -1889,12 +1905,15 @@ final class IslandModel: ObservableObject {
             showTaskShelf = false
         }
         pinned = true
+        refreshCodingFiles()
         if llamaModels.isEmpty { refreshLlamaModels() }
         persistCodingChoice()
     }
 
     func closeCodingConsole() {
-        codingAgent.stop()
+        // 关闭时必须把 busy / 计划一起收尾；否则 chatBusy 永远为 true，
+        // 鼠标移出不会收起，代码图标也再也点不开。
+        stopCodingTask()
         codingStatus = ""
         withAnimation(Self.quick) { codingMode = false }
     }
@@ -2046,6 +2065,9 @@ final class IslandModel: ObservableObject {
                     }
                 }
                 self.noteRunningCodingStep(thought)
+            case .say(let text):
+                // 正式对话/代码走主对话；思考只留在左栏。
+                self.appendCodingAssistant(text)
             case .plan(let titles):
                 self.applyCodingPlan(titles)
             case .step(let index, let phase):
@@ -2079,7 +2101,7 @@ final class IslandModel: ObservableObject {
                 }
                 self.refreshCodingFiles()
             case .message(let message):
-                self.appendCoding(.assistant, message)
+                self.appendCodingAssistant(message)
                 self.codingStatus = "完成"
                 self.finishRunningCodingSteps()
                 // finish 的总结就是计划里的“报告结果”这一步；把它标成完成，而不是未执行。
@@ -2122,6 +2144,7 @@ final class IslandModel: ObservableObject {
                 self.codingAwaitingRunOutput = false
                 if self.codingStatus != "出错了" { self.codingStatus = "空闲" }
                 self.finishRunningCodingSteps()
+                self.recheckCollapseAfterBusy()
             }
         }
     }
@@ -2130,6 +2153,14 @@ final class IslandModel: ObservableObject {
                               code: CodingCodeBlock? = nil) {
         codingTurns.append(.init(kind: kind, text: text, code: code))
         if codingTurns.count > 120 { codingTurns.removeFirst(codingTurns.count - 120) }
+    }
+
+    /// 模型对用户说的正式话术进主对话；连续重复的同一段不重复追加。
+    private func appendCodingAssistant(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let last = codingTurns.last, last.kind == .assistant, last.text == trimmed { return }
+        appendCoding(.assistant, trimmed)
     }
 
     // MARK: 控制台左右栏
@@ -2236,12 +2267,36 @@ final class IslandModel: ObservableObject {
         codingSteps[i].detail = detail
     }
 
+    /// 后台扫描项目树。文件多的时候同步递归会把主线程按住几百毫秒，
+    /// 展开动画正好卡在那一下；现在改成 80ms 合并 + 后台线程，结果回主线程。
     func refreshCodingFiles() {
+        codingFilesWork?.cancel()
+        codingFilesWork = nil
+        codingFilesGeneration += 1
+        let generation = codingFilesGeneration
+
         guard codexWorkspaceIsValid else {
             codingProjectFiles = []
             return
         }
-        let root = URL(fileURLWithPath: codexWorkspace).standardizedFileURL
+        let rootPath = codexWorkspace
+        let work = DispatchWorkItem { [weak self] in
+            let rows = Self.scanCodingFiles(rootPath: rootPath)
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self,
+                          self.codingFilesGeneration == generation,
+                          self.codexWorkspace == rootPath else { return }
+                    self.codingProjectFiles = rows
+                }
+            }
+        }
+        codingFilesWork = work
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.08, execute: work)
+    }
+
+    nonisolated private static func scanCodingFiles(rootPath: String) -> [CodingProjectFile] {
+        let root = URL(fileURLWithPath: rootPath).standardizedFileURL
         let skip: Set<String> = [".git", ".build", ".swiftpm", "node_modules", "Library",
                                  "DerivedData", ".next", "dist", "build", ".venv", "__pycache__"]
         var rows: [CodingProjectFile] = []
@@ -2273,7 +2328,19 @@ final class IslandModel: ObservableObject {
         }
 
         walk(root, depth: 0)
-        codingProjectFiles = rows
+        return rows
+    }
+
+    /// 结束事件丢了时的兜底：代理已经不在跑，就不要让 busy 把面板焊住。
+    private func healCodingState() {
+        guard codingMode, chatBusy, !codingAgent.running else { return }
+        chatBusy = false
+        codingRunActive = false
+        codingAwaitingRunOutput = false
+        if codingStatus != "出错了" { codingStatus = "已结束" }
+        finishRunningCodingSteps(failed: true)
+        finishPlan(failed: true)
+        recheckCollapseAfterBusy()
     }
 
     /// 兼容旧聊天入口：编码模式下也把话交给控制台
@@ -2778,13 +2845,24 @@ final class IslandModel: ObservableObject {
     /// 停止当前生成（气泡保留已生成的部分，可重试）
     func stopChat() {
         if codingMode || codingAgent.running {
-            codingAgent.stop()
-            chatBusy = false
-            codingStatus = "已停止"
+            stopCodingTask()
             appendCoding(.system, "已停止")
             return
         }
         chatTask?.cancel()
+    }
+
+    /// 代码代理的统一停止入口：不管任务是正常结束、被手动停、还是窗口先关了，
+    /// 都把 busy / 运行卡 / 步进状态收干净，保证能重新展开。
+    private func stopCodingTask() {
+        codingAgent.stop()
+        chatBusy = false
+        codingRunActive = false
+        codingAwaitingRunOutput = false
+        if codingStatus != "出错了" { codingStatus = "已停止" }
+        finishRunningCodingSteps(failed: true)
+        finishPlan(failed: true)
+        recheckCollapseAfterBusy()
     }
 
     // MARK: 图片模式

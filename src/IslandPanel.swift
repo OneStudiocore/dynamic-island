@@ -22,7 +22,9 @@ final class IslandWindow: NSPanel {
         // click 被吞掉，表现就是「点不进去、打不了字」。
         becomesKeyOnlyIfNeeded = false
         acceptsMouseMovedEvents = true
-        ignoresMouseEvents = false
+        // 窗口按最大面板（三栏控制台）预放大，透明区域很多；启动时先让整窗穿透，
+        // 等全局鼠标轮询确认指针真的进了岛，再打开鼠标事件。
+        ignoresMouseEvents = true
         animationBehavior = .none
     }
 

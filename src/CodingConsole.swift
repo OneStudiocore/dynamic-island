@@ -132,7 +132,13 @@ private struct CodingPulseDot: View {
     }
 }
 
-/// 主对话里的文字按真实时间逐字显示；生成未结束时，末尾保留呼吸点。
+/// 主对话里的文字按真实时间逐字显示；只有正在逐字出现时才保留呼吸点。
+/// 用状态机而不是永久 TimelineView：写完后停止刷新，长对话不会越积越卡。
+private final class CodingTypingState: ObservableObject {
+    @Published var shown = 0
+    @Published var pulse: Double = 0.5
+}
+
 private struct CodingTypingText: View {
     let text: String
     let startedAt: Date
@@ -142,31 +148,52 @@ private struct CodingTypingText: View {
     var lineSpacing: CGFloat = 0
     var live: Bool = false
 
+    @StateObject private var state = CodingTypingState()
+
+    private var duration: Double {
+        min(9.0, max(0.9, Double(text.count) / 240.0))
+    }
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
-            let elapsed = max(0, context.date.timeIntervalSince(startedAt))
-            let duration = min(9.0, max(0.9, Double(text.count) / 240.0))
-            let fraction = min(1, elapsed / duration)
-            let shown = Int(Double(text.count) * fraction)
-            let typing = shown < text.count
-            let pulse = 0.45 + 0.55 * (0.5 + 0.5 * sin(context.date.timeIntervalSinceReferenceDate * 4.2))
-            let visible = String(text.prefix(shown))
-            let dot = (typing || live) ? " ●" : ""
-            (Text(visible).font(font).foregroundColor(color)
-             + Text(dot).font(.system(size: 5.2 * s)).foregroundColor(color.opacity(pulse)))
-                .lineSpacing(lineSpacing)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-        }
+        let typing = state.shown < text.count
+        let visible = String(text.prefix(state.shown))
+        let dot = typing ? " ●" : ""
+        (Text(visible).font(font).foregroundColor(color)
+         + Text(dot).font(.system(size: 5.2 * s)).foregroundColor(color.opacity(state.pulse)))
+            .lineSpacing(lineSpacing)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .task(id: text) {
+                let total = text.count
+                let started = startedAt
+                let duration = duration
+                guard total > 0 else { state.shown = 0; return }
+                let initialElapsed = max(0, Date().timeIntervalSince(started))
+                state.shown = min(total, Int(Double(total) * min(1, initialElapsed / duration)))
+                while !Task.isCancelled {
+                    let elapsed = max(0, Date().timeIntervalSince(started))
+                    let next = min(total, Int(Double(total) * min(1, elapsed / duration)))
+                    if next != state.shown { state.shown = next }
+                    state.pulse = 0.45 + 0.55 * (0.5 + 0.5 * sin(Date().timeIntervalSinceReferenceDate * 4.2))
+                    if next >= total { break }
+                    try? await Task.sleep(nanoseconds: 33_000_000)
+                }
+            }
     }
 }
 
 /// 主对话代码卡：行号按时间逐行出现，写完前末尾保留呼吸点。
+private final class CodingCodeState: ObservableObject {
+    @Published var visible = 0
+}
+
 private struct CodingCodeCard: View {
     let block: CodingCodeBlock
     let s: CGFloat
     let live: Bool
     let startedAt: Date
+
+    @StateObject private var reveal = CodingCodeState()
 
     private var tint: Color {
         block.action == "修改"
@@ -183,15 +210,23 @@ private struct CodingCodeCard: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
-            let shown = shownLines
-            let total = shown.count
-            let elapsed = max(0, context.date.timeIntervalSince(startedAt))
-            let duration = min(8.0, max(1.6, Double(total) * 0.18))
-            let fraction = min(1, elapsed / duration)
-            let visible = min(total, Int(Double(total) * fraction))
-            card(shown: shown, visible: visible)
-        }
+        let shown = shownLines
+        let total = shown.count
+        let visible = min(total, reveal.visible)
+        card(shown: shown, visible: visible)
+            .task(id: block) {
+                guard total > 0 else { reveal.visible = 0; return }
+                let duration = min(8.0, max(1.6, Double(total) * 0.18))
+                let initialElapsed = max(0, Date().timeIntervalSince(startedAt))
+                reveal.visible = min(total, Int(Double(total) * min(1, initialElapsed / duration)))
+                while !Task.isCancelled {
+                    let elapsed = max(0, Date().timeIntervalSince(startedAt))
+                    let next = min(total, Int(Double(total) * min(1, elapsed / duration)))
+                    if next != reveal.visible { reveal.visible = next }
+                    if next >= total { break }
+                    try? await Task.sleep(nanoseconds: 33_000_000)
+                }
+            }
         .background(
             RoundedRectangle(cornerRadius: 8 * s, style: .continuous)
                 .fill(Color(red: 0.045, green: 0.05, blue: 0.065))
@@ -231,7 +266,7 @@ private struct CodingCodeCard: View {
                 Text(revealing ? "\(min(visible, shown.count))/\(block.lineCount) 行" : "\(block.lineCount) 行")
                     .font(.system(size: 6.6 * s, design: .monospaced))
                     .foregroundColor(.white.opacity(0.28))
-                if revealing || live {
+                if revealing {
                     CodingPulseDot(color: tint, s: s)
                 } else {
                     Circle()
@@ -261,10 +296,10 @@ private struct CodingCodeCard: View {
                         }
                         .padding(.vertical, 0.8 * s)
                     }
-                    if revealing || live {
+                    if revealing {
                         HStack(spacing: 4 * s) {
                             CodingPulseDot(color: tint, s: s)
-                            Text(revealing ? "正在写入…" : "等待下一步…")
+                            Text("正在写入…")
                                 .font(.system(size: 7 * s))
                                 .foregroundColor(.white.opacity(0.3))
                         }
@@ -418,9 +453,6 @@ struct CodingConsoleView: View {
                     .font(.system(size: 8.4 * s, weight: .semibold))
                     .foregroundColor(.white.opacity(0.64))
                 Spacer(minLength: 2 * s)
-                if model.chatBusy {
-                    CodingPulseDot(color: model.effectiveAccent, s: s)
-                }
             }
             .padding(.bottom, 5 * s)
 
@@ -431,7 +463,7 @@ struct CodingConsoleView: View {
                                  font: .system(size: 7.9 * s),
                                  color: .white.opacity(0.55),
                                  lineSpacing: 2 * s,
-                                 live: model.chatBusy)
+                                 live: false)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(7 * s)
                     .background(
@@ -448,6 +480,21 @@ struct CodingConsoleView: View {
             }
             .frame(height: 300 * s)
             .animation(.easeOut(duration: 0.2), value: model.codingThought)
+
+            if !model.codingThought.isEmpty && !model.chatBusy {
+                let interrupted = model.codingStatus == "出错了" || model.codingStatus == "已停止"
+                HStack(spacing: 4 * s) {
+                    Circle()
+                        .fill(interrupted
+                              ? Color(red: 1, green: 0.62, blue: 0.32)
+                              : Color(red: 0.42, green: 0.84, blue: 0.58))
+                        .frame(width: 4.2 * s, height: 4.2 * s)
+                    Text(interrupted ? "思考已结束" : "思考完成")
+                        .font(.system(size: 7.4 * s, weight: .medium))
+                        .foregroundColor(.white.opacity(0.38))
+                }
+                .padding(.top, 6 * s)
+            }
         }
     }
 

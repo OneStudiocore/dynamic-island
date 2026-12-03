@@ -28,6 +28,7 @@ final class CodingAgentService: ObservableObject {
     enum Event {
         case status(String)
         case thought(String)
+        case say(String)
         case plan([String])
         case step(Int, String)      // 1-based 计划序号；0 表示让界面顺延到下一个未完成项
         case command(String)
@@ -128,12 +129,22 @@ final class CodingAgentService: ObservableObject {
                !thought.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 onEvent(.thought(thought))
             }
+            let name = action.name
+            if name != "finish" && name != "done" {
+                let spoken = (action.json["say"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if let spoken, !spoken.isEmpty {
+                    onEvent(.say(String(spoken.prefix(300))))
+                } else {
+                    let fallback = Self.sayText(for: action)
+                    if !fallback.isEmpty { onEvent(.say(fallback)) }
+                }
+            }
             if let plan = action.json["plan"] as? [String] {
                 let titles = plan.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty }
                 if !titles.isEmpty { onEvent(.plan(titles)) }
             }
-            let name = action.name
             if name == "finish" || name == "done" {
                 let summary = (action.json["summary"] as? String)
                     ?? (action.json["message"] as? String)
@@ -360,6 +371,27 @@ final class CodingAgentService: ObservableObject {
         }
     }
 
+    /// 模型没有给 "say" 时，用动作生成一句给主对话看的正式话术。
+    private static func sayText(for action: Action) -> String {
+        let path = action.json["path"] as? String ?? ""
+        let command = action.json["command"] as? String ?? ""
+        switch action.name {
+        case "list":
+            return "我先看一下项目结构。"
+        case "read":
+            return path.isEmpty ? "我先读一下相关文件。" : "我先读取 `\(path)`。"
+        case "write":
+            return path.isEmpty ? "我来创建文件。" : "我来创建 `\(path)`。"
+        case "replace":
+            return path.isEmpty ? "我来修改文件。" : "我来修改 `\(path)`。"
+        case "run":
+            let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "我运行一下命令。" : "我运行一下 `\(String(trimmed.prefix(80)))`。"
+        default:
+            return ""
+        }
+    }
+
     private static func systemPrompt(workspace: URL) -> String {
         """
         You are the coding engine inside a macOS island app. You work only inside:
@@ -376,7 +408,10 @@ final class CodingAgentService: ObservableObject {
         {"action":"run","command":"shell command"}
         {"action":"finish","summary":"short summary of what changed"}
 
-        You may add fields "thought", "plan" and "step" to any action.
+        You may add fields "say", "thought", "plan" and "step" to any action.
+        "say" is the text shown in the main conversation: one or two short sentences
+        to the user, in the user's language, saying what you are about to do. Do not put
+        reasoning, JSON, code, or long explanations in "say"; those belong in "thought".
         "thought" is shown verbatim in the side panel: write your FULL reasoning there,
         not a one-line summary. Explain what you know, what you will do next, and why.
         Put the plan in that thought in plain language. Do not hide or abbreviate it.
@@ -385,6 +420,7 @@ final class CodingAgentService: ObservableObject {
         executes. The app marks it done after the action succeeds.
         Example:
         {"action":"read","path":"README.md","step":1,
+         "say":"我先读一下 README，确认标题在哪一行。",
          "plan":["读取 README，确认标题行","把标题改成 Hello Island","复核改动"],
          "thought":"先读 README，确认标题在第 1 行。\n计划：1. 读取并确认；2. 只改标题这一行；3. 再读一遍确认没有动到 hello。\n现在执行第 1 步。"}
 
