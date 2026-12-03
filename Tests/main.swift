@@ -329,6 +329,20 @@ check("只保留 </think> 后的正式回答") {
     try expectEqual(HelpIntent.finalAnswer("没有思考标签"), "没有思考标签")
 }
 
+check("自动识别：找功能 vs 报故障") {
+    try expect(!HelpIntent.looksLikeTrouble("桌宠大小在哪调"))
+    try expect(!HelpIntent.looksLikeTrouble("怎么关掉自动更新"))
+    try expect(!HelpIntent.looksLikeTrouble("剪贴板历史在哪里"))
+    try expect(HelpIntent.looksLikeTrouble("展开面板后鼠标移动会卡一下"))
+    try expect(HelpIntent.looksLikeTrouble("App 一打开就闪退"))
+    try expect(HelpIntent.looksLikeTrouble("点击设置按钮没反应"))
+}
+check("思考阶段不算答案") {
+    try expect(!HelpIntent.hasAnswer("用户问了个问题…"))
+    try expect(!HelpIntent.hasAnswer("还在想第一步"))
+    try expect(HelpIntent.hasAnswer("想一想\n</think>\n在「桌宠」页。"))
+}
+
 // MARK: - 汇总
 
 try? FileManager.default.removeItem(at: tmpRoot)

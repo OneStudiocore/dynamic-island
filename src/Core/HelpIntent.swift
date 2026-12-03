@@ -46,6 +46,23 @@ enum HelpIntent {
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// 这条回复里是否已经出现了正式答案（DeepSeek 先思考，`</think>` 之后才算答案）
+    static func hasAnswer(_ text: String) -> Bool {
+        text.contains("</think>")
+    }
+
+    /// 用户这句话像不像在报故障（而不是问功能在哪）。命中就直接走体检 + 源码排查。
+    static let troubleWords = [
+        "崩溃", "闪退", "卡顿", "卡住", "卡一下", "掉帧", "抖动", "没反应", "无响应",
+        "不动", "打不开", "开不了", "用不了", "不能用", "报错", "错误", "失败",
+        "异常", "坏了", "白条", "黑屏", "发热", "重启", "修复", "排查", "体检", "bug"
+    ]
+
+    static func looksLikeTrouble(_ query: String) -> Bool {
+        let q = query.lowercased()
+        return troubleWords.contains { q.contains($0) }
+    }
+
     /// 模型没给指令、或模型不可用时的兜底：按关键词命中数挑一页
     static func localMatch(_ query: String) -> String? {
         let q = query.lowercased()

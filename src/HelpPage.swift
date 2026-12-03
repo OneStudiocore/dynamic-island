@@ -8,7 +8,6 @@ import Combine
 final class HelpCenter: ObservableObject {
     static let shared = HelpCenter()
 
-    enum Mode { case guide, troubleshoot }
     enum ModelState { case unknown, checking, ready, missing, offline, pulling }
 
     struct Bubble: Identifiable {
@@ -16,19 +15,18 @@ final class HelpCenter: ObservableObject {
         var role: String          // "user" / "assistant" / "note"
         var text: String
         var openRaw: String?      // 这一条回复对应的设置页
-        var actions: Bool = false // 排障建议的操作行
+        var thinking = false      // 还在思考/刚起头，气泡里显示占位
+        var showChecks = false    // 这条回复后面附体检结果与动作
     }
 
     static let modelName = "deepseek-r1:1.5b"
 
-    @Published var mode: Mode = .guide
     @Published var messages: [Bubble] = []
     @Published var busy = false
     @Published var status = ""
     @Published var modelState: ModelState = .unknown
     @Published var checks: [HelpCheck] = []
     @Published var reportText = ""
-    @Published var symptom = ""
     @Published var draft = ""
     @Published var lastOpenedTitle: String?
 
@@ -94,7 +92,7 @@ final class HelpCenter: ObservableObject {
         }
     }
 
-    // MARK: 功能导航
+    // MARK: 统一对话：问了就自动判断是「找功能」还是「出故障」
 
     private var sectionTitles: [String: String] {
         var out: [String: String] = [:]
@@ -102,48 +100,134 @@ final class HelpCenter: ObservableObject {
         return out
     }
 
+    private var guideSystem: String {
+        """
+        你是「灵动岛」macOS App 的设置助手，既能带用户找功能，也能判断用户是不是遇到了故障。
+        设置页一览：
+        \(HelpIntent.mapText(sectionTitles))
+        规则：
+        1. 用户问某个功能在哪、怎么用：回答不超过三句，直接说在哪一页、点哪个开关；如果对应某个设置页，在最后单独一行输出 [OPEN:raw]，raw 用上面括号前的英文，只输出一个。
+        2. 用户其实在描述故障（崩溃、卡顿、没反应、报错、某个功能坏了）：不要猜位置，先在回答开头单独输出一行 [DIAG]，再用两句话说明你打算怎么查。
+        3. 不要编造不存在的功能；不确定就说到「精细调节」页里找。
+        """
+    }
+
+    private var diagnoseSystem: String {
+        """
+        你是「灵动岛」macOS App 的排障助手。根据用户描述、体检结果和源码片段，找出最可能的原因，给出 2~4 步可执行的处理办法；如果问题在代码里，给出最小修改点（文件名 + 函数）。不确定就说不确定，不要编造文件和命令。
+        """
+    }
+
     func send(_ text: String) async {
         let q = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, !busy else { return }
         messages.append(Bubble(role: "user", text: q))
         busy = true
-        status = L("DeepSeek 1.5B 正在想…")
         defer { busy = false; status = "" }
 
         guard modelState == .ready else {
             messages.append(Bubble(role: "note", text: modelState == .offline
                 ? L("连不上本机 Ollama，先打开 Ollama 再试。")
-                : L("还差 DeepSeek 1.5B 模型，点上面的「下载模型」。")))
+                : L("还差 DeepSeek 1.5B 模型，点上方的「下载模型」。")))
             return
         }
 
-        let system = """
-        你是「灵动岛」macOS App 的设置导航助手，只回答这个 App 的功能位置。
-        设置页一览：
-        \(HelpIntent.mapText(sectionTitles))
-        规则：
-        1. 回答不超过三句，直接说在哪一页、点哪个开关。
-        2. 如果问题对应某个设置页，在最后单独一行输出指令 [OPEN:raw]，raw 用上面括号前的英文；只输出一个。
-        3. 不要编造不存在的功能；不确定就说到「精细调节」页找。
-        """
-        var history: [ChatMessage] = [ChatMessage("system", system)]
-        for b in messages.suffix(6) where b.role != "note" {
-            history.append(ChatMessage(b.role == "user" ? "user" : "assistant", b.text))
+        // 规则先兜一层：明显的故障描述直接进排障流程，别让 1.5B 去猜功能位置
+        let byRule = HelpIntent.looksLikeTrouble(q)
+        var prompt = q
+        if byRule {
+            status = L("先做一次体检…")
+            await refreshChecks()
+            prompt = diagnosticContext(for: q)
+            status = L("对照源码排查中…")
         }
 
-        do {
-            let raw = try await LlamaService.complete(baseURL: endpoint, model: Self.modelName,
-                                                      messages: history, numCtx: 4096,
-                                                      temperature: 0.3, maxTokens: 700, timeout: 120)
-            let answer = HelpIntent.stripDirective(HelpIntent.finalAnswer(raw))
-            let directive = HelpIntent.parseDirective(raw)
-                ?? (q.contains("哪") || q.contains("怎么") ? HelpIntent.localMatch(q) : nil)
-            messages.append(Bubble(role: "assistant", text: answer.isEmpty ? L("我在，但这次没想出答案。再说细一点？") : answer,
-                                   openRaw: directive))
-            if let directive { scheduleOpen(directive) }
-        } catch {
-            messages.append(Bubble(role: "note", text: L("模型没有响应：") + error.localizedDescription))
+        var history: [ChatMessage] = [ChatMessage("system", byRule ? diagnoseSystem : guideSystem)]
+        for b in messages.dropLast().suffix(6) where b.role != "note" && !b.thinking {
+            history.append(ChatMessage(b.role == "user" ? "user" : "assistant", b.text))
         }
+        history.append(ChatMessage("user", prompt))
+
+        messages.append(Bubble(role: "assistant", text: "", thinking: true))
+        let index = messages.count - 1
+
+        do {
+            var acc = ""
+            try await LlamaService.chat(baseURL: endpoint, model: Self.modelName,
+                                        messages: history,
+                                        numCtx: byRule ? 8192 : 4096,
+                                        temperature: byRule ? 0.35 : 0.3,
+                                        maxTokens: byRule ? 1100 : 900,
+                                        onDelta: { delta in
+                acc += delta
+                guard index < self.messages.count else { return }
+                if HelpIntent.hasAnswer(acc) {
+                    self.messages[index].text = HelpIntent.stripDirective(HelpIntent.finalAnswer(acc))
+                    self.messages[index].thinking = false
+                }
+            })
+
+            guard index < messages.count else { return }
+            var answer = HelpIntent.stripDirective(HelpIntent.finalAnswer(acc))
+            var open = HelpIntent.parseDirective(acc)
+            let local = HelpIntent.localMatch(q)
+            if open == nil, !byRule, q.contains("哪") || q.contains("怎么") || q.contains("在") {
+                open = local
+            }
+            // 1.5B 偶尔只吐一句没用的结论：导航场景直接用关键词兜底成一句可读的话
+            if !byRule, answer.count < 12, let raw = open ?? local, let title = sectionTitles[raw] {
+                answer = L("在「") + title + L("」页里找这一项，往下翻就能看到对应的开关。")
+                open = raw
+            }
+            messages[index].text = answer.isEmpty
+                ? L("这次没想出答案，把问题再说细一点？")
+                : answer
+            messages[index].thinking = false
+            messages[index].openRaw = open
+
+            // 模型自己也可能判定这是故障：看到 [DIAG] 就把体检结果一起摆出来
+            // （已经有明确设置页跳转时不动它，避免把「找功能」误判成故障）
+            let selfDiag = !byRule && open == nil && (acc.contains("[DIAG]") || acc.contains("【DIAG】"))
+            if byRule || selfDiag {
+                if !byRule { await refreshChecks() }
+                messages[index].showChecks = true
+            }
+            if let open { scheduleOpen(open) }
+        } catch {
+            if index < messages.count {
+                messages[index].thinking = false
+                messages[index].text = L("模型没有响应：") + error.localizedDescription
+            }
+        }
+    }
+
+    private func refreshChecks() async {
+        if checks.isEmpty { checks = await HelpDiagnostics.run() }
+        reportText = checks.map { "\($0.ok ? "OK" : "FAIL") · \($0.name)：\($0.detail)" }
+            .joined(separator: "\n")
+    }
+
+    private func diagnosticContext(for q: String) -> String {
+        let source = loadSourceIndex()
+        let excerpt = source.isEmpty ? "" : SourceDigest.retrieve(index: source, query: q + "\n" + reportText)
+        var prompt = """
+        应用版本：\(UpdateChecker.currentVersion)
+        故障描述：\(q)
+        体检结果：
+        \(reportText.isEmpty ? "（还没跑体检）" : reportText)
+        """
+        if !excerpt.isEmpty {
+            prompt += "\n\n相关源码片段（来自当前构建）：\n\(excerpt)"
+        }
+        return prompt
+    }
+
+    private func loadSourceIndex() -> String {
+        if let url = Bundle.main.url(forResource: "SourceIndex", withExtension: "txt"),
+           let s = try? String(contentsOf: url, encoding: .utf8) {
+            return s
+        }
+        return ""
     }
 
     private func scheduleOpen(_ raw: String) {
@@ -161,86 +245,6 @@ final class HelpCenter: ObservableObject {
     func openNow(_ raw: String) {
         guard let sec = SettingsSection(rawValue: raw) else { return }
         SettingsState.shared.section = sec
-    }
-
-    // MARK: 故障排查
-
-    func runChecks() async {
-        guard !busy else { return }
-        busy = true
-        status = L("正在体检…")
-        defer { busy = false; status = "" }
-        let results = await HelpDiagnostics.run()
-        checks = results
-        reportText = results.map { "\($0.ok ? "OK" : "FAIL") · \($0.name)：\($0.detail)" }
-            .joined(separator: "\n")
-    }
-
-    func analyze() async {
-        let text = symptom.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else {
-            messages.append(Bubble(role: "note", text: L("先描述一下故障，或粘贴报错文字。")))
-            return
-        }
-        guard !busy else { return }
-        messages.append(Bubble(role: "user", text: text))
-        busy = true
-        defer { busy = false }
-
-        guard modelState == .ready else {
-            messages.append(Bubble(role: "note", text: L("排障需要 DeepSeek 1.5B，先在上面装好模型。")))
-            return
-        }
-        if checks.isEmpty { await runChecks() }
-
-        let source = loadSourceIndex()
-        let excerpt = source.isEmpty ? "" : SourceDigest.retrieve(index: source, query: text + "\n" + reportText)
-        let system = """
-        你是「灵动岛」macOS App 的排障助手。根据用户描述、体检结果和源码片段，找出最可能的原因，给出 2~4 步可执行的处理办法；如果问题在代码里，给出最小修改点（文件名 + 函数）。不确定就说不确定，不要编造文件和命令。
-        """
-        var prompt = """
-        应用版本：\(UpdateChecker.currentVersion)
-        故障描述：\(text)
-        体检结果：
-        \(reportText.isEmpty ? "（还没跑体检）" : reportText)
-        """
-        if !excerpt.isEmpty {
-            prompt += "\n\n相关源码片段（来自当前构建）：\n\(excerpt)"
-        }
-        messages.append(Bubble(role: "assistant", text: L("正在分析…"), actions: false))
-        let index = messages.count - 1
-        status = L("对照源码排查中…")
-
-        do {
-            var acc = ""
-            try await LlamaService.chat(baseURL: endpoint, model: Self.modelName,
-                                        messages: [ChatMessage("system", system), ChatMessage("user", prompt)],
-                                        numCtx: 8192, temperature: 0.35,
-                                        onDelta: { delta in
-                acc += delta
-                if index < self.messages.count {
-                    self.messages[index].text = HelpIntent.finalAnswer(acc)
-                }
-            })
-            if index < messages.count, acc.isEmpty {
-                messages[index].text = L("模型这次没有给出内容，试试把报错贴得更具体些。")
-            } else if index < messages.count {
-                messages[index].actions = true
-            }
-        } catch {
-            if index < messages.count {
-                messages[index].text = L("分析失败：") + error.localizedDescription
-            }
-        }
-        status = ""
-    }
-
-    private func loadSourceIndex() -> String {
-        if let url = Bundle.main.url(forResource: "SourceIndex", withExtension: "txt"),
-           let s = try? String(contentsOf: url, encoding: .utf8) {
-            return s
-        }
-        return ""
     }
 
     // MARK: 修复动作
@@ -368,7 +372,7 @@ final class ModelInstaller: NSObject, ObservableObject, URLSessionDownloadDelega
         }
         let modelfile = FileManager.default.temporaryDirectory.appendingPathComponent("island-modelfile")
         let template = #"""
-        <｜begin▁of▁sentence｜>{{ range .Messages }}{{ if eq .Role "system" }}{{ .Content }}{{ else if eq .Role "user" }}<｜User｜>{{ .Content }}{{ else if eq .Role "assistant" }}<｜Assistant｜>{{ .Content }}<｜end▁of▁sentence｜>{{ end }}{{ end }}<｜Assistant｜><think>
+        <｜begin▁of▁sentence｜>{{ range .Messages }}{{ if eq .Role "system" }}{{ .Content }}{{ else if eq .Role "user" }}<｜User｜>{{ .Content }}{{ else if eq .Role "assistant" }}<｜Assistant｜>{{ .Content }}<｜end▁of▁sentence｜>{{ end }}{{ end }}<｜Assistant｜>
         """#
         let body = "FROM \(dest.path)\nTEMPLATE \"\"\"\(template)\n\"\"\"\nPARAMETER temperature 0.6\nPARAMETER stop \"<｜end▁of▁sentence｜>\"\nPARAMETER stop \"<｜User｜>\"\n"
         try? body.write(to: modelfile, atomically: true, encoding: .utf8)
@@ -494,6 +498,8 @@ enum HelpDiagnostics {
 
 // MARK: - 设置页界面
 
+/// 一个对话面板搞定两件事：问功能在哪就带你跳页，描述故障就体检 + 对照源码排查。
+/// 视觉对齐岛内 AI 面板：用户气泡靠右染蓝，模型回答左侧无底、正文按 Markdown 渲染。
 struct HelpPage: View {
     @ObservedObject private var center = HelpCenter.shared
     @ObservedObject private var pull = ModelPullService.shared
@@ -503,22 +509,8 @@ struct HelpPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text(L("排查与帮助"))
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.9))
-                Spacer()
-                modeChip(L("功能导航"), on: center.mode == .guide) { switchMode(.guide) }
-                modeChip(L("故障排查"), on: center.mode == .troubleshoot) { switchMode(.troubleshoot) }
-            }
-
-            modelStatusCard
-
-            if center.mode == .guide {
-                guideBody
-            } else {
-                troubleshootBody
-            }
+            header
+            chatCard
         }
         .task {
             if center.modelState == .unknown { await center.prepare() }
@@ -531,39 +523,23 @@ struct HelpPage: View {
         }
     }
 
-    private func switchMode(_ m: HelpCenter.Mode) {
-        center.mode = m
-    }
+    // MARK: 顶栏：标题 + 模型状态
 
-    private func modeChip(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 10.5, weight: on ? .semibold : .medium))
-                .foregroundColor(.white.opacity(on ? 0.92 : 0.45))
-                .padding(.horizontal, 9)
-                .frame(height: 22)
-                .background(Capsule().fill(Color.white.opacity(on ? 0.12 : 0.04)))
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: 模型状态
-
-    @ViewBuilder
-    private var modelStatusCard: some View {
-        HStack(spacing: 9) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 6, height: 6)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(L("DeepSeek 1.5B · 本机运行"))
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundColor(.white.opacity(0.78))
-                Text(modelDetail)
-                    .font(.system(size: 10))
-                    .foregroundColor(.white.opacity(0.4))
-            }
+    private var header: some View {
+        HStack(spacing: 8) {
+            Text(L("排查与帮助"))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(.white.opacity(0.9))
             Spacer()
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 5, height: 5)
+                Text(statusLine)
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.white.opacity(0.45))
+                    .monospacedDigit()
+            }
             if center.modelState == .missing || center.modelState == .offline {
                 Button {
                     if center.modelState == .offline {
@@ -576,7 +552,7 @@ struct HelpPage: View {
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundColor(.white.opacity(0.9))
                         .padding(.horizontal, 10)
-                        .frame(height: 24)
+                        .frame(height: 22)
                         .background(Capsule().fill(blue.opacity(0.85)))
                 }
                 .buttonStyle(.plain)
@@ -588,9 +564,6 @@ struct HelpPage: View {
                     .monospacedDigit()
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.035)))
     }
 
     private var dotColor: Color {
@@ -601,120 +574,188 @@ struct HelpPage: View {
         }
     }
 
-    private var modelDetail: String {
+    private var statusLine: String {
         switch center.modelState {
-        case .ready: return L("已就绪，可离线问答")
+        case .ready: return L("DeepSeek 1.5B · 已就绪")
         case .checking: return L("正在连接本机 Ollama…")
-        case .pulling: return installer.status.isEmpty ? L("正在下载模型…") : installer.status + " · " + installer.bytesText
-        case .missing: return L("未安装，需下载约 1.1 GB 模型")
-        case .offline: return L("Ollama 没有运行，点重连会自动拉起")
+        case .pulling: return L("正在下载模型…")
+        case .missing: return L("未安装模型（约 1.1 GB）")
+        case .offline: return L("Ollama 没有运行")
         case .unknown: return L("尚未检查")
         }
     }
 
-    // MARK: 功能导航
+    // MARK: 对话
 
-    private var guideBody: some View {
+    private var chatCard: some View {
         VStack(spacing: 0) {
             inputRow
             Divider().overlay(Color.white.opacity(0.07))
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if center.messages.isEmpty {
-                            suggestions
-                        }
+                    VStack(alignment: .leading, spacing: 10) {
+                        if center.messages.isEmpty { intro }
                         ForEach(center.messages) { b in
                             bubble(b)
                                 .id(b.id)
                         }
-                        if center.busy {
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.mini)
-                                Text(center.status)
-                                    .font(.system(size: 10.5))
-                                    .foregroundColor(.white.opacity(0.5))
-                            }
-                            .padding(.leading, 2)
-                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
                 }
                 .frame(maxHeight: .infinity)
                 .onChange(of: center.messages.count) { _, _ in
-                    if let last = center.messages.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } }
+                    if let last = center.messages.last {
+                        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(last.id, anchor: .bottom) }
+                    }
+                }
+                .onChange(of: center.messages.last?.text) { _, _ in
+                    if let last = center.messages.last {
+                        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(last.id, anchor: .bottom) }
+                    }
                 }
             }
         }
-        .frame(height: 400)
+        .frame(maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.035)))
     }
 
-    private var suggestions: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(L("问我在哪，我会直接把你送到那一页"))
-                .font(.system(size: 10.5))
-                .foregroundColor(.white.opacity(0.45))
-            ForEach([L("桌宠大小在哪调？"), L("怎么关掉自动更新？"), L("剪贴板历史在哪里？")], id: \.self) { q in
-                Button {
-                    Task { await center.send(q) }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(q)
-                            .font(.system(size: 11.5))
-                            .foregroundColor(.white.opacity(0.72))
-                        Spacer()
-                        Image(systemName: "arrow.turn.down.right")
-                            .font(.system(size: 9))
-                            .foregroundColor(.white.opacity(0.3))
-                    }
-                    .padding(.horizontal, 9)
-                    .frame(height: 28)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.05)))
-        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+    private var intro: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.white.opacity(0.4))
+                Text(L("问功能在哪，或者说说哪里不对劲"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.75))
             }
+            Text(L("会自动判断：找功能直接带你跳到那一页，报故障就先体检、再对照源码给修法。"))
+                .font(.system(size: 10.5))
+                .foregroundColor(.white.opacity(0.42))
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach([L("桌宠大小在哪调？"), L("怎么关掉自动更新？"),
+                         L("展开面板后鼠标移动会卡一下")], id: \.self) { q in
+                    Button {
+                        Task { await send(q) }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(q)
+                                .font(.system(size: 11.5))
+                                .foregroundColor(.white.opacity(0.72))
+                            Spacer()
+                            Image(systemName: "arrow.turn.down.right")
+                                .font(.system(size: 9))
+                                .foregroundColor(.white.opacity(0.3))
+                        }
+                        .padding(.horizontal, 9)
+                        .frame(height: 28)
+                        .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.05)))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.top, 2)
         }
-        .padding(.bottom, 4)
     }
 
     private var inputRow: some View {
         HStack(spacing: 8) {
-            TextField(L("比如：透明度在哪里改？"), text: $center.draft)
+            TextField("", text: $center.draft)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12))
-                .foregroundColor(.white.opacity(0.9))
-                .padding(.horizontal, 10)
+                .foregroundColor(.white)
+                .padding(.horizontal, 12)
                 .frame(height: 30)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Tokens.S.sunken))
+                .overlay(alignment: .leading) {
+                    if center.draft.isEmpty {
+                        Text(L("比如：透明度在哪里改？"))
+                            .font(.system(size: 12))
+                            .foregroundColor(.white.opacity(0.25))
+                            .padding(.leading, 12)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .background(Capsule().fill(Tokens.S.sunken))
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
                 .onSubmit { submit() }
-            Button(action: submit) {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 18))
-                    .foregroundColor(center.draft.isEmpty || center.busy ? .white.opacity(0.25) : blue)
+
+            if center.busy {
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.mini)
+                    Text(center.status.isEmpty ? L("正在想…") : center.status)
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.white.opacity(0.45))
+                        .lineLimit(1)
+                }
+            } else {
+                Button(action: submit) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(.white.opacity(center.draft.isEmpty ? 0.35 : 1))
+                        .frame(width: 26, height: 26)
+                        .background(Circle().fill(center.draft.isEmpty ? Color(white: 0.18) : blue))
+                }
+                .buttonStyle(.plain)
+                .disabled(center.draft.isEmpty)
+                .accessibilityLabel(L("发送"))
             }
-            .buttonStyle(.plain)
-            .disabled(center.draft.isEmpty || center.busy)
         }
         .padding(10)
     }
 
     private func submit() {
         let text = center.draft
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         center.draft = ""
-        Task { await center.send(text) }
+        Task { await send(text) }
     }
 
+    private func send(_ text: String) {
+        Task { await HelpCenter.shared.send(text) }
+    }
+
+    // MARK: 气泡
+
+    @ViewBuilder
     private func bubble(_ b: HelpCenter.Bubble) -> some View {
-        HStack(alignment: .top, spacing: 0) {
-            if b.role == "user" { Spacer(minLength: 40) }
-            VStack(alignment: .leading, spacing: 5) {
+        if b.role == "user" {
+            HStack {
+                Spacer(minLength: 44)
                 Text(b.text)
                     .font(.system(size: 11.5))
-                    .foregroundColor(.white.opacity(b.role == "note" ? 0.5 : 0.86))
-                    .lineSpacing(2.5)
+                    .foregroundColor(.white.opacity(0.92))
+                    .lineSpacing(2)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(blue.opacity(0.20)))
                     .fixedSize(horizontal: false, vertical: true)
+            }
+        } else if b.role == "note" {
+            Text(b.text)
+                .font(.system(size: 10.5))
+                .foregroundColor(.white.opacity(0.45))
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                if b.thinking {
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.mini)
+                        Text(center.status.isEmpty ? L("正在对照源码…") : center.status)
+                            .font(.system(size: 10.5))
+                            .foregroundColor(.white.opacity(0.34))
+                    }
+                } else {
+                    Text(markdown(b.text))
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.white.opacity(0.80))
+                        .lineSpacing(2.5)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+
                 if let raw = b.openRaw, let sec = SettingsSection(rawValue: raw) {
                     Button {
                         center.openNow(raw)
@@ -728,21 +769,46 @@ struct HelpPage: View {
                     }
                     .buttonStyle(.plain)
                 }
-                if b.actions && b.role == "assistant" {
-                    HStack(spacing: 6) {
-                        smallAction(L("重启灵动岛")) { center.restartApp() }
-                        smallAction(L("打开崩溃日志")) { center.openLogFolder() }
-                        smallAction(L("复制报告")) { center.copyReport() }
-                    }
-                    .padding(.top, 2)
+
+                if b.showChecks && !center.checks.isEmpty {
+                    checksCard
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(RoundedRectangle(cornerRadius: 9)
-                .fill(b.role == "user" ? blue.opacity(0.16) : Color.white.opacity(0.05)))
-            if b.role != "user" { Spacer(minLength: 30) }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    /// 体检结果 + 修复动作，跟在排障回答后面
+    private var checksCard: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(L("体检结果"))
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(.white.opacity(0.45))
+                .padding(.bottom, 1)
+            ForEach(center.checks) { c in
+                HStack(spacing: 6) {
+                    Image(systemName: c.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .font(.system(size: 9.5))
+                        .foregroundColor(c.ok ? Color(red: 0.2, green: 0.78, blue: 0.45) : Color(red: 0.95, green: 0.4, blue: 0.4))
+                    Text(c.name)
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.white.opacity(0.7))
+                    Spacer(minLength: 8)
+                    Text(c.detail)
+                        .font(.system(size: 10))
+                        .foregroundColor(.white.opacity(0.4))
+                        .lineLimit(1)
+                }
+            }
+            HStack(spacing: 6) {
+                smallAction(L("重启灵动岛")) { center.restartApp() }
+                smallAction(L("打开崩溃日志")) { center.openLogFolder() }
+                smallAction(L("复制报告")) { center.copyReport() }
+            }
+            .padding(.top, 3)
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.05)))
     }
 
     private func smallAction(_ title: String, action: @escaping () -> Void) -> some View {
@@ -757,104 +823,14 @@ struct HelpPage: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: 故障排查
-
-    private var troubleshootBody: some View {
-        VStack(spacing: 10) {
-            VStack(spacing: 0) {
-                HStack {
-                    Text(L("一键体检"))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(.white.opacity(0.8))
-                    Spacer()
-                    Button {
-                        Task { await center.runChecks() }
-                    } label: {
-                        Text(center.busy ? L("检查中…") : (center.checks.isEmpty ? L("开始体检") : L("再查一次")))
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.9))
-                            .padding(.horizontal, 10)
-                            .frame(height: 24)
-                            .background(Capsule().fill(blue.opacity(0.8)))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(center.busy)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-
-                if center.checks.isEmpty {
-                    Text(L("查签名、文件完整性、本地模型、崩溃记录和磁盘空间。"))
-                        .font(.system(size: 10))
-                        .foregroundColor(.white.opacity(0.4))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 11)
-                } else {
-                    ForEach(center.checks) { c in
-                        HStack(spacing: 7) {
-                            Image(systemName: c.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                .font(.system(size: 10))
-                                .foregroundColor(c.ok ? Color(red: 0.2, green: 0.78, blue: 0.45) : Color(red: 0.95, green: 0.4, blue: 0.4))
-                            Text(c.name)
-                                .font(.system(size: 11))
-                                .foregroundColor(.white.opacity(0.72))
-                            Spacer()
-                            Text(c.detail)
-                                .font(.system(size: 10))
-                                .foregroundColor(.white.opacity(0.42))
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(height: 25)
-                    }
-                    .padding(.bottom, 6)
-                }
-            }
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.035)))
-
-            VStack(alignment: .leading, spacing: 7) {
-                Text(L("描述故障或粘贴报错"))
-                    .font(.system(size: 10))
-                    .foregroundColor(.white.opacity(0.4))
-                TextEditor(text: $center.symptom)
-                    .font(.system(size: 11.5))
-                    .scrollContentBackground(.hidden)
-                    .foregroundColor(.white.opacity(0.85))
-                    .padding(6)
-                    .frame(height: 64)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Tokens.S.sunken))
-
-                HStack(spacing: 7) {
-                    Button {
-                        Task { await center.analyze() }
-                    } label: {
-                        Text(center.busy ? L("正在排查…") : L("让 DeepSeek 对照源码排查"))
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 30)
-                            .background(Capsule().fill(blue))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(center.busy)
-                    smallAction(L("崩溃日志")) { center.openLogFolder() }
-                    smallAction(L("重启")) { center.restartApp() }
-                }
-            }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.035)))
-
-            if !center.messages.isEmpty {
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(center.messages) { b in bubble(b) }
-                    }
-                    .padding(12)
-                }
-                .frame(maxHeight: 200)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.035)))
-            }
-        }
+    /// 模型常输出 **加粗** / `代码`：渲染成真实样式
+    private func markdown(_ raw: String) -> AttributedString {
+        let opts = AttributedString.MarkdownParsingOptions(
+            allowsExtendedAttributes: false,
+            interpretedSyntax: .inlineOnlyPreservingWhitespace,
+            failurePolicy: .returnPartiallyParsedIfPossible
+        )
+        if let parsed = try? AttributedString(markdown: raw, options: opts) { return parsed }
+        return AttributedString(raw)
     }
 }

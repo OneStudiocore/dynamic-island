@@ -73,13 +73,14 @@ enum LlamaService {
         messages: [ChatMessage],
         numCtx: Int = 4096,
         temperature: Double = 0.6,
+        maxTokens: Int? = nil,
         onDelta: @escaping @MainActor (String) -> Void,
         onMetrics: (@MainActor (Int, Int) -> Void)? = nil,
         onThinking: @escaping @MainActor (String) -> Void = { _ in }
     ) async throws {
         let req = try makeRequest(baseURL: baseURL, model: model, messages: messages,
                                   numCtx: numCtx, temperature: temperature,
-                                  stream: true, maxTokens: nil, apiChat: true)
+                                  stream: true, maxTokens: maxTokens, apiChat: true)
 
         let (bytes, resp) = try await URLSession.shared.bytes(for: req)
         guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
