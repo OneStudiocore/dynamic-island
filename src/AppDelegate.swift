@@ -34,6 +34,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         repositionIsland()
         window.orderFrontRegardless()
 
+        // 「检查更新」页里打开的自动更新：启动后静默查一次，有新版本就停在检查更新页
+        if !ProcessInfo.processInfo.arguments.contains(where: { $0.hasPrefix("--demo") }) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                guard let self else { return }
+                Task { @MainActor in
+                    guard UpdateChecker.autoCheckEnabled else { return }
+                    if let deferDate = UserDefaults.standard.object(forKey: "update.deferUntil") as? Date,
+                       deferDate > Date() { return }
+                    guard let info = try? await UpdateChecker.latest(),
+                          VersionCompare.isNewer(info.version, than: UpdateChecker.currentVersion) else { return }
+                    SettingsState.shared.section = .about
+                    self.settings.show()
+                }
+            }
+        }
+        if ProcessInfo.processInfo.arguments.contains("--demo-update")
+            || ProcessInfo.processInfo.arguments.contains("--update-page") {
+            SettingsState.shared.section = .about
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                self?.settings.show()
+            }
+        }
+
         // 面板宽度 / 整体缩放改了以后，窗口也要跟着重算；否则三栏控制台会
         // 被旧的 978pt 窗口裁掉左右两栏，看起来就是“歪的”。
         model.$panelWidth
@@ -835,8 +858,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         settings.show()
     }
-    @objc private func checkForUpdates() {
-        UpdateChecker.checkManually()
+    @MainActor @objc private func checkForUpdates() {
+        SettingsState.shared.section = .about
+        settings.show()
     }
 
     @objc private func refreshWeather() { model.refreshWeather() }

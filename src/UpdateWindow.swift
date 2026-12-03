@@ -1,0 +1,570 @@
+import SwiftUI
+import AppKit
+import CryptoKit
+
+// MARK: - 下载器
+
+/// 边下边报进度：已收字节、总字节、估算剩余秒数。不计算百分比文案。
+final class ReleaseDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    var onProgress: ((_ received: Int64, _ expected: Int64, _ eta: TimeInterval?) -> Void)?
+    var onFinish: ((Result<URL, Error>) -> Void)?
+
+    private var session: URLSession!
+    private var startedAt: Date?
+    private var lastSampleAt: Date?
+    private var lastSampleBytes: Int64 = 0
+    private var smoothedRate: Double = 0
+    private var destination: URL?
+
+    func start(_ asset: ReleaseAsset) {
+        let dest = ReleaseDownloader.uniqueDestination(named: asset.name)
+        destination = dest
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 600
+        session = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+        let task = session.downloadTask(with: asset.url)
+        startedAt = Date()
+        task.resume()
+    }
+
+    func cancel() {
+        session?.invalidateAndCancel()
+    }
+
+    private static func uniqueDestination(named name: String) -> URL {
+        let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        var url = dir.appendingPathComponent(name)
+        var i = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            let base = (name as NSString).deletingPathExtension
+            let ext = (name as NSString).pathExtension
+            url = dir.appendingPathComponent(ext.isEmpty ? "\(base) \(i)" : "\(base) \(i).\(ext)")
+            i += 1
+        }
+        return url
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64,
+                    totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        let now = Date()
+        let expected = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : 0
+        if let last = lastSampleAt {
+            let dt = now.timeIntervalSince(last)
+            if dt >= 0.4 {
+                let db = Double(totalBytesWritten - lastSampleBytes)
+                let rate = db / dt
+                smoothedRate = smoothedRate == 0 ? rate : smoothedRate * 0.7 + rate * 0.3
+                lastSampleAt = now
+                lastSampleBytes = totalBytesWritten
+            }
+        } else {
+            lastSampleAt = now
+            lastSampleBytes = totalBytesWritten
+        }
+        var eta: TimeInterval?
+        if expected > 0, smoothedRate > 1 {
+            eta = max(0, Double(expected - totalBytesWritten) / smoothedRate)
+        }
+        DispatchQueue.main.async { [weak self] in
+            self?.onProgress?(totalBytesWritten, expected, eta)
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        guard let destination else { return }
+        do {
+            try FileManager.default.moveItem(at: location, to: destination)
+            DispatchQueue.main.async { [weak self] in
+                self?.onFinish?(.success(destination))
+            }
+        } catch {
+            DispatchQueue.main.async { [weak self] in
+                self?.onFinish?(.failure(error))
+            }
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let error else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.onFinish?(.failure(error))
+        }
+    }
+}
+
+// MARK: - 页面状态
+
+@MainActor
+final class UpdatePageModel: ObservableObject {
+    enum Phase {
+        case checking
+        case upToDate(UpdateInfo)
+        case available(UpdateInfo)
+        case downloading(UpdateInfo)
+        case done(UpdateInfo, URL)
+        case failed(String)
+    }
+
+    @Published var phase: Phase = .checking
+    @Published var received: Int64 = 0
+    @Published var expected: Int64 = 0
+    @Published var eta: TimeInterval?
+    @Published var requesting = false
+    @Published var autoOn = UserDefaults.standard.object(forKey: "update.auto") as? Bool ?? true
+    @Published var includePrerelease = UserDefaults.standard.bool(forKey: "update.prerelease")
+
+    private let downloader = ReleaseDownloader()
+    private var preset: UpdateInfo?
+    private let demo: Bool
+
+    init(preset: UpdateInfo? = nil, demo: Bool = false) {
+        self.preset = preset
+        self.demo = demo || ProcessInfo.processInfo.arguments.contains("--demo-update")
+    }
+
+    func setAuto(_ on: Bool) {
+        autoOn = on
+        UserDefaults.standard.set(on, forKey: "update.auto")
+    }
+
+    func load() async {
+        phase = .checking
+        if let preset {
+            phase = .available(preset)
+            return
+        }
+        do {
+            var info = try await UpdateChecker.latest()
+            if demo {
+                // 演示态：版本号 +0.1，说明仍取仓库真实更新日志
+                var bumped = Int((info.version.split(separator: ".").last ?? "4") ?? "4") ?? 4
+                bumped += 1
+                let parts = info.version.split(separator: ".")
+                let head = parts.dropLast().map(String.init).joined(separator: ".")
+                info.version = head.isEmpty ? "\(bumped)" : "\(head).\(bumped)"
+            }
+            if demo || VersionCompare.isNewer(info.version, than: UpdateChecker.currentVersion) {
+                phase = .available(info)
+            } else {
+                phase = .upToDate(info)
+            }
+        } catch {
+            phase = .failed(error.localizedDescription)
+        }
+    }
+
+    func startDownload(_ info: UpdateInfo) {
+        guard let dmg = info.dmg else {
+            NSWorkspace.shared.open(info.pageURL)
+            return
+        }
+        requesting = true
+        received = 0
+        expected = dmg.size
+        eta = nil
+        phase = .downloading(info)
+        downloader.onProgress = { [weak self] got, total, eta in
+            guard let self else { return }
+            self.requesting = false
+            self.phase = .downloading(info)
+            self.received = got
+            if total > 0 { self.expected = total }
+            self.eta = eta
+        }
+        downloader.onFinish = { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let url):
+                self.eta = nil
+                if let digest = dmg.digest, digest.hasPrefix("sha256:") {
+                    let expectedHex = String(digest.dropFirst(7)).lowercased()
+                    if let hash = Self.sha256(url), hash != expectedHex {
+                        self.phase = .failed(L("安装包校验没通过，建议去发布页重新下载"))
+                        return
+                    }
+                }
+                self.phase = .done(info, url)
+            case .failure(let err):
+                self.phase = .failed(err.localizedDescription)
+            }
+        }
+        downloader.start(dmg)
+    }
+
+    static func sha256(_ url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    var progressFraction: Double {
+        guard expected > 0 else { return 0 }
+        return min(1, max(0, Double(received) / Double(expected)))
+    }
+
+    var etaText: String? {
+        guard let eta else { return nil }
+        if eta < 5 { return L("马上就好") }
+        let secs = Int(eta.rounded())
+        if secs < 60 { return L("约剩 ") + "\(secs) " + L("秒") }
+        let m = secs / 60, s = secs % 60
+        if m < 60 { return L("约剩 ") + "\(m) " + L("分 ") + "\(s) " + L("秒") }
+        return L("约剩 ") + "\(m / 60) " + L("小时 ")
+    }
+}
+
+// MARK: - 界面
+
+struct SoftwareUpdateView: View {
+    @StateObject private var model: UpdatePageModel
+    private let cardColor = Color(red: 0.11, green: 0.11, blue: 0.118)
+    private let blue = Color(red: 0.04, green: 0.52, blue: 1.0)
+
+    init() {
+        _model = StateObject(wrappedValue: UpdatePageModel())
+    }
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Text(L("软件更新"))
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 2)
+            settingsCard
+            content
+            Text(L("更新即表示你同意 MIT 许可与第三方组件说明。"))
+                .font(.system(size: 11.5))
+                .foregroundColor(.white.opacity(0.38))
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 4)
+        }
+        .frame(maxWidth: 520)
+        .frame(maxWidth: .infinity)
+        .task { await model.load() }
+    }
+
+    private var settingsCard: some View {
+        VStack(spacing: 0) {
+            Button {
+                model.setAuto(!model.autoOn)
+            } label: {
+                rowLabel(L("自动更新"), value: model.autoOn ? L("打开") : L("关闭"), chevron: true)
+            }
+            .buttonStyle(.plain)
+            Divider().overlay(Color.white.opacity(0.08)).padding(.leading, 16)
+            Button {
+                NSWorkspace.shared.open(UpdateChecker.releasesPage)
+            } label: {
+                rowLabel(L("预发布版本"), value: "GitHub Pre-release", chevron: true)
+            }
+            .buttonStyle(.plain)
+        }
+        .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(cardColor))
+    }
+
+    private func rowLabel(_ title: String, value: String, chevron: Bool) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.system(size: 16))
+                .foregroundColor(.white)
+            Spacer(minLength: 12)
+            Text(value)
+                .font(.system(size: 16))
+                .foregroundColor(.white.opacity(0.5))
+            if chevron {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.35))
+            }
+        }
+        .padding(.horizontal, 20)
+        .frame(height: 54)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch model.phase {
+        case .checking:
+            VStack(spacing: 14) {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(1.1)
+                Text(L("正在检查更新…"))
+                    .font(.system(size: 15))
+                    .foregroundColor(.white.opacity(0.55))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 190)
+
+        case .available(let info):
+            updateCard(info, state: .available)
+        case .upToDate(let info):
+            updateCard(info, state: .upToDate)
+        case .downloading(let info):
+            updateCard(info, state: .downloading)
+        case .done(let info, let url):
+            updateCard(info, state: .done(url))
+        case .failed(let reason):
+            VStack(spacing: 14) {
+                Text(L("检查更新失败"))
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(.white)
+                Text(reason)
+                    .font(.system(size: 13))
+                    .foregroundColor(.white.opacity(0.5))
+                    .multilineTextAlignment(.center)
+                Button(L("重试")) { Task { await model.load() } }
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(blue)
+                    .padding(.top, 2)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 90)
+        }
+    }
+
+    private enum CardState { case available, upToDate, downloading, done(URL) }
+
+    private func updateCard(_ info: UpdateInfo, state: CardState) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 14) {
+                appIcon
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(L("灵动岛 ") + info.version)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundColor(.white)
+                    subtitle(info, state: state)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 20)
+
+            if !info.notes.isEmpty, case .available = state {
+                Text(verbatim: UpdatePageModel.prettyNotes(info.notes))
+                    .font(.system(size: 14.5))
+                    .foregroundColor(.white.opacity(0.92))
+                    .lineSpacing(5)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 16)
+            } else if !info.notes.isEmpty, case .downloading = state {
+                Text(verbatim: UpdatePageModel.prettyNotes(info.notes))
+                    .font(.system(size: 14.5))
+                    .foregroundColor(.white.opacity(0.92))
+                    .lineSpacing(5)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 16)
+            } else if case .upToDate = state {
+                Text(L("当前已经是最新版本，等新版本发布时再来这里。"))
+                    .font(.system(size: 14))
+                    .foregroundColor(.white.opacity(0.5))
+                    .padding(.horizontal, 20)
+                    .padding(.top, 14)
+            }
+
+            Divider().overlay(Color.white.opacity(0.08))
+                .padding(.top, 18)
+
+            switch state {
+            case .available:
+                VStack(spacing: 0) {
+                    Button {
+                        model.startDownload(info)
+                    } label: {
+                        Text(L("现在更新"))
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 48)
+                            .background(Capsule().fill(blue))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        // 记一个「今晚」的时间点，页面先收起；下次启动过了这个点会再检查
+                        let tonight = Calendar.current.date(bySettingHour: 23, minute: 0, second: 0, of: Date()) ?? Date()
+                        UserDefaults.standard.set(tonight, forKey: "update.deferUntil")
+                        SettingsState.shared.section = .general
+                    } label: {
+                        Text(L("今晚更新"))
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(blue)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 16)
+                            .padding(.bottom, 12)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
+                .padding(.bottom, 6)
+
+            case .downloading:
+                progressBlock(info)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 16)
+                    .padding(.bottom, 24)
+
+            case .done(let url):
+                VStack(spacing: 0) {
+                    Text(L("已下载完成，打开安装包即可替换当前版本。"))
+                        .font(.system(size: 13))
+                        .foregroundColor(.white.opacity(0.5))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, 12)
+                    Button {
+                        NSWorkspace.shared.open(url)
+                    } label: {
+                        Text(L("打开安装包"))
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 48)
+                            .background(Capsule().fill(blue))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
+                .padding(.bottom, 18)
+
+            case .upToDate:
+                HStack(spacing: 7) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundColor(Color(red: 0.2, green: 0.78, blue: 0.45))
+                    Text(L("已是最新版本"))
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(.white.opacity(0.75))
+                    Spacer()
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 18)
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(cardColor))
+    }
+
+    @ViewBuilder
+    private func subtitle(_ info: UpdateInfo, state: CardState) -> some View {
+        let sizeText = info.dmg.map { ByteSize.human($0.size) } ?? ""
+        switch state {
+        case .available:
+            Text(sizeText)
+                .font(.system(size: 12.5))
+                .foregroundColor(.white.opacity(0.5))
+        case .downloading:
+            if model.requesting {
+                Text(L("正在请求更新…"))
+                    .font(.system(size: 12.5))
+                    .foregroundColor(.white.opacity(0.6))
+            } else {
+                Text(L("正在下载 ") + sizeText)
+                    .font(.system(size: 12.5))
+                    .foregroundColor(.white.opacity(0.6))
+            }
+        case .upToDate:
+            Text(L("当前版本"))
+                .font(.system(size: 12.5))
+                .foregroundColor(.white.opacity(0.5))
+        case .done:
+            Text(L("已下载到「下载」文件夹"))
+                .font(.system(size: 12.5))
+                .foregroundColor(.white.opacity(0.5))
+        }
+    }
+
+    private func progressBlock(_ info: UpdateInfo) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.1))
+                    Capsule()
+                        .fill(LinearGradient(colors: [blue, Color(red: 0.35, green: 0.68, blue: 1)],
+                                             startPoint: .leading, endPoint: .trailing))
+                        .frame(width: max(6, geo.size.width * CGFloat(model.progressFraction)))
+                        .animation(.easeOut(duration: 0.25), value: model.progressFraction)
+                }
+            }
+            .frame(height: 8)
+            .opacity(model.requesting ? 0 : 1)
+
+            HStack(spacing: 6) {
+                Text(model.requesting ? L("正在请求更新…") : L("正在下载…"))
+                    .font(.system(size: 12.5))
+                    .foregroundColor(.white.opacity(0.55))
+                Spacer()
+                if let eta = model.etaText, !model.requesting {
+                    Text(eta)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(.white.opacity(0.55))
+                        .monospacedDigit()
+                }
+            }
+        }
+    }
+
+    private var appIcon: some View {
+        Group {
+            if let icon = SoftwareUpdateView.appIconImage {
+                Image(nsImage: icon)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(Color(white: 0.2))
+            }
+        }
+        .frame(width: 58, height: 58)
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .background(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(Color(white: 0.19))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+        )
+    }
+
+    private static let appIconImage: NSImage? = {
+        if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+           let img = NSImage(contentsOf: url) {
+            return img
+        }
+        return NSApp.applicationIconImage
+    }()
+}
+
+extension UpdatePageModel {
+    /// 把 GitHub 的 Markdown 弄成能直接读的段落：去标题井号、加粗星号、折叠空行
+    static func prettyNotes(_ raw: String) -> String {
+        var lines: [String] = []
+        for var line in raw.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("#") {
+                line = String(trimmed.drop(while: { $0 == "#" })).trimmingCharacters(in: .whitespaces)
+            } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+                line = "·  " + trimmed.dropFirst(2)
+            }
+            line = line.replacingOccurrences(of: "**", with: "")
+            line = line.replacingOccurrences(of: "`", with: "")
+            lines.append(line)
+        }
+        var result = lines.joined(separator: "\n")
+        while result.contains("\n\n\n") {
+            result = result.replacingOccurrences(of: "\n\n\n", with: "\n\n")
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}

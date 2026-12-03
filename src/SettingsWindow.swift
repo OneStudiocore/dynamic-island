@@ -54,7 +54,7 @@ final class SettingsWindowController {
         }
         let hosting = NSHostingView(rootView: SettingsView(model: model,
                                                           onClose: { [weak self] in self?.close() }))
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 620),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 780),
                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                          backing: .buffered,
                          defer: false)
@@ -64,7 +64,7 @@ final class SettingsWindowController {
         w.isMovableByWindowBackground = true
         w.backgroundColor = NSColor(red: 0.08, green: 0.085, blue: 0.1, alpha: 1)
         w.contentView = hosting
-        w.minSize = NSSize(width: 700, height: 520)
+        w.minSize = NSSize(width: 700, height: 560)
         w.center()
         w.isReleasedWhenClosed = false
         window = w
@@ -97,7 +97,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .ai: return L("本地 AI")
         case .cloudAI: return L("云端 AI")
         case .storage: return L("笔记与暂存")
-        case .about: return L("关于")
+        case .about: return L("检查更新")
         }
     }
 
@@ -113,7 +113,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .ai: return "sparkles"
         case .cloudAI: return "cloud"
         case .storage: return "tray.full"
-        case .about: return "info.circle"
+        case .about: return "arrow.triangle.2.circlepath"
         }
     }
 }
@@ -251,7 +251,7 @@ struct SettingsView: View {
         case .ai: AIPage(model: model)
         case .cloudAI: CloudAIPage(model: model)
         case .storage: StoragePage(model: model)
-        case .about: AboutPage(model: model)
+        case .about: SoftwareUpdateView()
         }
     }
 }
@@ -1871,36 +1871,6 @@ struct StoragePage: View {
                     Button(L("在访达中打开")) { model.revealStashFolder() }
                         .font(.system(size: 11))
                 }
-            }
-        }
-    }
-}
-
-struct AboutPage: View {
-    @ObservedObject var model: IslandModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            SettingsCard(title: L("灵动岛")) {
-                Text(L("原生 AppKit + SwiftUI，深度模仿 iPhone 灵动岛。"))
-                    .font(.system(size: 12))
-                    .foregroundColor(.white.opacity(0.7))
-                Text(L("版本 ") + UpdateChecker.currentVersion + L(" · macOS 26+ · 无 Dock 图标"))
-                    .font(.system(size: 10.5))
-                    .foregroundColor(.white.opacity(0.4))
-                HStack(spacing: 10) {
-                    Button(L("检查更新")) { UpdateChecker.checkManually() }
-                        .font(.system(size: 11))
-                    Button(L("项目主页")) {
-                        if let url = URL(string: "https://github.com/OneStudiocore/dynamic-island") {
-                            NSWorkspace.shared.open(url)
-                        }
-                    }
-                    .font(.system(size: 11))
-                    Button(L("退出灵动岛")) { model.quit() }
-                        .font(.system(size: 11))
-                }
-                .padding(.top, 4)
             }
         }
     }
