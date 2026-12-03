@@ -117,6 +117,7 @@ final class UpdatePageModel: ObservableObject {
     @Published var requesting = false
     @Published var autoOn = UserDefaults.standard.object(forKey: "update.auto") as? Bool ?? true
     @Published var includePrerelease = UserDefaults.standard.bool(forKey: "update.prerelease")
+    @Published var deferred = false
 
     private let downloader = ReleaseDownloader()
     private var preset: UpdateInfo?
@@ -222,87 +223,96 @@ final class UpdatePageModel: ObservableObject {
 
 struct SoftwareUpdateView: View {
     @StateObject private var model: UpdatePageModel
-    private let cardColor = Color(red: 0.11, green: 0.11, blue: 0.118)
-    private let blue = Color(red: 0.04, green: 0.52, blue: 1.0)
 
     init() {
         _model = StateObject(wrappedValue: UpdatePageModel())
     }
 
+    private let blue = Color(red: 0.04, green: 0.52, blue: 1.0)
+    private let green = Color(red: 0.2, green: 0.78, blue: 0.45)
+
     var body: some View {
-        VStack(spacing: 16) {
-            Text(L("软件更新"))
-                .font(.system(size: 19, weight: .semibold))
-                .foregroundColor(.white)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 2)
-            settingsCard
-            content
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                Text(L("软件更新"))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.9))
+                Spacer()
+                Text("v" + UpdateChecker.currentVersion)
+                    .font(.system(size: 10))
+                    .foregroundColor(.white.opacity(0.3))
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                settingsCard
+                content
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+
             Text(L("更新即表示你同意 MIT 许可与第三方组件说明。"))
-                .font(.system(size: 11.5))
-                .foregroundColor(.white.opacity(0.38))
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 4)
+                .font(.system(size: 10))
+                .foregroundColor(.white.opacity(0.35))
+                .padding(.top, 2)
         }
-        .frame(maxWidth: 520)
-        .frame(maxWidth: .infinity)
         .task { await model.load() }
     }
+
+    // MARK: 左列：两个开关行
 
     private var settingsCard: some View {
         VStack(spacing: 0) {
             Button {
                 model.setAuto(!model.autoOn)
             } label: {
-                rowLabel(L("自动更新"), value: model.autoOn ? L("打开") : L("关闭"), chevron: true)
+                rowLabel(L("自动更新"), value: model.autoOn ? L("打开") : L("关闭"))
             }
             .buttonStyle(.plain)
-            Divider().overlay(Color.white.opacity(0.08)).padding(.leading, 16)
+            Divider().overlay(Color.white.opacity(0.07)).padding(.leading, 12)
             Button {
                 NSWorkspace.shared.open(UpdateChecker.releasesPage)
             } label: {
-                rowLabel(L("预发布版本"), value: "GitHub Pre-release", chevron: true)
+                rowLabel(L("预发布版本"), value: "Pre-release")
             }
             .buttonStyle(.plain)
         }
-        .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(cardColor))
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.white.opacity(0.035))
+        )
     }
 
-    private func rowLabel(_ title: String, value: String, chevron: Bool) -> some View {
-        HStack(spacing: 6) {
+    private func rowLabel(_ title: String, value: String) -> some View {
+        HStack(spacing: 4) {
             Text(title)
-                .font(.system(size: 16))
-                .foregroundColor(.white)
-            Spacer(minLength: 12)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(.white.opacity(0.85))
+            Spacer(minLength: 8)
             Text(value)
-                .font(.system(size: 16))
-                .foregroundColor(.white.opacity(0.5))
-            if chevron {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.35))
-            }
+                .font(.system(size: 10.5))
+                .foregroundColor(.white.opacity(0.45))
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundColor(.white.opacity(0.3))
         }
-        .padding(.horizontal, 20)
-        .frame(height: 54)
+        .padding(.horizontal, 14)
+        .frame(height: 44)
         .contentShape(Rectangle())
     }
+
+    // MARK: 右列
 
     @ViewBuilder
     private var content: some View {
         switch model.phase {
         case .checking:
-            VStack(spacing: 14) {
-                ProgressView()
-                    .controlSize(.small)
-                    .scaleEffect(1.1)
+            VStack(spacing: 10) {
+                ProgressView().controlSize(.small)
                 Text(L("正在检查更新…"))
-                    .font(.system(size: 15))
-                    .foregroundColor(.white.opacity(0.55))
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.white.opacity(0.5))
             }
             .frame(maxWidth: .infinity)
-            .padding(.top, 190)
+            .padding(.top, 110)
 
         case .available(let info):
             updateCard(info, state: .available)
@@ -313,21 +323,20 @@ struct SoftwareUpdateView: View {
         case .done(let info, let url):
             updateCard(info, state: .done(url))
         case .failed(let reason):
-            VStack(spacing: 14) {
+            VStack(spacing: 8) {
                 Text(L("检查更新失败"))
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(.white)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.85))
                 Text(reason)
-                    .font(.system(size: 13))
-                    .foregroundColor(.white.opacity(0.5))
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.white.opacity(0.45))
                     .multilineTextAlignment(.center)
                 Button(L("重试")) { Task { await model.load() } }
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(blue)
-                    .padding(.top, 2)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 90)
+            .padding(.top, 90)
         }
     }
 
@@ -335,45 +344,23 @@ struct SoftwareUpdateView: View {
 
     private func updateCard(_ info: UpdateInfo, state: CardState) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 14) {
+            HStack(alignment: .center, spacing: 10) {
                 appIcon
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(L("灵动岛 ") + info.version)
-                        .font(.system(size: 17, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(.white)
                     subtitle(info, state: state)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 20)
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
 
-            if !info.notes.isEmpty, case .available = state {
-                Text(verbatim: UpdatePageModel.prettyNotes(info.notes))
-                    .font(.system(size: 14.5))
-                    .foregroundColor(.white.opacity(0.92))
-                    .lineSpacing(5)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 16)
-            } else if !info.notes.isEmpty, case .downloading = state {
-                Text(verbatim: UpdatePageModel.prettyNotes(info.notes))
-                    .font(.system(size: 14.5))
-                    .foregroundColor(.white.opacity(0.92))
-                    .lineSpacing(5)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 16)
-            } else if case .upToDate = state {
-                Text(L("当前已经是最新版本，等新版本发布时再来这里。"))
-                    .font(.system(size: 14))
-                    .foregroundColor(.white.opacity(0.5))
-                    .padding(.horizontal, 20)
-                    .padding(.top, 14)
-            }
+            notesArea(info, state: state)
 
-            Divider().overlay(Color.white.opacity(0.08))
-                .padding(.top, 18)
+            Divider().overlay(Color.white.opacity(0.07))
+                .padding(.top, 12)
 
             switch state {
             case .available:
@@ -382,77 +369,124 @@ struct SoftwareUpdateView: View {
                         model.startDownload(info)
                     } label: {
                         Text(L("现在更新"))
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(.white)
                             .frame(maxWidth: .infinity)
-                            .frame(height: 48)
+                            .frame(height: 34)
                             .background(Capsule().fill(blue))
                     }
                     .buttonStyle(.plain)
 
-                    Button {
-                        // 记一个「今晚」的时间点，页面先收起；下次启动过了这个点会再检查
-                        let tonight = Calendar.current.date(bySettingHour: 23, minute: 0, second: 0, of: Date()) ?? Date()
-                        UserDefaults.standard.set(tonight, forKey: "update.deferUntil")
-                        SettingsState.shared.section = .general
-                    } label: {
-                        Text(L("今晚更新"))
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(blue)
+                    if model.deferred {
+                        Text(L("已安排在今晚 23:00"))
+                            .font(.system(size: 11))
+                            .foregroundColor(.white.opacity(0.45))
                             .frame(maxWidth: .infinity)
-                            .padding(.top, 16)
-                            .padding(.bottom, 12)
+                            .padding(.top, 9)
+                            .padding(.bottom, 8)
+                    } else {
+                        Button {
+                            let tonight = Calendar.current.date(bySettingHour: 23, minute: 0, second: 0, of: Date()) ?? Date()
+                            UserDefaults.standard.set(tonight, forKey: "update.deferUntil")
+                            self.model.deferred = true
+                        } label: {
+                            Text(L("今晚更新"))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundColor(blue)
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, 9)
+                                .padding(.bottom, 8)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 16)
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
                 .padding(.bottom, 6)
 
             case .downloading:
-                progressBlock(info)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 16)
-                    .padding(.bottom, 24)
+                progressBlock
+                    .padding(.horizontal, 14)
+                    .padding(.top, 12)
+                    .padding(.bottom, 16)
 
             case .done(let url):
                 VStack(spacing: 0) {
                     Text(L("已下载完成，打开安装包即可替换当前版本。"))
-                        .font(.system(size: 13))
-                        .foregroundColor(.white.opacity(0.5))
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.white.opacity(0.45))
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.bottom, 12)
+                        .padding(.bottom, 9)
                     Button {
                         NSWorkspace.shared.open(url)
                     } label: {
                         Text(L("打开安装包"))
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(.white)
                             .frame(maxWidth: .infinity)
-                            .frame(height: 48)
+                            .frame(height: 34)
                             .background(Capsule().fill(blue))
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 16)
-                .padding(.bottom, 18)
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .padding(.bottom, 12)
 
             case .upToDate:
-                HStack(spacing: 7) {
+                HStack(spacing: 5) {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 14))
-                        .foregroundColor(Color(red: 0.2, green: 0.78, blue: 0.45))
+                        .font(.system(size: 11))
+                        .foregroundColor(green)
                     Text(L("已是最新版本"))
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundColor(.white.opacity(0.75))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(.white.opacity(0.7))
                     Spacer()
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 18)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
             }
         }
-        .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(cardColor))
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.white.opacity(0.035))
+        )
+    }
+
+    @ViewBuilder
+    private func notesArea(_ info: UpdateInfo, state: CardState) -> some View {
+        switch state {
+        case .available, .downloading:
+            if info.notes.isEmpty {
+                EmptyView()
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    Text(verbatim: UpdatePageModel.prettyNotes(info.notes))
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.white.opacity(0.75))
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 238)
+                .mask(
+                    LinearGradient(stops: [
+                        .init(color: .black, location: 0.92),
+                        .init(color: .black.opacity(0), location: 1)
+                    ], startPoint: .top, endPoint: .bottom)
+                )
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
+            }
+        case .upToDate:
+            Text(L("当前已经是最新版本，等新版本发布时再来这里。"))
+                .font(.system(size: 11))
+                .foregroundColor(.white.opacity(0.45))
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+        case .done:
+            EmptyView()
+        }
     }
 
     @ViewBuilder
@@ -461,53 +495,57 @@ struct SoftwareUpdateView: View {
         switch state {
         case .available:
             Text(sizeText)
-                .font(.system(size: 12.5))
-                .foregroundColor(.white.opacity(0.5))
+                .font(.system(size: 10.5))
+                .foregroundColor(.white.opacity(0.45))
         case .downloading:
-            if model.requesting {
-                Text(L("正在请求更新…"))
-                    .font(.system(size: 12.5))
-                    .foregroundColor(.white.opacity(0.6))
-            } else {
-                Text(L("正在下载 ") + sizeText)
-                    .font(.system(size: 12.5))
-                    .foregroundColor(.white.opacity(0.6))
-            }
+            Text(sizeText)
+                .font(.system(size: 10.5))
+                .foregroundColor(.white.opacity(0.45))
         case .upToDate:
             Text(L("当前版本"))
-                .font(.system(size: 12.5))
-                .foregroundColor(.white.opacity(0.5))
+                .font(.system(size: 10.5))
+                .foregroundColor(.white.opacity(0.45))
         case .done:
             Text(L("已下载到「下载」文件夹"))
-                .font(.system(size: 12.5))
-                .foregroundColor(.white.opacity(0.5))
+                .font(.system(size: 10.5))
+                .foregroundColor(.white.opacity(0.45))
         }
     }
 
-    private func progressBlock(_ info: UpdateInfo) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private var progressBlock: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if model.requesting {
+                HStack(spacing: 7) {
+                    ProgressView().controlSize(.mini)
+                    Text(L("正在请求更新…"))
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.white.opacity(0.5))
+                    Spacer()
+                }
+                .frame(height: 12)
+            }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.white.opacity(0.1))
                     Capsule()
                         .fill(LinearGradient(colors: [blue, Color(red: 0.35, green: 0.68, blue: 1)],
                                              startPoint: .leading, endPoint: .trailing))
-                        .frame(width: max(6, geo.size.width * CGFloat(model.progressFraction)))
+                        .frame(width: max(5, geo.size.width * CGFloat(model.progressFraction)))
                         .animation(.easeOut(duration: 0.25), value: model.progressFraction)
                 }
             }
-            .frame(height: 8)
+            .frame(height: 5)
             .opacity(model.requesting ? 0 : 1)
 
             HStack(spacing: 6) {
                 Text(model.requesting ? L("正在请求更新…") : L("正在下载…"))
-                    .font(.system(size: 12.5))
-                    .foregroundColor(.white.opacity(0.55))
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.white.opacity(0.5))
                 Spacer()
                 if let eta = model.etaText, !model.requesting {
                     Text(eta)
-                        .font(.system(size: 12.5))
-                        .foregroundColor(.white.opacity(0.55))
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.white.opacity(0.5))
                         .monospacedDigit()
                 }
             }
@@ -521,18 +559,18 @@ struct SoftwareUpdateView: View {
                     .resizable()
                     .aspectRatio(contentMode: .fill)
             } else {
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .fill(Color(white: 0.2))
             }
         }
-        .frame(width: 58, height: 58)
-        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .frame(width: 40, height: 40)
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(Color(white: 0.19))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .stroke(Color.white.opacity(0.08), lineWidth: 1)
         )
     }

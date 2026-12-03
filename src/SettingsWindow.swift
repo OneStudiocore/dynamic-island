@@ -54,7 +54,7 @@ final class SettingsWindowController {
         }
         let hosting = NSHostingView(rootView: SettingsView(model: model,
                                                           onClose: { [weak self] in self?.close() }))
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 780),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 620),
                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                          backing: .buffered,
                          defer: false)
@@ -64,7 +64,7 @@ final class SettingsWindowController {
         w.isMovableByWindowBackground = true
         w.backgroundColor = NSColor(red: 0.08, green: 0.085, blue: 0.1, alpha: 1)
         w.contentView = hosting
-        w.minSize = NSSize(width: 700, height: 560)
+        w.minSize = NSSize(width: 700, height: 520)
         w.center()
         w.isReleasedWhenClosed = false
         window = w
