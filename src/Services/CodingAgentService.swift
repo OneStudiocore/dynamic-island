@@ -28,13 +28,17 @@ final class CodingAgentService: ObservableObject {
     enum Event {
         case status(String)
         case thought(String)
+        case thoughtDelta(String)
+        case thoughtDone
         case say(String)
+        case sayDelta(String)
         case plan([String])
         case step(Int, String)      // 1-based 计划序号；0 表示让界面顺延到下一个未完成项
         case command(String)
         case output(String)
         case file(String, String, String?, String)   // path, 动作, 改前, 改后
         case message(String)
+        case messageDelta(String)
         case failed(String)
         case finished
     }
@@ -43,7 +47,7 @@ final class CodingAgentService: ObservableObject {
 
     private var task: Task<Void, Never>?
 
-    private static let maxSteps = 14
+    private static let maxSteps = 10
 
     func start(prompt: String,
                workspace: URL,
@@ -98,13 +102,33 @@ final class CodingAgentService: ObservableObject {
 
         onEvent(.status("连接 \(config.model)"))
         var parseFailures = 0
+        let startedAt = Date()
+        var lastRaw = ""
+        var lastKey = ""
+        var sameKeyCount = 0
+        var written: [String: String] = [:]
 
         for step in 0..<Self.maxSteps {
             try Task.checkCancellation()
+            if Date().timeIntervalSince(startedAt) > 120 {
+                onEvent(.message("这一轮超过 120 秒，我先停下来把控制权交回给你。"))
+                return
+            }
             if step > 0 { onEvent(.status("思考中")) }
 
-            let reply = try await Self.request(config: config, messages: messages)
+            let reply: ModelReply
+            do {
+                reply = try await Self.requestStreaming(config: config, messages: messages, onEvent: onEvent)
+            } catch CodingError.empty {
+                // 有些第三方兼容接口声称支持 SSE 但不发 delta；退回整段请求。
+                reply = try await Self.request(config: config, messages: messages)
+            }
             let raw = reply.content
+            if raw.trimmingCharacters(in: .whitespacesAndNewlines) == lastRaw {
+                onEvent(.message("模型开始重复上一条动作，我已停止这一轮，避免空转。"))
+                return
+            }
+            lastRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if !reply.reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 onEvent(.thought(reply.reasoning))
             }
@@ -130,6 +154,19 @@ final class CodingAgentService: ObservableObject {
                 onEvent(.thought(thought))
             }
             let name = action.name
+            let actionPath = action.json["path"] as? String ?? ""
+            let key = "\(name)|\(actionPath)"
+            if key == lastKey { sameKeyCount += 1 } else { sameKeyCount = 0; lastKey = key }
+            if sameKeyCount >= 2 {
+                onEvent(.message("同一个动作重复了 3 次（\(name) \(actionPath)），我先停下来，避免死循环。"))
+                return
+            }
+            if (name == "write" || name == "replace"), !actionPath.isEmpty,
+               let content = (action.json["content"] as? String) ?? (action.json["new"] as? String),
+               let old = written[actionPath], old == content {
+                onEvent(.message("已经写过 \(actionPath)，内容完全相同，本轮直接收尾。"))
+                return
+            }
             if name != "finish" && name != "done" {
                 let spoken = (action.json["say"] as? String)?
                     .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -156,6 +193,10 @@ final class CodingAgentService: ObservableObject {
             let planStep = action.json["step"] as? Int ?? 0
             onEvent(.step(planStep, "running"))
             onEvent(.status(Self.statusText(for: action)))
+            if (name == "write" || name == "replace"), !actionPath.isEmpty,
+               let content = (action.json["content"] as? String) ?? (action.json["new"] as? String) {
+                written[actionPath] = content
+            }
             let observation: String
             do {
                 observation = try await Self.execute(action: action,
@@ -432,6 +473,13 @@ final class CodingAgentService: ObservableObject {
         - Read a file before editing it. Prefer replace for small edits, write for new files.
         - You may run builds/tests. Commands run in the workspace.
         - Do not run sudo, shutdown, disk formatting, or anything outside the project.
+        - The CURRENT FILES list is context only. NEVER create, rewrite, or "restore"
+          a file just because it appears in that list.
+        - Do exactly what TASK asks, nothing more. If TASK asks for one file, write
+          only that file, then call finish. Do not create sample, demo, or extra files.
+        - Never repeat an action you already performed. If the same action would run
+          again, call finish instead.
+        - A simple one-file task should use at most 2 actions: write, then finish.
         - Keep going until the task is done, then call finish.
         - Reply in the user's language in the final summary.
         """
@@ -564,12 +612,129 @@ final class CodingAgentService: ObservableObject {
         let reasoning: String
     }
 
+    private struct StreamChunk: Decodable {
+        struct Choice: Decodable {
+            struct Delta: Decodable {
+                let content: String?
+                let reasoning: String?
+                let reasoning_content: String?
+            }
+            let delta: Delta?
+            let message: Delta?
+        }
+        let choices: [Choice]
+    }
+
+    /// 真流式：Ollama / OpenAI 兼容接口的 SSE。边收边把思考、正式话术送进界面，
+    /// 不再等整段 JSON 回来后再用假打字追赶。
+    @MainActor
+    private static func requestStreaming(config: CodingModelConfig,
+                                        messages: [[String: String]],
+                                        onEvent: @escaping (Event) -> Void) async throws -> ModelReply {
+        guard let url = endpoint(config.baseURL) else { throw CodingError.badURL }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 90
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        if !config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            req.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization")
+        }
+        let msgs = messages.map { OutMessage(role: $0["role"] ?? "user", content: $0["content"] ?? "") }
+        req.httpBody = try JSONEncoder().encode(
+            Body(model: config.model, messages: msgs, temperature: 0.2,
+                 max_tokens: 4096, stream: true)
+        )
+
+        let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+        guard code == 200 else {
+            var body = ""
+            for try await line in bytes.lines { body += line; if body.count > 800 { break } }
+            throw CodingError.http(code, String(body.prefix(300)))
+        }
+
+        var content = ""
+        var reasoning = ""
+        var streamedSay = ""
+        var streamedSummary = ""
+
+        func emit(_ field: String, into current: inout String) {
+            let full = Self.partialJSONString(field, in: content)
+            guard full.count > current.count, full.hasPrefix(current) else { return }
+            let delta = String(full.dropFirst(current.count))
+            current = full
+            if field == "say" { onEvent(.sayDelta(delta)) }
+            else { onEvent(.messageDelta(delta)) }
+        }
+
+        for try await rawLine in bytes.lines {
+            try Task.checkCancellation()
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.hasPrefix("data:") else { continue }
+            let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            if payload == "[DONE]" { break }
+            guard let data = payload.data(using: .utf8),
+                  let chunk = try? JSONDecoder().decode(StreamChunk.self, from: data),
+                  let choice = chunk.choices.first else { continue }
+            let delta = choice.delta ?? choice.message
+            if let r = delta?.reasoning ?? delta?.reasoning_content, !r.isEmpty {
+                reasoning += r
+                onEvent(.thoughtDelta(r))
+            }
+            if let c = delta?.content, !c.isEmpty {
+                content += c
+                emit("say", into: &streamedSay)
+                emit("summary", into: &streamedSummary)
+            }
+        }
+        if !reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            onEvent(.thoughtDone)
+        }
+        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CodingError.empty }
+        return ModelReply(content: content, reasoning: "")
+    }
+
+    /// 从还没闭合的动作 JSON 里尽量取出一个字符串字段，用于边说边显示。
+    private static func partialJSONString(_ field: String, in raw: String) -> String {
+        guard let key = raw.range(of: "\"\(field)\"") else { return "" }
+        let chars = Array(raw)
+        var i = raw.distance(from: raw.startIndex, to: key.upperBound)
+        func skipSpace() { while i < chars.count, chars[i].isWhitespace { i += 1 } }
+        skipSpace()
+        guard i < chars.count, chars[i] == ":" else { return "" }
+        i += 1; skipSpace()
+        guard i < chars.count, chars[i] == "\"" else { return "" }
+        i += 1
+        var out = ""
+        while i < chars.count {
+            let c = chars[i]
+            if c == "\"" { break }
+            if c == "\\", i + 1 < chars.count {
+                i += 1
+                let e = chars[i]
+                switch e {
+                case "n": out.append("\n")
+                case "t": out.append("\t")
+                case "r": out.append("\r")
+                case "\"": out.append("\"")
+                case "\\": out.append("\\")
+                default: out.append(e)
+                }
+            } else {
+                out.append(c)
+            }
+            i += 1
+        }
+        return out
+    }
+
     private static func request(config: CodingModelConfig,
                                 messages: [[String: String]]) async throws -> ModelReply {
         guard let url = endpoint(config.baseURL) else { throw CodingError.badURL }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.timeoutInterval = 180
+        req.timeoutInterval = 90
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             req.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization")
@@ -577,7 +742,7 @@ final class CodingAgentService: ObservableObject {
         let msgs = messages.map { OutMessage(role: $0["role"] ?? "user", content: $0["content"] ?? "") }
         req.httpBody = try JSONEncoder().encode(
             Body(model: config.model, messages: msgs, temperature: 0.2,
-                 max_tokens: 8192, stream: false)
+                 max_tokens: 4096, stream: false)
         )
 
         let (data, resp) = try await URLSession.shared.data(for: req)

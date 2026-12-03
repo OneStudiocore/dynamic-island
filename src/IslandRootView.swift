@@ -11,7 +11,7 @@ struct IslandRootView: View {
         // 减弱动效时改用短时长线性动画；否则弹性响应随动画速度倍率缩放
         let rootAnim: Animation = model.reduceMotion
             ? .easeOut(duration: 0.18)
-            : .spring(response: 0.66 * model.animationSpeed, dampingFraction: 0.84, blendDuration: 0.30)
+            : .spring(response: 0.44 * model.animationSpeed, dampingFraction: 0.88, blendDuration: 0.18)
 
         let base = ZStack(alignment: .top) {
             Color.clear
@@ -33,7 +33,11 @@ struct IslandRootView: View {
 
     private func island(geo: IslandGeometry, shape: IslandShape) -> some View {
         ZStack {
-            glassLayer(shape: shape, geo: geo)
+            // 代码控制台是整块不透明深色面板，底下的液态玻璃/折射完全被盖住。
+            // 这时候还铺 1248×828 的 glassEffect 只会白烧 GPU，直接省掉。
+            if !model.codingMode {
+                glassLayer(shape: shape, geo: geo)
+            }
             bodyFill(geo: geo, shape: shape)
             contentLayer(geo: geo)
         }
@@ -42,10 +46,10 @@ struct IslandRootView: View {
         .overlay(rim(shape: shape, geo: geo))
         .overlay(sheen(shape: shape))
         // 收起态阴影更轻更贴，避免小胶囊挂着一团黑影；展开态保留纵深；强度可手动调节
-        .shadow(color: .black.opacity((model.expanded ? 0.42 : 0.26) * model.shadowStrength),
-                radius: (model.expanded ? 18 : 12) * s,
+        .shadow(color: .black.opacity((model.codingMode ? 0.22 : (model.morphing ? 0.18 : (model.expanded ? 0.42 : 0.26))) * model.shadowStrength),
+                radius: (model.codingMode ? 8 : (model.morphing ? 8 : (model.expanded ? 18 : 12))) * s,
                 x: 0,
-                y: (model.expanded ? 9 : 5) * s)
+                y: (model.codingMode ? 3 : (model.morphing ? 3 : (model.expanded ? 9 : 5))) * s)
         .opacity(model.panelOpacity)
         .contentShape(shape)
         // 收起态悬停给一个极轻微的放大反馈，让用户知道“这里有反应、可以点”
@@ -105,7 +109,9 @@ struct IslandRootView: View {
     private func bodyFill(geo: IslandGeometry, shape: IslandShape) -> some View {
         // 形变途中岛体还没长开时用纯黑：否则半截胶囊仍挂着展开态的底部渐变，收起时留一圈灰边
         let narrow = geo.size.width < 330 * s
-        if model.expanded && !narrow {
+        if model.codingMode {
+            shape.fill(Color.black)
+        } else if model.expanded && !narrow {
             shape.fill(LinearGradient(stops: blackStops, startPoint: .top, endPoint: .bottom))
         } else {
             shape.fill(Color.black)
@@ -122,16 +128,27 @@ struct IslandRootView: View {
         let gap = model.collapsedNotchGap
         let lead = model.notchLeadingSlot
         let inset = (gap > 0 && model.collapsedHasContent) ? gap : 0
-        return HStack(spacing: 0) {
-            if lead > 0 { NotchLeadingBadge(model: model).frame(width: lead) }
-            if inset > 0 { Color.clear.frame(width: inset) }
-            content(geo: geo)
-                .frame(width: geo.size.width - lead - inset, height: geo.size.height, alignment: .top)
+        // 内容始终按“最终尺寸”布局一次；形变时只用 GPU 缩放整块内容，
+        // 不再让三栏文字/卡片跟着中间宽度每帧重新换行排版。
+        return GeometryReader { proxy in
+            let targetW = max(geo.size.width, 1)
+            let targetH = max(geo.size.height, 1)
+            // 控制台用“窗口展开”而不是整块缩小：内容始终保持 1:1，
+            // 形变过程只靠外层裁切逐步露出中栏和右栏，文字不会先变成蚂蚁大小。
+            let scale = model.codingMode ? 1 : min(1, max(0.001, min(proxy.size.width / targetW,
+                                                                     proxy.size.height / targetH)))
+            HStack(spacing: 0) {
+                if lead > 0 { NotchLeadingBadge(model: model).frame(width: lead) }
+                if inset > 0 { Color.clear.frame(width: inset) }
+                content(geo: geo)
+                    .frame(width: geo.size.width - lead - inset, height: geo.size.height, alignment: .top)
+            }
+            .frame(width: targetW, height: targetH, alignment: .leading)
+            .scaleEffect(scale, anchor: .topLeading)
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
         }
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
             .transaction { $0.animation = nil }
             .allowsHitTesting(model.expanded)
-            .animation(.easeInOut(duration: 0.26), value: model.expanded)
     }
 
     private func contentOpacity(currentWidth: CGFloat) -> Double {
@@ -228,7 +245,7 @@ struct IslandRootView: View {
     /// 展开态是死黑，不出任何白色高光；收起态只留一丝极淡的顶部反光
     @ViewBuilder
     private func sheen(shape: IslandShape) -> some View {
-        if !model.expanded {
+        if !model.expanded && !model.codingMode {
             shape.fill(
                 LinearGradient(
                     stops: [

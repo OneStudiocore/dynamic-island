@@ -520,6 +520,8 @@ final class IslandModel: ObservableObject {
     /// 左侧模型说明 / 思考
     @Published var codingThought = ""
     @Published var codingThoughtStartedAt = Date()
+    /// 模型当前这段思考是否已经返回；用于及时显示“思考完成”，不等整个任务结束
+    @Published var codingThoughtDone = false
     /// 右侧项目文件树与改动
     @Published var codingProjectFiles: [CodingProjectFile] = []
     @Published var codingChangedFiles: Set<String> = []
@@ -1886,6 +1888,7 @@ final class IslandModel: ObservableObject {
         if changed { codingTurns.removeAll() }
         codingSteps.removeAll()
         codingThought = ""
+        codingThoughtDone = false
         codingChangedFiles.removeAll()
         codingLastCommand = ""
         codingLastRunOutput = ""
@@ -1895,8 +1898,12 @@ final class IslandModel: ObservableObject {
         codingSetupError = nil
         // 先把面板长开，文件树在后台扫；之前同步递归扫描会把主线程按住，
         // 选完文件夹后展开就“卡顿一下子”。
-        beginMorph(0.75)
-        withAnimation(Self.quick) {
+        beginMorph(0.45)
+        // 内容切换不再套弹簧：三栏第一次布局很重，交给外层窗口/裁剪做形变，
+        // 内部直接换好，展开过程就不会一边长框架一边重排三栏。
+        var swap = Transaction()
+        swap.animation = nil
+        withTransaction(swap) {
             imageMode = false
             codingMode = true
             showModelPicker = false
@@ -2042,6 +2049,7 @@ final class IslandModel: ObservableObject {
             case .status(let s):
                 self.codingStatus = s
                 if s == "思考中" {
+                    self.codingThoughtDone = false
                     self.noteRunningCodingStep("模型正在决定下一步")
                 } else if s == "已停止" {
                     self.finishRunningCodingSteps(failed: true)
@@ -2052,6 +2060,16 @@ final class IslandModel: ObservableObject {
                 } else {
                     self.noteRunningCodingStep(s)
                 }
+            case .thoughtDelta(let delta):
+                if self.codingThought.isEmpty {
+                    self.codingThought = delta
+                    self.codingThoughtStartedAt = Date()
+                } else {
+                    self.codingThought += delta
+                }
+                self.codingThoughtDone = false
+            case .thoughtDone:
+                self.codingThoughtDone = true
             case .thought(let thought):
                 let trimmed = thought.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
@@ -2064,10 +2082,15 @@ final class IslandModel: ObservableObject {
                         self.codingThought += "\n\n—— 下一步 ——\n" + trimmed
                     }
                 }
+                // 模型这一段推理已经返回，思考阶段就结束了；不等执行/主对话收尾。
+                self.codingThoughtDone = true
                 self.noteRunningCodingStep(thought)
+            case .sayDelta(let delta):
+                // 真流式 token 直接进同一段话，不再等整段回来再假打字。
+                self.streamCodingAssistant(delta)
             case .say(let text):
                 // 正式对话/代码走主对话；思考只留在左栏。
-                self.appendCodingAssistant(text)
+                self.finalizeCodingAssistant(text)
             case .plan(let titles):
                 self.applyCodingPlan(titles)
             case .step(let index, let phase):
@@ -2100,8 +2123,10 @@ final class IslandModel: ObservableObject {
                     self.appendCodingStep("\(action)文件", detail: path, state: .done)
                 }
                 self.refreshCodingFiles()
+            case .messageDelta(let delta):
+                self.streamCodingAssistant(delta)
             case .message(let message):
-                self.appendCodingAssistant(message)
+                self.finalizeCodingAssistant(message)
                 self.codingStatus = "完成"
                 self.finishRunningCodingSteps()
                 // finish 的总结就是计划里的“报告结果”这一步；把它标成完成，而不是未执行。
@@ -2122,6 +2147,7 @@ final class IslandModel: ObservableObject {
                     self.codingThought = "模型没有提供逐步说明，结果见中间对话。"
                     self.codingThoughtStartedAt = Date()
                 }
+                self.codingThoughtDone = true
             case .failed(let reason):
                 self.appendCoding(.error, reason)
                 self.codingStatus = "出错了"
@@ -2138,8 +2164,10 @@ final class IslandModel: ObservableObject {
                     self.codingThoughtStartedAt = Date().addingTimeInterval(-Double(oldCount) / 240.0)
                     self.codingThought += "\n\n[错误] \(reason)"
                 }
+                self.codingThoughtDone = true
             case .finished:
                 self.chatBusy = false
+                self.codingThoughtDone = true
                 self.codingRunActive = false
                 self.codingAwaitingRunOutput = false
                 if self.codingStatus != "出错了" { self.codingStatus = "空闲" }
@@ -2163,6 +2191,31 @@ final class IslandModel: ObservableObject {
         appendCoding(.assistant, trimmed)
     }
 
+    /// token 流：没有正在写的助手气泡就新建一个，否则把增量接在末尾。
+    private func streamCodingAssistant(_ delta: String) {
+        guard !delta.isEmpty else { return }
+        if let last = codingTurns.last, last.kind == .assistant, last.streaming {
+            codingTurns[codingTurns.count - 1].text += delta
+        } else {
+            var entry = CodingEntry(kind: .assistant, text: delta)
+            entry.streaming = true
+            codingTurns.append(entry)
+            if codingTurns.count > 120 { codingTurns.removeFirst(codingTurns.count - 120) }
+        }
+    }
+
+    /// 整段文本最终到达：把流式气泡定稿，避免和增量拼成两段。
+    private func finalizeCodingAssistant(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let last = codingTurns.last, last.kind == .assistant, last.streaming {
+            codingTurns[codingTurns.count - 1].text = trimmed
+            codingTurns[codingTurns.count - 1].streaming = false
+            return
+        }
+        appendCoding(.assistant, trimmed)
+    }
+
     // MARK: 控制台左右栏
 
     private func resetCodingProgress(task: String) {
@@ -2173,6 +2226,7 @@ final class IslandModel: ObservableObject {
         codingPlanCursor = 0
         codingThought = ""
         codingThoughtStartedAt = Date()
+        codingThoughtDone = false
         codingLastCommand = ""
         codingLastRunOutput = ""
         codingRunActive = false

@@ -28,6 +28,8 @@ struct CodingEntry: Identifiable, Equatable {
     var text: String
     var code: CodingCodeBlock? = nil
     let time = Date()
+    /// 真流式写入中：文字由 token 直接到达，不再套假打字动画。
+    var streaming = false
 }
 
 /// 中间主对话里的一块真实代码改动。
@@ -114,23 +116,6 @@ private struct CodingSpinner: View {
     }
 }
 
-/// 思考进行中的呼吸小点。
-private struct CodingPulseDot: View {
-    let color: Color
-    let s: CGFloat
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
-            let pulse = 0.55 + 0.45 * (0.5 + 0.5 * sin(t * 4.2))
-            Circle()
-                .fill(color)
-                .frame(width: 4.2 * s, height: 4.2 * s)
-                .shadow(color: color.opacity(0.7), radius: 3 * s)
-                .opacity(pulse)
-        }
-    }
-}
 
 /// 主对话里的文字按真实时间逐字显示；只有正在逐字出现时才保留呼吸点。
 /// 用状态机而不是永久 TimelineView：写完后停止刷新，长对话不会越积越卡。
@@ -147,36 +132,56 @@ private struct CodingTypingText: View {
     let color: Color
     var lineSpacing: CGFloat = 0
     var live: Bool = false
+    /// 主对话里的新回复从第 0 个字开始慢慢写，不按墙钟追赶；否则界面稍一卡顿就会整段蹦出来。
+    var startsFromBeginning: Bool = false
+    /// 主对话逐字时不再额外拼一个呼吸点，少一次文字重排。
+    var showsPulse: Bool = true
 
     @StateObject private var state = CodingTypingState()
 
-    private var duration: Double {
-        min(9.0, max(0.9, Double(text.count) / 240.0))
+    private var bodyText: (String, String) {
+        let typing = state.shown < text.count
+        let visible = String(text.prefix(state.shown))
+        return (visible, typing && showsPulse ? " ●" : "")
     }
 
     var body: some View {
-        let typing = state.shown < text.count
-        let visible = String(text.prefix(state.shown))
-        let dot = typing ? " ●" : ""
-        (Text(visible).font(font).foregroundColor(color)
-         + Text(dot).font(.system(size: 5.2 * s)).foregroundColor(color.opacity(state.pulse)))
+        let parts = bodyText
+        (Text(parts.0).font(font).foregroundColor(color)
+         + Text(parts.1).font(.system(size: 5.2 * s)).foregroundColor(color.opacity(state.pulse)))
             .lineSpacing(lineSpacing)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .task(id: text) {
                 let total = text.count
-                let started = startedAt
-                let duration = duration
                 guard total > 0 else { state.shown = 0; return }
-                let initialElapsed = max(0, Date().timeIntervalSince(started))
-                state.shown = min(total, Int(Double(total) * min(1, initialElapsed / duration)))
-                while !Task.isCancelled {
-                    let elapsed = max(0, Date().timeIntervalSince(started))
-                    let next = min(total, Int(Double(total) * min(1, elapsed / duration)))
-                    if next != state.shown { state.shown = next }
-                    state.pulse = 0.45 + 0.55 * (0.5 + 0.5 * sin(Date().timeIntervalSinceReferenceDate * 4.2))
-                    if next >= total { break }
-                    try? await Task.sleep(nanoseconds: 33_000_000)
+                if startsFromBeginning {
+                    // 不设“一次最多几行/几个字”的硬限制，只保证每个字都有出现过程。
+                    state.shown = 0
+                    var index = 0
+                    state.pulse = 0.7
+                    while !Task.isCancelled, index < total {
+                        index += 1
+                        state.shown = index
+                        if showsPulse {
+                            state.pulse = 0.45 + 0.55 * (0.5 + 0.5 * sin(Date().timeIntervalSinceReferenceDate * 4.2))
+                        }
+                        if index >= total { break }
+                        try? await Task.sleep(nanoseconds: 12_000_000)
+                    }
+                } else {
+                    // 左栏思考可能分多次追加：按已有进度续写，避免每次追加都从头重打。
+                    let duration = min(9.0, max(0.6, Double(total) / 160.0))
+                    let initialElapsed = max(0, Date().timeIntervalSince(startedAt))
+                    state.shown = min(total, Int(Double(total) * min(1, initialElapsed / duration)))
+                    while !Task.isCancelled {
+                        let elapsed = max(0, Date().timeIntervalSince(startedAt))
+                        let next = min(total, Int(Double(total) * min(1, elapsed / duration)))
+                        if next != state.shown { state.shown = next }
+                        state.pulse = 0.45 + 0.55 * (0.5 + 0.5 * sin(Date().timeIntervalSinceReferenceDate * 4.2))
+                        if next >= total { break }
+                        try? await Task.sleep(nanoseconds: 33_000_000)
+                    }
                 }
             }
     }
@@ -216,15 +221,15 @@ private struct CodingCodeCard: View {
         card(shown: shown, visible: visible)
             .task(id: block) {
                 guard total > 0 else { reveal.visible = 0; return }
-                let duration = min(8.0, max(1.6, Double(total) * 0.18))
-                let initialElapsed = max(0, Date().timeIntervalSince(startedAt))
-                reveal.visible = min(total, Int(Double(total) * min(1, initialElapsed / duration)))
-                while !Task.isCancelled {
-                    let elapsed = max(0, Date().timeIntervalSince(startedAt))
-                    let next = min(total, Int(Double(total) * min(1, elapsed / duration)))
-                    if next != reveal.visible { reveal.visible = next }
-                    if next >= total { break }
-                    try? await Task.sleep(nanoseconds: 33_000_000)
+                // 从第 0 行开始逐行写出来；不按墙钟追赶，避免界面卡一下后整块代码突然出现。
+                // 不设“最多三行”之类的上限，只是让每一行都有出现过程。
+                reveal.visible = 0
+                var line = 0
+                while !Task.isCancelled, line < total {
+                    line += 1
+                    reveal.visible = line
+                    if line >= total { break }
+                    try? await Task.sleep(nanoseconds: 90_000_000)
                 }
             }
         .background(
@@ -267,7 +272,9 @@ private struct CodingCodeCard: View {
                     .font(.system(size: 6.6 * s, design: .monospaced))
                     .foregroundColor(.white.opacity(0.28))
                 if revealing {
-                    CodingPulseDot(color: tint, s: s)
+                    Circle()
+                        .fill(tint.opacity(0.75))
+                        .frame(width: 3.2 * s, height: 3.2 * s)
                 } else {
                     Circle()
                         .fill(Color(red: 0.42, green: 0.84, blue: 0.58))
@@ -287,9 +294,8 @@ private struct CodingCodeCard: View {
                                 .font(.system(size: 6.4 * s, weight: .medium, design: .monospaced))
                                 .foregroundColor(.white.opacity(0.18))
                                 .frame(width: 18 * s, alignment: .trailing)
-                            Text(pair.element.isEmpty ? " " : pair.element)
+                            Text(codeAttributed(pair.element.isEmpty ? " " : pair.element))
                                 .font(.system(size: 7.3 * s, design: .monospaced))
-                                .foregroundColor(codeLineColor(pair.element))
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -298,7 +304,9 @@ private struct CodingCodeCard: View {
                     }
                     if revealing {
                         HStack(spacing: 4 * s) {
-                            CodingPulseDot(color: tint, s: s)
+                            Circle()
+                                .fill(tint.opacity(0.7))
+                                .frame(width: 3.2 * s, height: 3.2 * s)
                             Text("正在写入…")
                                 .font(.system(size: 7 * s))
                                 .foregroundColor(.white.opacity(0.3))
@@ -319,21 +327,127 @@ private struct CodingCodeCard: View {
         }
     }
 
-    private func codeLineColor(_ line: String) -> Color {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        if trimmed.hasPrefix("//") || trimmed.hasPrefix("#") || trimmed.hasPrefix("/*") {
-            return .white.opacity(0.32)
+    private static let codeKeywords: Set<String> = [
+        "import", "func", "struct", "class", "enum", "protocol", "extension",
+        "let", "var", "if", "else", "guard", "return", "for", "while", "repeat",
+        "switch", "case", "default", "break", "continue", "defer", "do", "catch",
+        "try", "throw", "throws", "async", "await", "actor", "init", "deinit",
+        "self", "super", "nil", "true", "false", "where", "in", "as", "is",
+        "some", "any", "public", "private", "fileprivate", "internal", "open",
+        "static", "mutating", "override", "final", "lazy", "weak", "unowned",
+        "typealias", "associatedtype", "subscript", "willSet", "didSet", "get", "set",
+        "function", "const", "new", "this", "def", "elif", "from", "pass",
+        "lambda", "yield", "None", "True", "False", "and", "or", "not", "with",
+        "global", "nonlocal", "assert", "raise", "except", "finally"
+    ]
+
+    private func codeAttributed(_ line: String) -> AttributedString {
+        let chars = Array(line)
+        var out = AttributedString()
+        var i = 0
+
+        func add(_ text: String, _ color: Color) {
+            guard !text.isEmpty else { return }
+            var piece = AttributedString(text)
+            piece.foregroundColor = color
+            out += piece
         }
-        if line.contains("\"") || line.contains("'") {
-            return Color(red: 0.66, green: 0.86, blue: 0.7)
+
+        let plain = Color(red: 0.80, green: 0.86, blue: 0.95)
+        let keyword = Color(red: 0.98, green: 0.44, blue: 0.66)
+        let string = Color(red: 0.98, green: 0.76, blue: 0.44)
+        let number = Color(red: 0.83, green: 0.68, blue: 0.99)
+        let type = Color(red: 0.45, green: 0.85, blue: 0.98)
+        let function = Color(red: 0.56, green: 0.78, blue: 1.0)
+        let attribute = Color(red: 0.97, green: 0.72, blue: 0.42)
+        let comment = Color.white.opacity(0.30)
+        let hashIsComment = ["python", "shell", "sh", "zsh", "yaml", "toml"]
+            .contains(block.language)
+
+        while i < chars.count {
+            let c = chars[i]
+
+            if c == "/", i + 1 < chars.count, chars[i + 1] == "/" {
+                add(String(chars[i...]), comment)
+                break
+            }
+            if c == "/", i + 1 < chars.count, chars[i + 1] == "*" {
+                var j = i + 2
+                while j < chars.count {
+                    if chars[j] == "*", j + 1 < chars.count, chars[j + 1] == "/" {
+                        j += 2
+                        break
+                    }
+                    j += 1
+                }
+                add(String(chars[i..<j]), comment)
+                i = j
+                continue
+            }
+            if c == "#", hashIsComment {
+                add(String(chars[i...]), comment)
+                break
+            }
+            if c == "\"" || c == "'" || c == "`" {
+                let quote = c
+                var j = i + 1
+                while j < chars.count {
+                    if chars[j] == "\\" {
+                        j = min(chars.count, j + 2)
+                        continue
+                    }
+                    if chars[j] == quote {
+                        j += 1
+                        break
+                    }
+                    j += 1
+                }
+                add(String(chars[i..<j]), string)
+                i = j
+                continue
+            }
+            if c.isNumber {
+                var j = i + 1
+                while j < chars.count, chars[j].isNumber || chars[j] == "."
+                    || chars[j] == "x" || chars[j] == "X"
+                    || ("a"..."f").contains(String(chars[j]).lowercased()) {
+                    j += 1
+                }
+                add(String(chars[i..<j]), number)
+                i = j
+                continue
+            }
+            if c.isLetter || c == "_" || c == "@" || c == "$" {
+                var j = i
+                if c == "@" || c == "$" { j += 1 }
+                while j < chars.count, chars[j].isLetter || chars[j].isNumber || chars[j] == "_" {
+                    j += 1
+                }
+                let word = String(chars[i..<j])
+                var next = j
+                while next < chars.count, chars[next].isWhitespace { next += 1 }
+                let isCall = next < chars.count && chars[next] == "("
+                let color: Color
+                if word.hasPrefix("@") {
+                    color = attribute
+                } else if Self.codeKeywords.contains(word) {
+                    color = keyword
+                } else if word.first?.isUppercase == true {
+                    color = type
+                } else if isCall {
+                    color = function
+                } else {
+                    color = plain
+                }
+                add(word, color)
+                i = j
+                continue
+            }
+
+            add(String(c), plain)
+            i += 1
         }
-        if trimmed.hasPrefix("import ") || trimmed.hasPrefix("func ")
-            || trimmed.hasPrefix("struct ") || trimmed.hasPrefix("class ")
-            || trimmed.hasPrefix("enum ") || trimmed.hasPrefix("let ")
-            || trimmed.hasPrefix("var ") {
-            return Color(red: 0.78, green: 0.72, blue: 1.0)
-        }
-        return Color(red: 0.78, green: 0.85, blue: 0.96)
+        return out
     }
 }
 
@@ -481,7 +595,7 @@ struct CodingConsoleView: View {
             .frame(height: 300 * s)
             .animation(.easeOut(duration: 0.2), value: model.codingThought)
 
-            if !model.codingThought.isEmpty && !model.chatBusy {
+            if !model.codingThought.isEmpty && model.codingThoughtDone {
                 let interrupted = model.codingStatus == "出错了" || model.codingStatus == "已停止"
                 HStack(spacing: 4 * s) {
                     Circle()
@@ -860,7 +974,9 @@ struct CodingConsoleView: View {
             if !model.codingStatus.isEmpty {
                 HStack(spacing: 3 * s) {
                     if model.chatBusy {
-                        CodingPulseDot(color: model.effectiveAccent, s: s)
+                        Circle()
+                            .fill(model.effectiveAccent.opacity(0.8))
+                            .frame(width: 4 * s, height: 4 * s)
                     } else {
                         Circle()
                             .fill(Color.white.opacity(0.3))
@@ -963,7 +1079,9 @@ struct CodingConsoleView: View {
                     }
                     if showsCenterLiveRow {
                         HStack(spacing: 4 * s) {
-                            CodingPulseDot(color: model.effectiveAccent, s: s)
+                            Circle()
+                                .fill(model.effectiveAccent.opacity(0.75))
+                                .frame(width: 3.2 * s, height: 3.2 * s)
                             Text("模型正在生成，尚未完成…")
                                 .font(.system(size: 8.2 * s, weight: .medium))
                                 .foregroundColor(.white.opacity(0.38))
@@ -1035,20 +1153,34 @@ struct CodingConsoleView: View {
                     )
             }
         case .assistant:
-            CodingTypingText(text: entry.text,
-                             startedAt: entry.time,
-                             s: s,
-                             font: .system(size: 9.5 * s),
-                             color: .white.opacity(0.84),
-                             lineSpacing: 0,
-                             live: live)
+            if entry.streaming {
+                Text(entry.text)
+                    .font(.system(size: 9.5 * s))
+                    .foregroundColor(.white.opacity(0.84))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                CodingTypingText(text: entry.text,
+                                 startedAt: entry.time,
+                                 s: s,
+                                 font: .system(size: 9.5 * s),
+                                 color: .white.opacity(0.84),
+                                 lineSpacing: 0,
+                                 live: live,
+                                 startsFromBeginning: true,
+                                 showsPulse: false)
+            }
         case .system:
             HStack(spacing: 3 * s) {
                 Text(entry.text)
                     .font(.system(size: 7.8 * s, weight: .medium))
                     .foregroundColor(.white.opacity(0.3))
                     .textSelection(.enabled)
-                if live { CodingPulseDot(color: model.effectiveAccent, s: s) }
+                if live {
+                    Circle()
+                        .fill(model.effectiveAccent.opacity(0.7))
+                        .frame(width: 3 * s, height: 3 * s)
+                }
             }
         case .command:
             Text(entry.text)
