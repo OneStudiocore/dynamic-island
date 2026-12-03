@@ -1885,10 +1885,18 @@ struct AboutPage: View {
                 Text(L("原生 AppKit + SwiftUI，深度模仿 iPhone 灵动岛。"))
                     .font(.system(size: 12))
                     .foregroundColor(.white.opacity(0.7))
-                Text(L("版本 2026.11.07 · macOS 26+ · 无 Dock 图标"))
+                Text(L("版本 ") + UpdateChecker.currentVersion + L(" · macOS 26+ · 无 Dock 图标"))
                     .font(.system(size: 10.5))
                     .foregroundColor(.white.opacity(0.4))
                 HStack(spacing: 10) {
+                    Button(L("检查更新")) { UpdateChecker.checkManually() }
+                        .font(.system(size: 11))
+                    Button(L("项目主页")) {
+                        if let url = URL(string: "https://github.com/OneStudiocore/dynamic-island") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .font(.system(size: 11))
                     Button(L("退出灵动岛")) { model.quit() }
                         .font(.system(size: 11))
                 }

@@ -815,6 +815,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .target = self
         menu.addItem(withTitle: "刷新天气", action: #selector(refreshWeather), keyEquivalent: "")
             .target = self
+        menu.addItem(withTitle: "检查更新…", action: #selector(checkForUpdates), keyEquivalent: "")
+            .target = self
         menu.addItem(NSMenuItem.separator())
         menu.addItem(withTitle: "退出灵动岛", action: #selector(quitApp), keyEquivalent: "q")
             .target = self
