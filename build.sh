@@ -76,7 +76,10 @@ printf 'APPL????' > "$APP_DIR/Contents/PkgInfo"
 echo "==> 临时签名"
 # 有开发者证书就用它签：ad-hoc 签名每次重建 cdhash 都变，系统"输入监控"授权会
 # 跟着失效——用户体感就是"监听只好了第一次"。用固定证书签名后授权可以长期保留。
-if security find-identity -v -p codesigning 2>/dev/null | grep -q "Apple Development"; then
+if [ "${ISLAND_ADHOC_SIGN:-0}" = "1" ]; then
+  # 调试用：跳过钥匙串里开发者证书的密码弹窗，直接 ad-hoc 签名。
+  codesign --force --sign - --timestamp=none "$APP_DIR" >/dev/null 2>&1 || true
+elif security find-identity -v -p codesigning 2>/dev/null | grep -q "Apple Development"; then
   codesign --force --sign "Apple Development: 13874002@qq.com (V3R2G39K58)" --timestamp=none "$APP_DIR" >/dev/null 2>&1 \
     || codesign --force --sign - --timestamp=none "$APP_DIR" >/dev/null 2>&1 || true
 else

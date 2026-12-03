@@ -87,6 +87,12 @@ struct IslandGeometry: Equatable {
 /// 主页被切掉 27pt、模型下拉被切掉一截，都是这么来的。
 /// 现在只维护「内容区需要多高」，外壳高度（顶栏 / 分隔线 / 内边距 / 段间距）只写一次，
 /// 面板总高一律由两者相加得出。
+/// AI 面板里的工作扩展页：技能商店 / 定时任务。
+enum WorkHubMode {
+    case skills
+    case scheduled
+}
+
 enum PanelMetrics {
     /// 各面板内容区的设计高度（不含外壳）。数值与 ExpandedViews.content 的布局一一对应。
     enum Content {
@@ -97,9 +103,8 @@ enum PanelMetrics {
         static let files: CGFloat = 275
         static let todo: CGFloat = 295
         static let notes: CGFloat = 295
-        /// 主页五排卡片：104 + 42 + 96 + 96 + 48 = 386，五排之间 4 段 7pt 间距 = 28，
-        /// 合计 414；再留 5 的余量，避免统计条贴着下圆角。
-        static let home: CGFloat = 419
+        /// 主页两排：124 + 100，排间 8pt；底部只留 2pt，去掉最后一条空带。
+        static let home: CGFloat = 232
         /// 音乐 / 计时 / 剪贴板这类单卡片面板
         static let standard: CGFloat = 127
     }
@@ -107,14 +112,20 @@ enum PanelMetrics {
     // 外壳（ExpandedViews.content 里写死的那些数）
     static let topPad: CGFloat = 12
     static let bottomPad: CGFloat = 16
+    /// 主页排得更满，上下各收 4pt，去掉底部那层明显空带
+    static let homeTopPad: CGFloat = 6
+    static let homeBottomPad: CGFloat = 2
     static let header: CGFloat = 24
     static let divider: CGFloat = 0.8
     static let gap: CGFloat = 6
     /// 顶栏 + 分隔线 + 两段间距 + 上下内边距 = 64.8
     static var chrome: CGFloat { topPad + bottomPad + header + divider + gap * 2 }
+    static var homeChrome: CGFloat { homeTopPad + homeBottomPad + header + divider + gap * 2 }
 
     /// 面板总高 = 内容 + 外壳（取整到整点，避免半像素描边发虚）
-    static func height(_ content: CGFloat) -> CGFloat { (content + chrome).rounded() }
+    static func height(_ content: CGFloat) -> CGFloat { height(content, chrome: chrome) }
+    static func height(_ content: CGFloat, chrome: CGFloat) -> CGFloat { (content + chrome).rounded() }
+    static var homeHeight: CGFloat { height(Content.home, chrome: homeChrome) }
 
     /// 给一个面板总高，真正能放内容的净高
     static func room(_ height: CGFloat) -> CGFloat { height - chrome }
@@ -137,8 +148,9 @@ extension PanelMetrics {
         ]
         var out = "panel                    h      room   content   slack"
         for (name, content) in rows {
-            let h = height(content)
-            let room = self.room(h)
+            let isHome = name == "home"
+            let h = isHome ? homeHeight : height(content)
+            let room = isHome ? (homeHeight - homeChrome) : self.room(h)
             let slack = room - content
             let pad = String(repeating: " ", count: max(1, 24 - name.count))
             out += "\n\(name)\(pad)\(String(format: "%.1f", h))   \(String(format: "%.1f", room))   \(String(format: "%.1f", content))   \(String(format: "%.1f", slack))\(slack < 0 ? "  ⚠ 溢出" : "")"
@@ -362,6 +374,9 @@ final class IslandModel: ObservableObject {
     func collapse() {
         guard !locked else { return }
         collapseWork?.cancel()
+        panelSwitchWork?.cancel()
+        panelSwitchWork = nil
+        panelSwitchGraceUntil = Date.distantPast
         fullScreenPeek = false
         withAnimation(Self.spring) {
             cameraMirrorOpen = false
@@ -474,6 +489,22 @@ final class IslandModel: ObservableObject {
         var failed: Bool = false
     }
 
+    /// 一段完整对话。左侧历史栏按 updatedAt 分层，archived 后进「已归档」。
+    struct ChatSession: Identifiable, Equatable, Codable {
+        var id = UUID()
+        var title: String
+        var createdAt = Date()
+        var updatedAt = Date()
+        var archived = false
+        var turns: [ChatTurn]
+    }
+
+    private struct ChatArchive: Codable {
+        var version = 1
+        var currentID: UUID?
+        var sessions: [ChatSession]
+    }
+
     @Published var llamaEndpoint: String =
         UserDefaults.standard.string(forKey: "llamaEndpoint") ?? "http://127.0.0.1:11434"
     @Published var llamaModels: [String] = []
@@ -494,6 +525,14 @@ final class IslandModel: ObservableObject {
     @Published var llamaConnected = false
     @Published var llamaError: String?
     @Published var chatTurns: [ChatTurn] = []
+    /// 当前会话的呈现方式：默认「对话」，切过去是原始「轨迹」。
+    @Published var chatShowsTrajectory = false
+    /// 所有留档对话；chatTurns 始终是当前正在看的那一段。
+    @Published var chatSessions: [ChatSession] = []
+    @Published var currentChatID: UUID?
+    @Published var chatSearchVisible = false
+    @Published var chatSearchText = ""
+    @Published var workHubMode: WorkHubMode? = nil
     @Published var chatDraft: String = ""
     @Published var chatBusy = false
     @Published var editingEndpoint = false
@@ -534,6 +573,11 @@ final class IslandModel: ObservableObject {
     private var codingAwaitingRunOutput = false
     @Published var codingDraft = ""
     @Published var codingModelMenu = false
+    /// 云端编码模型的账户余额；只在选云端时显示
+    @Published var codingQuota: CodingQuota?
+    @Published var codingQuotaLoading = false
+    @Published var codingQuotaNote = ""
+    private var codingQuotaTask: Task<Void, Never>?
     @Published var codingKeyEditor = false
     @Published var codingKeyDraft = ""
     @Published var codingCustomBase = UserDefaults.standard.string(forKey: "coding.custom.base") ?? ""
@@ -580,6 +624,10 @@ final class IslandModel: ObservableObject {
         (UserDefaults.standard.object(forKey: "ai.autoControl") as? Bool) ?? true
     /// 攒着等用户点头的步骤（跑命令、跑脚本）
     @Published var pendingApproval: [ControlStep] = []
+    /// 0.5B 小模型压缩出来的一句话（审批卡片首屏就靠它）
+    @Published var approvalBrief: String?
+    /// 摘要还在路上：卡片先显示占位，不让用户干等
+    @Published var approvalBriefLoading = false
     /// 点小圆弹出来的推理强度滑块
     @Published var showReasoningPanel = false
     /// 防止「判定完再走聊天」时又进一次判定
@@ -1049,6 +1097,13 @@ final class IslandModel: ObservableObject {
         UserDefaults.standard.object(forKey: "ui.compactRatio") as? Double ?? 0.80
     @Published var panelWidth: Double =
         UserDefaults.standard.object(forKey: "ui.panelWidth") as? Double ?? 404
+    /// AI 面板底部红条向上/下拉后的额外高度（设计 pt）。只作用于 chat 面板。
+    @Published var chatExtraHeight: Double =
+        UserDefaults.standard.object(forKey: "ui.chatExtraHeight") as? Double ?? 0
+    var chatResizeStart: Double?
+    var chatResizeAnchorY: CGFloat?
+    /// 正在拖拽底条：这期间面板高度直接跟手，不走弹簧动画
+    @Published var chatResizing = false
     @Published var glassStrength: Double =
         UserDefaults.standard.object(forKey: "ui.glass") as? Double ?? 0.30
     /// 官方液态玻璃边缘带的宽度（pt，设计值）
@@ -1358,6 +1413,9 @@ final class IslandModel: ObservableObject {
 
     private var collapseWork: DispatchWorkItem?
     private var expandWork: DispatchWorkItem?
+    /// 切换页签/进入控制台后的短暂防误收窗口：尺寸正在变，先别判定“鼠标离开”。
+    private var panelSwitchWork: DispatchWorkItem?
+    private var panelSwitchGraceUntil = Date.distantPast
     private var cursorInside = false
     private var transientWork: DispatchWorkItem?
     private var tickCount = 0
@@ -1432,29 +1490,31 @@ final class IslandModel: ObservableObject {
             let base = CGFloat(panelWidth)
             var w = base
             var h: CGFloat = 192
-            switch panel {
-            case .launcher:
-                w = base + 156          // 560
-                h = PanelMetrics.height(PanelMetrics.Content.launcher)   // 452
-            case .chat:
-                if codingMode {
-                    w = base + 680      // 三栏控制台：中间主对话 + 左右辅助栏
-                    h = PanelMetrics.height(PanelMetrics.Content.coding)
-                } else {
-                    w = base + 116      // 520
-                    h = PanelMetrics.height(PanelMetrics.Content.chat)   // 418
+            // 代码控制台可能从主页/聊天任何位置进入，尺寸只认 codingMode，
+            // 不再依赖 panel 恰好停在 .chat；否则会按主页高度收尾，下半截直接透明。
+            if codingMode {
+                w = base + 680
+                h = PanelMetrics.height(PanelMetrics.Content.coding)
+            } else {
+                // 所有普通面板共用同一个宽度：切页只改高度，不再横向收缩。
+                // 宽度固定后，鼠标在顶栏切页时始终留在岛内，不会被“缩窄”甩到外面。
+                w = max(base + 292, 680)
+                switch panel {
+                case .launcher:
+                    h = PanelMetrics.height(PanelMetrics.Content.launcher)   // 452
+                case .chat:
+                    h = PanelMetrics.height(PanelMetrics.Content.chat) + CGFloat(chatExtraHeight)
+                case .files:
+                    h = PanelMetrics.height(PanelMetrics.Content.files)      // 340
+                case .todo:
+                    h = PanelMetrics.height(PanelMetrics.Content.todo)       // 360
+                case .notes:
+                    h = PanelMetrics.height(PanelMetrics.Content.notes)      // 360
+                case .home:
+                    h = PanelMetrics.homeHeight                              // 276，底边贴住第二排
+                case .music, .timer, .clipboard:
+                    h = PanelMetrics.height(PanelMetrics.Content.standard)   // 192
                 }
-            case .files:
-                w = base + 56           // 460
-                h = PanelMetrics.height(PanelMetrics.Content.files)      // 340
-            case .todo:
-                h = PanelMetrics.height(PanelMetrics.Content.todo)       // 360
-            case .notes:
-                h = PanelMetrics.height(PanelMetrics.Content.notes)      // 360
-            case .home:
-                h = PanelMetrics.height(PanelMetrics.Content.home)       // 484
-            case .music, .timer, .clipboard:
-                break
             }
             let k = CGFloat(panelScale)
             // MacBook 刘海/灵动岛避让：面板向下长，顶部仍贴边，内容同步下推
@@ -1575,6 +1635,21 @@ final class IslandModel: ObservableObject {
 
     // MARK: - 展开 / 收起
 
+    /// 面板尺寸切换时先稳住，不让光标因为旧边界消失而被判成“离开”。
+    /// 这里只负责挡住动画期间的误收；宽限期结束后也不主动收起，
+    /// 等鼠标真正移动、由下一次悬停判定决定，避免“点完就消失”。
+    private func armPanelSwitchGrace(_ seconds: Double = 0.5) {
+        panelSwitchWork?.cancel()
+        collapseWork?.cancel()
+        collapseWork = nil
+        panelSwitchGraceUntil = Date().addingTimeInterval(seconds)
+        let work = DispatchWorkItem { [weak self] in
+            self?.panelSwitchWork = nil
+        }
+        panelSwitchWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds + 0.08, execute: work)
+    }
+
     func setHover(_ inside: Bool) {
         cursorInside = inside
         if inside {
@@ -1606,6 +1681,11 @@ final class IslandModel: ObservableObject {
             guard !cameraMirrorOpen else { return } // 镜子打开时鼠标移开不收起，只能叉掉或点外面
             guard !forceExpanded else { return }
             guard hovered else { return }        // 已经收起了
+            if Date() < panelSwitchGraceUntil {  // 面板正在换尺寸，先别收
+                collapseWork?.cancel()
+                collapseWork = nil
+                return
+            }
             guard collapseWork == nil else { return }  // 已在排队，别反复重排
             let work = DispatchWorkItem { [weak self] in
                 guard let self, !self.locked, !self.blockingCollapse, !self.fullScreenPeek else { return }
@@ -1690,6 +1770,7 @@ final class IslandModel: ObservableObject {
     }
 
     func select(_ p: IslandPanel) {
+        if p != panel { armPanelSwitchGrace() }
         withAnimation(Self.spring) { panel = p }
         headerMenu = .none
         if p == .chat {
@@ -1702,6 +1783,7 @@ final class IslandModel: ObservableObject {
     /// 带着文件拖进岛时：自动展开并直接跳到文件栏（空手悬停不走这里）
     func presentFilesForDrop() {
         guard !expanded || panel != .files else { return }
+        armPanelSwitchGrace()
         withAnimation(Self.quick) {
             hovered = true
             panel = .files
@@ -1793,7 +1875,7 @@ final class IslandModel: ObservableObject {
             guard !p.model.isEmpty else { return nil }
             return CodingModelConfig(source: .cloud, providerName: p.name,
                                      baseURL: p.baseURL, apiKey: p.apiKey, model: p.model,
-                                     providerID: p.id)
+                                     providerID: p.id, presetId: p.presetId)
         case .custom:
             let base = codingCustomBase.trimmingCharacters(in: .whitespacesAndNewlines)
             let model = codingCustomModel.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1807,6 +1889,45 @@ final class IslandModel: ObservableObject {
     var codingModelLabel: String {
         guard let c = codingConfig else { return "选模型" }
         return c.displayName
+    }
+
+    /// 当前云端厂商的余额接口不支持时，让卡片能把用户送到厂商控制台。
+    var codingQuotaConsoleURL: URL? {
+        guard let id = codingCloudID,
+              let p = cloudProviders.first(where: { $0.id == id }),
+              let preset = p.presetId.flatMap({ pid in CloudPresets.all.first { $0.id == pid } })
+        else { return nil }
+        return URL(string: preset.keyURL)
+    }
+
+    /// 进控制台、切换云端模型、填完 Key、每次任务结束后各刷一次。
+    func refreshCodingQuota() {
+        codingQuotaTask?.cancel()
+        guard let config = codingConfig, config.source == .cloud else {
+            codingQuota = nil
+            codingQuotaLoading = false
+            codingQuotaNote = codingSource == .cloud ? "先选一个云端模型" : ""
+            return
+        }
+        codingQuotaLoading = true
+        codingQuotaNote = ""
+        let task = Task { [weak self] in
+            do {
+                let quota = try await CodingQuotaService.fetch(config)
+                guard !Task.isCancelled, let self else { return }
+                self.codingQuota = quota
+                self.codingQuotaNote = ""
+                self.codingQuotaLoading = false
+            } catch is CancellationError {
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.codingQuota = nil
+                self.codingQuotaNote = (error as? LocalizedError)?.errorDescription
+                    ?? error.localizedDescription
+                self.codingQuotaLoading = false
+            }
+        }
+        codingQuotaTask = task
     }
 
     var codingNeedsKey: Bool {
@@ -1899,6 +2020,7 @@ final class IslandModel: ObservableObject {
         // 先把面板长开，文件树在后台扫；之前同步递归扫描会把主线程按住，
         // 选完文件夹后展开就“卡顿一下子”。
         beginMorph(0.45)
+        armPanelSwitchGrace(0.75)
         // 内容切换不再套弹簧：三栏第一次布局很重，交给外层窗口/裁剪做形变，
         // 内部直接换好，展开过程就不会一边长框架一边重排三栏。
         var swap = Transaction()
@@ -1906,6 +2028,7 @@ final class IslandModel: ObservableObject {
         withTransaction(swap) {
             imageMode = false
             codingMode = true
+            panel = .chat
             showModelPicker = false
             showAttachMenu = false
             showReasoningPanel = false
@@ -1915,11 +2038,13 @@ final class IslandModel: ObservableObject {
         refreshCodingFiles()
         if llamaModels.isEmpty { refreshLlamaModels() }
         persistCodingChoice()
+        refreshCodingQuota()
     }
 
     func closeCodingConsole() {
         // 关闭时必须把 busy / 计划一起收尾；否则 chatBusy 永远为 true，
         // 鼠标移出不会收起，代码图标也再也点不开。
+        armPanelSwitchGrace()
         stopCodingTask()
         codingStatus = ""
         withAnimation(Self.quick) { codingMode = false }
@@ -1928,6 +2053,7 @@ final class IslandModel: ObservableObject {
     /// 控制台里换项目：先缩回聊天面板，再展开岛内文件夹选择
     func changeCodingProject() {
         guard !chatBusy else { return }
+        armPanelSwitchGrace()
         withAnimation(Self.quick) { codingMode = false }
         openCodingSetup()
     }
@@ -1970,6 +2096,7 @@ final class IslandModel: ObservableObject {
             codingKeyDraft = ""
             codingKeyEditor = true
         }
+        refreshCodingQuota()
     }
 
     func selectCodingCustom() {
@@ -1994,6 +2121,7 @@ final class IslandModel: ObservableObject {
             break
         }
         withAnimation(Self.quick) { codingKeyEditor = false }
+        if codingSource == .cloud { refreshCodingQuota() }
     }
 
     func saveCodingCustomEndpoint() {
@@ -2113,10 +2241,25 @@ final class IslandModel: ObservableObject {
                     self.codingRunActive = false
                     self.finishRunningCodingSteps()
                 }
+            case .codeDraft(let path, let code):
+                self.updateCodingCodeDraft(path: path, code: code)
             case .file(let path, let action, let before, let after):
-                self.appendCoding(.file, "\(action) \(path)")
-                self.appendCoding(.code, "", code: .init(path: path, action: action,
-                                                         before: before, after: after))
+                // 流式草稿已经占了这个文件的位置：直接定稿，不再追加第二张代码卡。
+                if let idx = self.codingTurns.lastIndex(where: {
+                    $0.kind == .code && $0.code?.path == path && $0.streaming
+                }) {
+                    self.codingTurns[idx].code = .init(path: path, action: action,
+                                                      before: before, after: after)
+                    // 定稿后要摘掉“写入中”，否则跑完了头部还挂着流式状态。
+                    self.codingTurns[idx].streaming = false
+                    if idx > 0, self.codingTurns[idx - 1].kind == .file {
+                        self.codingTurns[idx - 1].text = "\(action) \(path)"
+                    }
+                } else {
+                    self.appendCoding(.file, "\(action) \(path)")
+                    self.appendCoding(.code, "", code: .init(path: path, action: action,
+                                                             before: before, after: after))
+                }
                 self.codingStatus = "改文件"
                 self.codingChangedFiles.insert(path)
                 if self.codingPlan.isEmpty {
@@ -2168,13 +2311,37 @@ final class IslandModel: ObservableObject {
             case .finished:
                 self.chatBusy = false
                 self.codingThoughtDone = true
+                // 兜底：任何没等到 .file 的流式代码卡，在任务结束时都停止“写入中”。
+                for i in self.codingTurns.indices where self.codingTurns[i].streaming {
+                    self.codingTurns[i].streaming = false
+                }
                 self.codingRunActive = false
                 self.codingAwaitingRunOutput = false
                 if self.codingStatus != "出错了" { self.codingStatus = "空闲" }
                 self.finishRunningCodingSteps()
                 self.recheckCollapseAfterBusy()
+                self.refreshCodingQuota()
             }
         }
+    }
+
+    /// 模型还在吐 write 动作的 content：先占一张代码卡，跟着 token 长。
+    private func updateCodingCodeDraft(path: String, code: String) {
+        let path = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !path.isEmpty, !code.isEmpty else { return }
+        if let idx = codingTurns.lastIndex(where: {
+            $0.kind == .code && $0.code?.path == path && $0.streaming
+        }) {
+            codingTurns[idx].code = .init(path: path, action: "写入", before: nil, after: code)
+        } else {
+            appendCoding(.file, "正在写入 \(path)")
+            var entry = CodingEntry(kind: .code, text: "",
+                                    code: .init(path: path, action: "写入", before: nil, after: code))
+            entry.streaming = true
+            codingTurns.append(entry)
+            if codingTurns.count > 120 { codingTurns.removeFirst(codingTurns.count - 120) }
+        }
+        codingStatus = "写代码"
     }
 
     private func appendCoding(_ kind: CodingEntry.Kind, _ text: String,
@@ -2649,23 +2816,29 @@ final class IslandModel: ObservableObject {
             status: "pending")
         pendingTicket = ticket
         pendingApproval = steps
-        let mdURL = ApprovalBridge.submit(ticket)
+        ApprovalBridge.submit(ticket)
         NotifyService.approvalPending(count: steps.count, reason: verdict.reason)
 
-        var lines: [String] = ["先没动手。我把它打算做的 \(steps.count) 步写成了审批单，等批复："]
-        for (i, s) in steps.enumerated() {
-            let arg = s.arg.isEmpty ? "" : "（参数：\(s.arg)）"
-            let need = s.needsApproval ? " · 要人手点头" : ""
-            lines.append("\(i + 1). \(s.action.title) — \(s.intent)\(arg)\(need)")
+        // 首屏只放一句话摘要 + 两个按钮。完整审批单（JSON + MD）照旧落盘，
+        // 但不再往聊天里贴路径：那条路径点不开，用户也不需要读它。
+        approvalBrief = nil
+        approvalBriefLoading = true
+        let briefSteps = ticket.steps
+        let briefRequest = ticket.request
+        let endpoint = llamaEndpoint
+        Task {
+            let brief = await ApprovalBrief.make(baseURL: LlamaService.baseURL(endpoint),
+                                                 steps: briefSteps, request: briefRequest)
+            await MainActor.run {
+                if self.pendingTicket?.id == ticket.id {
+                    self.approvalBrief = brief
+                    self.approvalBriefLoading = false
+                }
+            }
         }
-        if let mdURL {
-            lines.append("")
-            lines.append("审批单：\(mdURL.path)")
-        }
-        lines.append("")
-        lines.append("把单子发给豆包（它能直接读这个文件夹），批了我就自动照办；在这儿回「批准」也算你本人放行，回「取消」就作废。")
+
         if let idx = chatTurns.indices.last {
-            chatTurns[idx].text = lines.joined(separator: "\n")
+            chatTurns[idx].text = L("先没动手。要害都摘在下边那张卡上，点「同意」我才执行，点「取消」就作废。")
         }
         chatBusy = false
         startApprovalWatch()
@@ -2698,6 +2871,8 @@ final class IslandModel: ObservableObject {
     private func executeTicket(_ ticket: ApprovalTicket, reply: ApprovalReply) {
         pendingTicket = nil
         pendingApproval.removeAll()
+        approvalBrief = nil
+        approvalBriefLoading = false
 
         guard reply.approved else {
             appendAssistant("「\(reply.approver)」没批：\(reply.note.isEmpty ? "没写理由" : reply.note)。单子作废，电脑一下都没动。")
@@ -2739,6 +2914,80 @@ final class IslandModel: ObservableObject {
             }
         }
     }
+
+    // MARK: 底部白条拖拽（屏幕坐标跟手）
+
+    private static var resizeMonitor: Any?
+
+    /// 按下白条：装一个窗口级监听，之后每一帧都按屏幕坐标算增量
+    func beginChatResize() {
+        guard IslandModel.resizeMonitor == nil else { return }
+        chatResizing = true
+        pinned = true
+        let startHeight = chatExtraHeight
+        let anchorY = NSEvent.mouseLocation.y
+        let unit = max(0.2, screenScale * CGFloat(panelScale))
+        IslandModel.resizeMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDragged, .leftMouseUp]
+        ) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if event.type == .leftMouseUp {
+                    self.endChatResize()
+                    return
+                }
+                let delta = Double(anchorY - NSEvent.mouseLocation.y)   // 往下拖为正
+                let target = min(340, max(0, startHeight + delta / Double(unit)))
+                let rounded = (target * 2).rounded() / 2
+                if abs(rounded - self.chatExtraHeight) > 0.4 {
+                    self.chatExtraHeight = rounded
+                }
+            }
+            return event
+        }
+    }
+
+    /// 松手：拆监听、存盘
+    func endChatResize() {
+        if let m = IslandModel.resizeMonitor {
+            NSEvent.removeMonitor(m)
+            IslandModel.resizeMonitor = nil
+        }
+        guard chatResizing else { return }
+        chatResizing = false
+        saveSettings()
+    }
+
+    /// 自检：造一张审批单，用来核对卡片和小模型摘要（--demo-approval）
+    func demoApproval() {
+        let steps = [
+            ControlStep(action: .shell, arg: "rm -rf ~/Downloads/旧素材", intent: "删除下载目录里的旧素材"),
+            ControlStep(action: .openApp, arg: "微信", intent: "打开微信")
+        ]
+        pendingApproval = steps
+        approvalBrief = nil
+        approvalBriefLoading = true
+        let endpoint = llamaEndpoint
+        Task {
+            let brief = await ApprovalBrief.make(baseURL: LlamaService.baseURL(endpoint),
+                                                 steps: steps.map {
+                                                     ApprovalStep(action: $0.action.rawValue, arg: $0.arg,
+                                                                  intent: $0.intent,
+                                                                  needsApproval: $0.needsApproval)
+                                                 },
+                                                 request: "把下载目录的旧素材删了，再打开微信")
+            await MainActor.run {
+                self.approvalBrief = brief
+                self.approvalBriefLoading = false
+            }
+        }
+    }
+
+    /// 岛内审批卡「同意」
+    func approveFromIsland() { resolveApproval() }
+
+    /// 岛内审批卡「取消」
+    func cancelFromIsland() { cancelApproval() }
 
     /// 用户在本地点「批准」：当成一份本人批复
     private func resolveApproval() {
@@ -3246,7 +3495,12 @@ final class IslandModel: ObservableObject {
     func clearChat() {
         chatTask?.cancel()
         chatTurnDown()
+        if let id = currentChatID {
+            chatSessions.removeAll { $0.id == id }
+            currentChatID = nil
+        }
         chatTurns.removeAll()
+        chatShowsTrajectory = false
         lastFailed = nil
         chatCanRetry = false
         measuredContextTokens = 0
@@ -3261,12 +3515,15 @@ final class IslandModel: ObservableObject {
 
     // MARK: - 聊天记录落盘
 
-    private static var chatFileURL: URL {
+    private static var chatDirURL: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("DynamicIsland", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("chat.json")
+        return dir
     }
+
+    private static var chatFileURL: URL { chatDirURL.appendingPathComponent("chat.json") }
+    private static var chatSessionsURL: URL { chatDirURL.appendingPathComponent("chat-sessions.json") }
 
     private var chatSaveWork: DispatchWorkItem?
 
@@ -3278,9 +3535,9 @@ final class IslandModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
     }
 
-    private func saveChatNow() {
-        // 只留最近 40 条；图片的 base64 太大，进盘时换成一句占位
-        let keep = chatTurns.suffix(40).map { turn -> ChatTurn in
+    /// 只留最近 40 条；图片的 base64 太大，进盘时换成一句占位。
+    private static func persistableTurns(_ turns: [ChatTurn]) -> [ChatTurn] {
+        turns.suffix(40).map { turn -> ChatTurn in
             var t = turn
             if !t.images.isEmpty {
                 t.text = "〔用户发过一张图片〕\n" + t.text
@@ -3288,29 +3545,107 @@ final class IslandModel: ObservableObject {
             }
             return t
         }
+    }
+
+    private static func sessionTitle(for turns: [ChatTurn]) -> String {
+        let first = turns.first(where: { $0.role == "user" })?.text ?? ""
+        let clean = first
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return "新对话" }
+        return clean.count > 18 ? String(clean.prefix(18)) + "…" : clean
+    }
+
+    /// 把当前 chatTurns 写回它所属的会话；没有会话就新建一条。
+    private func syncCurrentSession() {
+        guard !chatTurns.isEmpty else { return }
+        let turns = Self.persistableTurns(chatTurns)
+        let title = Self.sessionTitle(for: chatTurns)
+        if let id = currentChatID, let idx = chatSessions.firstIndex(where: { $0.id == id }) {
+            chatSessions[idx].turns = turns
+            chatSessions[idx].title = title
+            chatSessions[idx].updatedAt = Date()
+        } else {
+            let session = ChatSession(title: title, turns: turns)
+            chatSessions.insert(session, at: 0)
+            currentChatID = session.id
+        }
+    }
+
+    private func saveChatNow() {
+        syncCurrentSession()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
-        guard let data = try? encoder.encode(Array(keep)) else { return }
-        try? data.write(to: Self.chatFileURL, options: .atomic)
+        if let data = try? encoder.encode(ChatArchive(currentID: currentChatID, sessions: chatSessions)) {
+            try? data.write(to: Self.chatSessionsURL, options: .atomic)
+        }
+        // 老文件继续写，回滚旧版本时也能看到最近一段对话
+        if let data = try? encoder.encode(Self.persistableTurns(chatTurns)) {
+            try? data.write(to: Self.chatFileURL, options: .atomic)
+        }
     }
 
     private func loadChatHistory() {
+        let decoder = JSONDecoder()
+        if let data = try? Data(contentsOf: Self.chatSessionsURL),
+           let archive = try? decoder.decode(ChatArchive.self, from: data) {
+            chatSessions = archive.sessions
+            let id = archive.currentID
+                ?? chatSessions.first(where: { !$0.archived })?.id
+            if let id, let session = chatSessions.first(where: { $0.id == id }) {
+                currentChatID = id
+                chatTurns = session.turns
+            }
+            return
+        }
+        // 老版本只有一个 chat.json：迁成第一段会话
         guard let data = try? Data(contentsOf: Self.chatFileURL),
-              let saved = try? JSONDecoder().decode([ChatTurn].self, from: data),
+              let saved = try? decoder.decode([ChatTurn].self, from: data),
               !saved.isEmpty else { return }
+        let session = ChatSession(title: Self.sessionTitle(for: saved), turns: saved)
+        chatSessions = [session]
+        currentChatID = session.id
         chatTurns = saved
     }
 
     /// 新对话：把当前这轮收进历史，清空界面
     func startNewChat() {
         guard !chatBusy else { return }
+        syncCurrentSession()
         chatTask?.cancel()
         chatTurnDown()
         chatTurns.removeAll()
+        currentChatID = nil
+        chatShowsTrajectory = false
         lastFailed = nil
         chatCanRetry = false
         measuredContextTokens = 0
         persistChatSoon()
+    }
+
+    /// 切到某段历史对话；切换前先把当前这段落档。
+    func selectChat(_ id: UUID) {
+        guard !chatBusy, id != currentChatID,
+              let session = chatSessions.first(where: { $0.id == id }) else { return }
+        syncCurrentSession()
+        chatTask?.cancel()
+        chatTurnDown()
+        chatTurns = session.turns
+        currentChatID = id
+        chatShowsTrajectory = false
+        lastFailed = nil
+        chatCanRetry = false
+        measuredContextTokens = 0
+        persistChatSoon()
+    }
+
+    /// 归档 / 取消归档。当前对话也可以先归档，内容不会丢。
+    func toggleChatArchive(_ id: UUID) {
+        syncCurrentSession()
+        guard let idx = chatSessions.firstIndex(where: { $0.id == id }) else { return }
+        chatSessions[idx].archived.toggle()
+        chatSessions[idx].updatedAt = Date()
+        saveChatNow()
     }
 
     // MARK: - 图片拖入
@@ -3924,6 +4259,7 @@ final class IslandModel: ObservableObject {
         let d = UserDefaults.standard
         d.set(compactRatio, forKey: "ui.compactRatio")
         d.set(panelWidth, forKey: "ui.panelWidth")
+        d.set(chatExtraHeight, forKey: "ui.chatExtraHeight")
         d.set(glassStrength, forKey: "ui.glass")
         d.set(glassExpanded, forKey: "ui.glassExpanded")
         d.set(glassBand, forKey: "ui.band")

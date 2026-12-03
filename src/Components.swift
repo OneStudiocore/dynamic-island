@@ -424,8 +424,8 @@ struct IslandCardChrome: ViewModifier {
         return content
             .background(shape.fill(fill ?? Tokens.S.floating))
             .clipShape(shape)
-            .overlay(shape.strokeBorder(Tokens.S.stroke, lineWidth: 0.7))
-            .shadow(color: .black.opacity(0.38), radius: 16 * scale, y: 6 * scale)
+            .overlay(shape.strokeBorder(Color.white.opacity(0.06), lineWidth: 0.7))
+            .shadow(color: .black.opacity(0.28), radius: 14 * scale, y: 5 * scale)
     }
 }
 

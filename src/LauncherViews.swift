@@ -8,7 +8,7 @@ struct LauncherPanel: View {
     @ObservedObject var model: IslandModel
     private var s: CGFloat { model.screenScale }
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 7)
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 9)
 
     var body: some View {
         VStack(spacing: 8 * s) {
@@ -40,12 +40,8 @@ struct LauncherPanel: View {
             .padding(.horizontal, 10 * s)
             .padding(.vertical, 7 * s)
             .background(
-                RoundedRectangle(cornerRadius: 10 * s, style: .continuous)
-                    .fill(Color.white.opacity(0.06))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 9 * s, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.6)
+                RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous)
+                    .fill(Tokens.S.chip)
             )
 
             GeometryReader { area in
@@ -122,6 +118,19 @@ struct FilesPanel: View {
             }
 
             if model.stashedFiles.isEmpty {
+                Spacer(minLength: 0)
+                VStack(spacing: 6 * s) {
+                    Image(systemName: "tray")
+                        .font(.system(size: 22 * s, weight: .light))
+                        .foregroundColor(.white.opacity(0.18))
+                    Text(L("暂存的文件会显示在这里"))
+                        .font(.system(size: 11 * s, weight: .medium))
+                        .foregroundColor(.white.opacity(0.46))
+                    Text(L("拖入上方区域，或点选文件"))
+                        .font(.system(size: 9 * s))
+                        .foregroundColor(.white.opacity(0.26))
+                }
+                .frame(maxWidth: .infinity)
                 Spacer(minLength: 0)
             } else {
                 ScrollView(.vertical, showsIndicators: false) {

@@ -8,10 +8,10 @@ struct IslandRootView: View {
     var body: some View {
         let geo = model.geometry
         let shape = IslandShape(topRadius: geo.topRadius, bottomRadius: geo.bottomRadius)
-        // 减弱动效时改用短时长线性动画；否则弹性响应随动画速度倍率缩放
+        // 切页只改高度：用不反弹的弹簧，避免高度在目标值上下“窜”一下
         let rootAnim: Animation = model.reduceMotion
             ? .easeOut(duration: 0.18)
-            : .spring(response: 0.44 * model.animationSpeed, dampingFraction: 0.88, blendDuration: 0.18)
+            : .spring(response: 0.38 * model.animationSpeed, dampingFraction: 1.0, blendDuration: 0.18)
 
         let base = ZStack(alignment: .top) {
             Color.clear
@@ -24,8 +24,10 @@ struct IslandRootView: View {
         // 收起 ↔ 展开：整块尺寸 / 圆角 / 顶部距离都走同一条弹性动画，有过程不跳变。
         return AnyView(
             base
-                .animation(rootAnim, value: geo)
-                .animation(rootAnim, value: model.panel)
+                // 拖拽底部白条时高度必须逐帧跟手，弹簧动画会让手柄滞后于鼠标，
+                // 看起来就是“上下上下地抖”；拖动期间直接关掉隐式动画。
+                .animation(model.chatResizing ? nil : rootAnim, value: geo)
+                .animation(model.chatResizing ? nil : rootAnim, value: model.panel)
         )
     }
 

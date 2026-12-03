@@ -38,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 被旧的 978pt 窗口裁掉左右两栏，看起来就是“歪的”。
         model.$panelWidth
             .merge(with: model.$panelScale)
-            .debounce(for: .milliseconds(140), scheduler: RunLoop.main)
+            .debounce(for: .milliseconds(24), scheduler: RunLoop.main)
             .sink { [weak self] _ in
                 MainActor.assumeIsolated { self?.repositionIsland() }
             }
@@ -83,6 +83,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let path = UserDefaults.standard.string(forKey: "demo.codingConsole"), !path.isEmpty {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
                 self?.model.enterCodingConsole(path: path)
+            }
+        }
+        // 调试/联调：命令行直接进控制台并提交任务，绕开坐标点击。
+        // 例：灵动岛.app/Contents/MacOS/DynamicIsland --coding-console /tmp/x --coding-prompt "..."
+        let launchArgs = CommandLine.arguments
+        if let i = launchArgs.firstIndex(of: "--coding-console"), i + 1 < launchArgs.count {
+            let path = launchArgs[i + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                self?.model.enterCodingConsole(path: path)
+            }
+        }
+        if let i = launchArgs.firstIndex(of: "--coding-prompt"), i + 1 < launchArgs.count {
+            let prompt = launchArgs[i + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { [weak self] in
+                guard let self else { return }
+                self.model.codingDraft = prompt
+                self.model.sendCodingConsolePrompt()
             }
         }
         // 开发/审图用：demo.codingPrompt 直接提交一条编码任务，核对真实时间线
@@ -174,6 +191,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     model.sendChat()
                 }
             }
+        }
+
+        if CommandLine.arguments.contains("--demo-approval") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [model] in
+                MainActor.assumeIsolated {
+                    model.panel = .chat
+                    model.pinned = true
+                    model.demoApproval()
+                }
+            }
+        }
+
+        if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--resolve-app=") }) {
+            let raw = String(arg.dropFirst("--resolve-app=".count))
+            let name = ComputerControl.canonicalAppName(raw)
+            let path = ComputerControl.findApp(named: name)?.path ?? "（没找到）"
+            print("RESOLVE raw=\(raw) -> name=\(name) -> \(path)")
         }
 
         if CommandLine.arguments.contains("--no-control") { model.aiAutoControl = false }
@@ -270,6 +304,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case "notes":     model.panel = .notes
             case "settings":  model.panel = .home; settings.show()
             default:          model.panel = .home
+            }
+            if let hub = CommandLine.arguments.first(where: { $0.hasPrefix("--workhub") }) {
+                print("WORKHUB ARG:", hub)
+                model.workHubMode = hub.contains("scheduled") ? .scheduled : .skills
+                print("WORKHUB MODE:", model.workHubMode == .scheduled ? "scheduled" : "skills")
             }
             // 只核对设置窗口时不展开岛，避免高层级面板挡住设置内容
             if page != "settings" {
@@ -745,7 +784,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                            y: screen.frame.maxY - windowSize.height,
                            width: windowSize.width,
                            height: windowSize.height)
-        window.setFrame(frame, display: true)
+        // 尺寸没变就别再 setFrame + display:true 了。拖动底条时这条链路会被
+        // 每帧触发一次，重复强制整窗重绘就是“闪”的来源。
+        if abs(frame.width - window.frame.width) > 0.5
+            || abs(frame.height - window.frame.height) > 0.5
+            || abs(frame.origin.x - window.frame.origin.x) > 0.5
+            || abs(frame.origin.y - window.frame.origin.y) > 0.5 {
+            window.setFrame(frame, display: true)
+        }
 
     }
 

@@ -9,6 +9,12 @@ struct ExpandedView: View {
     let geo: IslandGeometry
 
     private var s: CGFloat { model.screenScale }
+    private var contentTopPad: CGFloat {
+        (!model.codingMode && model.panel == .home) ? PanelMetrics.homeTopPad : PanelMetrics.topPad
+    }
+    private var contentBottomPad: CGFloat {
+        (!model.codingMode && model.panel == .home) ? PanelMetrics.homeBottomPad : PanelMetrics.bottomPad
+    }
 
     var body: some View {
         // 之前用 GeometryReader 读 frame(in: .global) 当 hoverBox：
@@ -20,6 +26,37 @@ struct ExpandedView: View {
             .focusEffectDisabled()
     }
 
+    /// AI 面板最底部的红色拖拽条：向下拖把面板拉高，向上拖收回。
+    private var chatResizeHandle: some View {
+        ZStack {
+            Capsule()
+                // 纯白高亮：它是整块面板里唯一的纯白元素
+                .fill(Color.white)
+                .frame(width: 40 * s, height: 3.6 * s)
+                .shadow(color: Color.white.opacity(0.9), radius: 6 * s)
+                .shadow(color: Color.white.opacity(0.4), radius: 13 * s)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 12 * s)
+        .contentShape(Rectangle())
+        .onHover { inside in
+            if inside { NSCursor.resizeUpDown.set() } else { NSCursor.arrow.set() }
+        }
+        // SwiftUI 手势只负责「按下」这一下；真正的跟手交给窗口级
+        // mouseDragged 监听，用屏幕坐标算增量。这样面板边变高边拖动时，
+        // 手势不会被不断重建，读数也就不会来回抖。
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    model.beginChatResize()
+                }
+                .onEnded { _ in
+                    model.endChatResize()
+                }
+        )
+        .help(L("拖动扩展 AI 面板"))
+    }
+
     private func content(_ box: CGRect) -> some View {
         ZStack(alignment: .topLeading) {
             // 这里的每一个数都来自 PanelMetrics：面板高度是「内容 + 外壳」算出来的，
@@ -29,7 +66,7 @@ struct ExpandedView: View {
                 if !model.codingMode {
                     header
                     Rectangle()
-                        .fill(Color.white.opacity(0.14))
+                        .fill(Color.white.opacity(0.08))
                         .frame(height: PanelMetrics.divider * s)
                         .padding(.horizontal, -18 * s)
                 }
@@ -37,8 +74,14 @@ struct ExpandedView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .padding(.horizontal, 18 * s)
-            .padding(.top, PanelMetrics.topPad * s + model.notchClearance)
-            .padding(.bottom, PanelMetrics.bottomPad * s)
+            .padding(.top, contentTopPad * s + model.notchClearance)
+            .padding(.bottom, contentBottomPad * s)
+
+            if !model.codingMode && model.panel == .chat {
+                chatResizeHandle
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, 2 * s)
+            }
 
             if model.headerMenu != .none {
                 // 点菜单以外的区域直接收起菜单
@@ -138,15 +181,7 @@ struct ExpandedView: View {
         }
         .padding(4 * s)
         .frame(width: 178 * s, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: Tokens.R.sheet * s, style: .continuous)
-                .fill(Tokens.S.floating)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Tokens.R.sheet * s, style: .continuous)
-                .strokeBorder(Tokens.S.stroke, lineWidth: 0.8)
-        )
-        .shadow(color: .black.opacity(0.45), radius: 16 * s, y: 8 * s)
+        .islandCard(scale: s)
     }
 
     private func menuRow(symbol: String, title: String, selected: Bool = false,
@@ -209,14 +244,22 @@ struct ExpandedView: View {
             model.select(p)
         } label: {
             Image(systemName: p.symbol)
-                .font(.system(size: (hot ? 12.5 : 11) * s, weight: .semibold))
-                .foregroundColor(hot ? .white : Color.white.opacity(on ? 0.95 : 0.38))
-                .frame(width: 28 * s, height: 24 * s)
+                .font(.system(size: (hot ? 12 : 10.5) * s, weight: .semibold))
+                .foregroundColor(hot ? .white : Color.white.opacity(on ? 0.95 : 0.34))
+                .frame(width: 27 * s, height: 24 * s)
                 .background(
-                    Capsule().fill(Color.white.opacity(hot ? 0.24 : (on ? 0.12 : 0)))
+                    Capsule().fill(Color.white.opacity(hot ? 0.20 : 0))
                 )
-                .shadow(color: hot ? Color.white.opacity(0.30) : .clear, radius: hot ? 9 * s : 0)
-                .scaleEffect(hot ? 1.10 : 1)
+                .overlay(alignment: .bottom) {
+                    if on && !hot {
+                        Circle()
+                            .fill(model.effectiveAccent.opacity(0.85))
+                            .frame(width: 3 * s, height: 3 * s)
+                            .offset(y: 2 * s)
+                    }
+                }
+                .shadow(color: hot ? Color.white.opacity(0.24) : .clear, radius: hot ? 8 * s : 0)
+                .scaleEffect(hot ? 1.08 : 1)
                 .offset(y: hot ? -1.5 * s : 0)
                 .contentShape(Capsule())
         }
@@ -230,21 +273,21 @@ struct ExpandedView: View {
 
     @ViewBuilder
     private var panel: some View {
-        switch model.panel {
-        case .home: HomePanel(model: model)
-        case .launcher: LauncherPanel(model: model)
-        case .files: FilesPanel(model: model)
-        case .music: MusicPanel(model: model)
-        case .timer: TimerPanel(model: model)
-        case .clipboard: ClipboardPanel(model: model)
-        case .chat:
-            if model.codingMode {
-                CodingConsoleView(model: model)
-            } else {
-                LlamaPanel(model: model, dictation: model.dictation)
+        // 代码控制台是独立整块面板，不再要求 panel 必须停在 .chat。
+        if model.codingMode {
+            CodingConsoleView(model: model)
+        } else {
+            switch model.panel {
+            case .home: HomePanel(model: model)
+            case .launcher: LauncherPanel(model: model)
+            case .files: FilesPanel(model: model)
+            case .music: MusicPanel(model: model)
+            case .timer: TimerPanel(model: model)
+            case .clipboard: ClipboardPanel(model: model)
+            case .chat: LlamaPanel(model: model, dictation: model.dictation)
+            case .todo: TodoPanel(model: model)
+            case .notes: NotesPanel(model: model)
             }
-        case .todo: TodoPanel(model: model)
-        case .notes: NotesPanel(model: model)
         }
     }
 }
@@ -441,8 +484,64 @@ struct TimerPanel: View {
             .frame(maxWidth: 230 * s, alignment: .leading)
 
             Spacer(minLength: 0)
+
+            timerInfoCard
+                .frame(width: 188 * s)
+
+            Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// 宽出来之后右侧不再空着：把「这次计时会怎么提醒我」讲清楚。
+    private var timerInfoCard: some View {
+        VStack(alignment: .leading, spacing: 6 * s) {
+            Text(L("专注状态"))
+                .font(.system(size: 8.5 * s, weight: .semibold))
+                .foregroundColor(.white.opacity(0.34))
+
+            HStack(spacing: 5 * s) {
+                Circle()
+                    .fill(model.timer.running ? model.effectiveAccent : Color.white.opacity(0.22))
+                    .frame(width: 6 * s, height: 6 * s)
+                Text(model.timer.running ? L("计时进行中") : (model.timer.remaining > 0 ? L("已暂停") : L("等待开始")))
+                    .font(.system(size: 10 * s, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.78))
+            }
+
+            Rectangle()
+                .fill(Color.white.opacity(0.06))
+                .frame(height: 0.5 * s)
+
+            timerInfoLine(L("结束提醒"), model.timerSoundEnabled ? "\(model.timerSoundName)" : L("已关闭"))
+            timerInfoLine(L("结束浮窗"), model.showTimerHUD ? L("开启") : L("关闭"))
+            timerInfoLine(L("当前时长"), model.timer.total > 0 ? timeString(model.timer.total) : L("未选择"))
+
+            Text(L("收起岛不会中断计时"))
+                .font(.system(size: 8 * s))
+                .foregroundColor(.white.opacity(0.24))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 9 * s)
+        .padding(.vertical, 8 * s)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(
+            RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous)
+                .fill(Color.white.opacity(0.024))
+        )
+    }
+
+    private func timerInfoLine(_ label: String, _ value: String) -> some View {
+        HStack(spacing: 4 * s) {
+            Text(label)
+                .font(.system(size: 8.5 * s))
+                .foregroundColor(.white.opacity(0.3))
+            Spacer(minLength: 0)
+            Text(value)
+                .font(.system(size: 8.5 * s, weight: .medium, design: .rounded))
+                .foregroundColor(.white.opacity(0.58))
+                .lineLimit(1)
+        }
     }
 }
 
@@ -509,10 +608,58 @@ struct ClipboardPanel: View {
 
 // MARK: - 本地 AI（Ollama / llama 后端）
 
+/// AI 右侧栏的操作行：图标 + 文字，比顶栏那排纯图标更好点。
+private struct AIRailAction: View {
+    let symbol: String
+    let title: String
+    let scale: CGFloat
+    var tint: Color = .white
+    var badge = false
+    let action: () -> Void
+
+    @ObservedObject private var hover = HoverState.shared
+
+    var body: some View {
+        let key = "ai-rail-" + symbol
+        let hot = hover.key == key
+        return Button(action: action) {
+            HStack(spacing: 6 * scale) {
+                Image(systemName: symbol)
+                    .font(.system(size: 9 * scale, weight: .semibold))
+                    .frame(width: 14 * scale)
+                Text(title)
+                    .font(.system(size: 9.5 * scale, weight: .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .foregroundColor(tint.opacity(hot ? 0.96 : 0.64))
+            .padding(.horizontal, 7 * scale)
+            .frame(height: 23 * scale)
+            .background(
+                RoundedRectangle(cornerRadius: 7 * scale, style: .continuous)
+                    .fill(Color.white.opacity(hot ? 0.07 : 0))
+            )
+            .overlay(alignment: .topTrailing) {
+                if badge {
+                    Circle()
+                        .fill(Color(red: 1.0, green: 0.27, blue: 0.27))
+                        .frame(width: 5 * scale, height: 5 * scale)
+                        .offset(x: -4 * scale, y: 4 * scale)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverBoost(key, scale: 1, lift: 0, glow: 0)
+        .animation(.easeOut(duration: 0.14), value: hot)
+    }
+}
+
 struct LlamaPanel: View {
     @ObservedObject var model: IslandModel
     /// 听写服务单独观察一下：它的录音/电平变化不经过 IslandModel
     @ObservedObject var dictation: DictationService
+    @ObservedObject private var hover = HoverState.shared
 
     private var s: CGFloat { model.screenScale }
 
@@ -546,42 +693,52 @@ struct LlamaPanel: View {
 
     var body: some View {
         ZStack {
-            VStack(spacing: 7 * s) {
-                topRow
+            HStack(alignment: .top, spacing: 10 * s) {
+                chatSidebar
+                    .frame(width: 210 * s)
 
-                if model.editingEndpoint { endpointRow }
+                VStack(spacing: 7 * s) {
+                    topRow
 
-                if let note = model.visionNotice { noticeRow(note) }
+                    if model.editingEndpoint { endpointRow }
 
-                if model.imageMode {
-                    imageConversation
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                } else {
-                    conversation
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    if let note = model.visionNotice { noticeRow(note) }
+
+                    if model.imageMode {
+                        imageConversation
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    } else {
+                        conversation
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    }
+
+                    if model.showAttachMenu && !model.imageMode { attachMenuRow }
+
+                    if !model.pendingImages.isEmpty && !model.imageMode { pendingImagesRow }
+
+                    if !model.imageMode {
+                        if !model.followUps.isEmpty && !model.chatBusy {
+                            followUpRow
+                        } else if model.followUpsLoading && !model.chatBusy {
+                            followUpsLoadingRow
+                        }
+                    }
+
+                    if model.imageMode && model.imageRefPath != nil { imageRefRow }
+
+                    if !model.pendingApproval.isEmpty && !model.imageMode { approvalBar }
+
+                    inputRow
                 }
-
-                if model.showAttachMenu && !model.imageMode { attachMenuRow }
-
-                if !model.pendingImages.isEmpty && !model.imageMode { pendingImagesRow }
-
-                if model.showQuickPrompts && model.chatTurns.isEmpty && model.pendingImages.isEmpty
-                    && !model.showAttachMenu && !model.imageMode && !model.codingMode {
-                    quickPromptRow
-                }
-
-                if !model.imageMode {
-                    if !model.followUps.isEmpty && !model.chatBusy {
-                        followUpRow
-                    } else if model.followUpsLoading && !model.chatBusy {
-                        followUpsLoadingRow
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay {
+                    if let hub = model.workHubMode {
+                        workHubView(hub)
+                            .transition(.opacity)
                     }
                 }
-
-                if model.imageMode && model.imageRefPath != nil { imageRefRow }
-
-                inputRow
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if model.showModelPicker {
                 // 用 GeometryReader 拿面板实际可用高度：下拉必须整个待在岛内，
@@ -631,6 +788,629 @@ struct LlamaPanel: View {
         }
     }
 
+    // MARK: 工作扩展页
+
+    private struct HubItem: Identifiable {
+        let id: String
+        let symbol: String
+        let title: String
+        let subtitle: String
+        let tag: String
+        let action: String
+    }
+
+    private var hubItems: [HubItem] {
+        [
+            HubItem(id: "files", symbol: "tray.full", title: L("资料库"),
+                    subtitle: L("文件与知识，随时引用"), tag: L("内置"), action: L("打开")),
+            HubItem(id: "scheduled", symbol: "clock.badge.checkmark", title: L("定时任务"),
+                    subtitle: L("按时间自动执行"), tag: L("内置"), action: L("打开")),
+            HubItem(id: "image", symbol: "photo.on.rectangle.angled", title: L("图片生成"),
+                    subtitle: L("文生图与参考图改图"), tag: L("技能"), action: L("打开")),
+            HubItem(id: "coding", symbol: "chevron.left.forwardslash.chevron.right", title: L("代码控制台"),
+                    subtitle: L("项目、终端与编码代理"), tag: L("技能"), action: L("打开")),
+            HubItem(id: "feishu", symbol: "square.grid.2x2", title: L("飞书"),
+                    subtitle: L("文档、消息、日历"), tag: L("连接器"), action: L("配置")),
+            HubItem(id: "github", symbol: "cat", title: L("GitHub"),
+                    subtitle: L("仓库、Issue、PR"), tag: L("连接器"), action: L("配置")),
+            HubItem(id: "analyst", symbol: "chart.xyaxis.line", title: L("数据分析师"),
+                    subtitle: L("拆数据、写结论"), tag: L("伙伴"), action: L("招募")),
+            HubItem(id: "writer", symbol: "text.alignleft", title: L("撰稿人"),
+                    subtitle: L("长文、文案与润色"), tag: L("伙伴"), action: L("招募"))
+        ]
+    }
+
+    @ViewBuilder
+    private func workHubView(_ mode: WorkHubMode) -> some View {
+        VStack(alignment: .leading, spacing: 8 * s) {
+            HStack(alignment: .top, spacing: 8 * s) {
+                VStack(alignment: .leading, spacing: 2 * s) {
+                    Text(mode == .skills ? L("插件 · 技能 · 伙伴") : L("定时任务"))
+                        .font(.system(size: 12 * s, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.92))
+                    Text(mode == .skills
+                         ? L("把资料库、定时任务和外部服务接进来")
+                         : L("让灵动岛按时间自己干活"))
+                        .font(.system(size: 7.5 * s))
+                        .foregroundColor(.white.opacity(0.34))
+                }
+                Spacer(minLength: 0)
+                Button {
+                    withAnimation(IslandModel.quick) { model.workHubMode = nil }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8 * s, weight: .bold))
+                        .foregroundColor(.white.opacity(0.42))
+                        .frame(width: 22 * s, height: 22 * s)
+                        .background(Circle().fill(Color.white.opacity(0.055)))
+                }
+                .buttonStyle(.plain)
+                .help(L("关闭"))
+            }
+
+            if mode == .skills {
+                skillStore
+            } else {
+                scheduleStore
+            }
+        }
+        .padding(10 * s)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous)
+                .fill(Color(red: 0.045, green: 0.045, blue: 0.052).opacity(0.985))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous)
+                .stroke(Color.white.opacity(0.07), lineWidth: 0.6 * s)
+        )
+    }
+
+    private var skillStore: some View {
+        ScrollView {
+            LazyVGrid(
+                columns: [GridItem(.flexible(), spacing: 6 * s),
+                          GridItem(.flexible(), spacing: 6 * s)],
+                spacing: 6 * s
+            ) {
+                ForEach(hubItems) { item in
+                    hubCard(item)
+                }
+            }
+            .padding(.trailing, 2 * s)
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private func hubCard(_ item: HubItem) -> some View {
+        let key = "hub-" + item.id
+        let hot = hover.key == key
+        return Button {
+            openHubItem(item.id)
+        } label: {
+            HStack(spacing: 6 * s) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6 * s, style: .continuous)
+                        .fill(Color.white.opacity(hot ? 0.09 : 0.055))
+                    Image(systemName: item.symbol)
+                        .font(.system(size: 9 * s, weight: .medium))
+                        .foregroundColor(.white.opacity(hot ? 0.9 : 0.62))
+                }
+                .frame(width: 24 * s, height: 24 * s)
+
+                VStack(alignment: .leading, spacing: 1 * s) {
+                    HStack(spacing: 3 * s) {
+                        Text(item.title)
+                            .font(.system(size: 9 * s, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.86))
+                            .lineLimit(1)
+                        Text(item.tag)
+                            .font(.system(size: 5.8 * s, weight: .semibold))
+                            .foregroundColor(model.effectiveAccent.opacity(0.78))
+                            .padding(.horizontal, 3 * s)
+                            .padding(.vertical, 1 * s)
+                            .background(Capsule().fill(model.effectiveAccent.opacity(0.10)))
+                    }
+                    Text(item.subtitle)
+                        .font(.system(size: 7 * s))
+                        .foregroundColor(.white.opacity(0.30))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Text(item.action)
+                    .font(.system(size: 6.5 * s, weight: .medium))
+                    .foregroundColor(.white.opacity(hot ? 0.55 : 0.24))
+            }
+            .padding(.horizontal, 6 * s)
+            .frame(height: 46 * s)
+            .background(
+                RoundedRectangle(cornerRadius: 7 * s, style: .continuous)
+                    .fill(Color.white.opacity(hot ? 0.065 : 0.032))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7 * s, style: .continuous)
+                    .stroke(Color.white.opacity(hot ? 0.10 : 0.045), lineWidth: 0.5 * s)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverBoost(key, scale: 1, lift: 0, glow: 0)
+    }
+
+    private func openHubItem(_ id: String) {
+        withAnimation(IslandModel.quick) {
+            switch id {
+            case "files":
+                model.workHubMode = nil
+                model.panel = .files
+            case "scheduled":
+                model.workHubMode = .scheduled
+            case "image":
+                model.workHubMode = nil
+                model.imageMode = true
+            case "coding":
+                model.workHubMode = nil
+                model.openCodingSetup()
+            case "feishu", "github":
+                model.workHubMode = nil
+                model.onOpenSettings?()
+            case "analyst":
+                model.workHubMode = nil
+                model.startNewChat()
+                model.chatDraft = L("请作为数据分析师，帮我拆解这份数据：先看趋势和异常，再给出结论和下一步建议。")
+            case "writer":
+                model.workHubMode = nil
+                model.startNewChat()
+                model.chatDraft = L("请作为撰稿人，帮我把下面这段材料改写成一篇结构清楚、语气自然的长文：")
+            default:
+                break
+            }
+        }
+    }
+
+    private var scheduleTemplates: [(String, String, String)] {
+        [
+            (L("每日新闻速递"), L("每天 08:00"), L("整理昨天的行业热点，给我 5 条摘要。")),
+            (L("工作周报"), L("每周五 18:00"), L("汇总本周完成事项，生成一份工作周报。")),
+            (L("竞品动态"), L("每天 09:00"), L("跟踪竞品更新，列出最重要的变化。")),
+            (L("每日单词"), L("每天 07:30"), L("推送 10 个单词和例句，难度保持稳定。"))
+        ]
+    }
+
+    private var scheduleStore: some View {
+        VStack(alignment: .leading, spacing: 7 * s) {
+            HStack {
+                Text(L("推荐模板"))
+                    .font(.system(size: 7.5 * s, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.30))
+                Spacer()
+                Button {
+                    model.workHubMode = nil
+                    model.chatDraft = L("帮我创建一个定时任务：每天 9 点，")
+                } label: {
+                    HStack(spacing: 3 * s) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 7 * s, weight: .bold))
+                        Text(L("新建"))
+                            .font(.system(size: 7 * s, weight: .semibold))
+                    }
+                    .foregroundColor(model.effectiveAccent.opacity(0.85))
+                    .padding(.horizontal, 6 * s)
+                    .frame(height: 19 * s)
+                    .background(Capsule().fill(model.effectiveAccent.opacity(0.10)))
+                }
+                .buttonStyle(.plain)
+            }
+
+            LazyVGrid(
+                columns: [GridItem(.flexible(), spacing: 6 * s),
+                          GridItem(.flexible(), spacing: 6 * s)],
+                spacing: 6 * s
+            ) {
+                ForEach(Array(scheduleTemplates.enumerated()), id: \.offset) { entry in
+                    let item = entry.element
+                    Button {
+                        model.workHubMode = nil
+                        model.chatDraft = L("帮我创建一个定时任务：") + item.1 + "，" + item.2
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3 * s) {
+                            Text(item.0)
+                                .font(.system(size: 9 * s, weight: .semibold))
+                                .foregroundColor(.white.opacity(0.82))
+                            Text(item.1)
+                                .font(.system(size: 7 * s, weight: .medium, design: .monospaced))
+                                .foregroundColor(model.effectiveAccent.opacity(0.66))
+                        }
+                        .padding(.horizontal, 7 * s)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(height: 44 * s)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7 * s, style: .continuous)
+                                .fill(Color.white.opacity(0.035))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7 * s, style: .continuous)
+                                .stroke(Color.white.opacity(0.05), lineWidth: 0.5 * s)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            HStack {
+                Text(L("我的定时任务"))
+                    .font(.system(size: 7.5 * s, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.30))
+                Spacer()
+            }
+            .padding(.top, 2 * s)
+
+            HStack(spacing: 6 * s) {
+                Image(systemName: "clock")
+                    .font(.system(size: 10 * s, weight: .light))
+                    .foregroundColor(.white.opacity(0.20))
+                Text(L("还没有定时任务，点上面的模板开始"))
+                    .font(.system(size: 8 * s))
+                    .foregroundColor(.white.opacity(0.28))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8 * s)
+            .frame(height: 30 * s)
+            .background(
+                RoundedRectangle(cornerRadius: 7 * s, style: .continuous)
+                    .fill(Color.white.opacity(0.022))
+            )
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    // MARK: 左右侧栏
+
+    /// 左侧：参照「豆包工作」桌面端的侧栏结构。
+    /// 品牌 + 搜索 → 功能导航 → 项目 → 最近会话 → 底部账户。
+    private var brandMark: NSImage? {
+        let url = Bundle.main.url(forResource: "island-mark", withExtension: "png", subdirectory: "logos")
+            ?? Bundle.main.url(forResource: "island-mark", withExtension: "png")
+        return url.flatMap { NSImage(contentsOf: $0) }
+    }
+
+    private var searchBinding: Binding<String> {
+        Binding(get: { model.chatSearchText }, set: { model.chatSearchText = $0 })
+    }
+
+    private var chatSidebar: some View {
+        VStack(alignment: .leading, spacing: 6 * s) {
+            HStack(spacing: 7 * s) {
+                if let mark = brandMark {
+                    Image(nsImage: mark)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 18 * s, height: 23 * s)
+                }
+
+                VStack(alignment: .leading, spacing: -1 * s) {
+                    Text(L("灵动岛"))
+                        .font(.system(size: 12 * s, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.92))
+                    Text("intelligence")
+                        .font(.system(size: 7 * s, weight: .medium, design: .rounded))
+                        .tracking(0.9 * s)
+                        .foregroundColor(.white.opacity(0.30))
+                }
+                Spacer(minLength: 0)
+
+                Button {
+                    withAnimation(IslandModel.menuSpring) {
+                        model.chatSearchVisible.toggle()
+                        if !model.chatSearchVisible { model.chatSearchText = "" }
+                    }
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 9 * s, weight: .semibold))
+                        .foregroundColor(.white.opacity(model.chatSearchVisible ? 0.78 : 0.38))
+                        .frame(width: 21 * s, height: 21 * s)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(L("搜索最近对话"))
+            }
+            .padding(.leading, 1 * s)
+
+            if model.chatSearchVisible {
+                HStack(spacing: 4 * s) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 7.5 * s, weight: .medium))
+                        .foregroundColor(.white.opacity(0.3))
+                    TextField(L("搜索最近对话"), text: searchBinding)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 9 * s))
+                    if !model.chatSearchText.isEmpty {
+                        Button {
+                            model.chatSearchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 8 * s))
+                                .foregroundColor(.white.opacity(0.3))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 6 * s)
+                .frame(height: 23 * s)
+                .background(
+                    RoundedRectangle(cornerRadius: 6 * s, style: .continuous)
+                        .fill(Color.white.opacity(0.055))
+                )
+            }
+
+            VStack(spacing: 0) {
+                AIRailAction(symbol: "square.and.pencil", title: L("新工作任务"), scale: s) {
+                    withAnimation(IslandModel.quick) { model.startNewChat() }
+                }
+                AIRailAction(symbol: "square.grid.2x2", title: L("工作台"), scale: s) {
+                    model.panel = .home
+                }
+                AIRailAction(symbol: "clock", title: L("定时任务"), scale: s) {
+                    withAnimation(IslandModel.quick) { model.workHubMode = .scheduled }
+                }
+                AIRailAction(symbol: "tray.full", title: L("资料库"), scale: s) {
+                    model.panel = .files
+                }
+                AIRailAction(symbol: "puzzlepiece.extension", title: L("插件·技能·伙伴"), scale: s) {
+                    withAnimation(IslandModel.quick) { model.workHubMode = .skills }
+                }
+            }
+
+            Rectangle()
+                .fill(Color.white.opacity(0.06))
+                .frame(height: 0.5 * s)
+                .padding(.vertical, 2 * s)
+
+            HStack(spacing: 4 * s) {
+                railTitle(L("项目"))
+                Spacer(minLength: 0)
+                Button {
+                    model.openCodingSetup()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 8 * s, weight: .bold))
+                        .foregroundColor(.white.opacity(0.35))
+                        .frame(width: 18 * s, height: 18 * s)
+                }
+                .buttonStyle(.plain)
+                .help(L("创建新项目"))
+            }
+
+            Button {
+                model.openCodingSetup()
+            } label: {
+                HStack(spacing: 6 * s) {
+                    Image(systemName: "folder.badge.plus")
+                        .font(.system(size: 8.5 * s, weight: .medium))
+                        .frame(width: 13 * s)
+                    Text(L("创建新项目"))
+                        .font(.system(size: 9 * s, weight: .medium))
+                    Spacer(minLength: 0)
+                }
+                .foregroundColor(.white.opacity(0.56))
+                .padding(.horizontal, 6 * s)
+                .frame(height: 23 * s)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 4 * s) {
+                railTitle(L("最近"))
+                Spacer(minLength: 0)
+                Button {
+                    withAnimation(IslandModel.quick) { model.startNewChat() }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 8 * s, weight: .bold))
+                        .foregroundColor(.white.opacity(0.35))
+                        .frame(width: 18 * s, height: 18 * s)
+                }
+                .buttonStyle(.plain)
+                .help(L("新建对话"))
+            }
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 1 * s) {
+                    if model.imageMode {
+                        railNote(L("主体"), L("先说清楚画面里有什么"))
+                        railNote(L("光线"), L("自然光、夜景、棚拍都可以"))
+                        railNote(L("构图"), L("近景、俯拍、留白直接写"))
+                    } else if historyGroups.isEmpty {
+                        if model.chatSessions.isEmpty {
+                            ForEach(Array(model.quickPrompts.prefix(3)), id: \.self) { prompt in
+                                Button {
+                                    model.runQuickPrompt(prompt)
+                                } label: {
+                                    HStack(alignment: .top, spacing: 5 * s) {
+                                        Image(systemName: "sparkles")
+                                            .font(.system(size: 7.5 * s, weight: .semibold))
+                                            .foregroundColor(model.effectiveAccent.opacity(0.75))
+                                            .padding(.top, 1 * s)
+                                        Text(Self.chipTitle(prompt))
+                                            .font(.system(size: 9.5 * s, weight: .medium))
+                                            .foregroundColor(.white.opacity(model.chatBusy ? 0.35 : 0.70))
+                                            .multilineTextAlignment(.leading)
+                                            .lineLimit(2)
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.horizontal, 7 * s)
+                                    .padding(.vertical, 5 * s)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: Tokens.R.chip * s, style: .continuous)
+                                            .fill(Color.white.opacity(0.035))
+                                    )
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(model.chatBusy)
+                                .help(prompt)
+                            }
+                        } else {
+                            Text(L("没有匹配的会话"))
+                                .font(.system(size: 8 * s))
+                                .foregroundColor(.white.opacity(0.26))
+                                .padding(.leading, 2 * s)
+                                .padding(.top, 4 * s)
+                        }
+                    } else {
+                        ForEach(Array(historyGroups.enumerated()), id: \.offset) { entry in
+                            let group = entry.element
+                            if historyGroups.count > 1 {
+                                Text(group.title)
+                                    .font(.system(size: 7 * s, weight: .semibold))
+                                    .foregroundColor(.white.opacity(0.22))
+                                    .padding(.leading, 2 * s)
+                                    .padding(.top, entry.offset == 0 ? 0 : 4 * s)
+                            }
+                            ForEach(group.items) { session in
+                                chatSessionRow(session)
+                            }
+                        }
+                    }
+                }
+                .padding(.trailing, 1 * s)
+            }
+            .frame(maxHeight: .infinity)
+
+        }
+        .padding(EdgeInsets(top: 4 * s, leading: 9 * s, bottom: 9 * s, trailing: 9 * s))
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(
+            RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous)
+                .fill(Color.white.opacity(0.026))
+        )
+    }
+
+    /// 今天 / 昨天 / 本周 / 更早 / 已归档。归档对话沉到最下面。
+    private var historyGroups: [(title: String, items: [IslandModel.ChatSession])] {
+        let q = model.chatSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        func match(_ session: IslandModel.ChatSession) -> Bool {
+            q.isEmpty || session.title.localizedCaseInsensitiveContains(q)
+        }
+        let active = model.chatSessions.filter { !$0.archived && match($0) }
+            .sorted { $0.updatedAt > $1.updatedAt }
+        let archived = model.chatSessions.filter { $0.archived && match($0) }
+            .sorted { $0.updatedAt > $1.updatedAt }
+        let cal = Calendar.current
+        let weekStart = cal.dateInterval(of: .weekOfYear, for: Date())?.start ?? Date.distantPast
+        var buckets: [(String, [IslandModel.ChatSession])] = [
+            (L("今天"), []), (L("昨天"), []), (L("本周"), []), (L("更早"), [])
+        ]
+        for session in active {
+            if cal.isDateInToday(session.updatedAt) {
+                buckets[0].1.append(session)
+            } else if cal.isDateInYesterday(session.updatedAt) {
+                buckets[1].1.append(session)
+            } else if session.updatedAt >= weekStart {
+                buckets[2].1.append(session)
+            } else {
+                buckets[3].1.append(session)
+            }
+        }
+        var groups = buckets.filter { !$0.1.isEmpty }.map { (title: $0.0, items: $0.1) }
+        if !archived.isEmpty {
+            groups.append((title: L("已归档"), items: archived))
+        }
+        return groups
+    }
+
+    private func chatSessionRow(_ session: IslandModel.ChatSession) -> some View {
+        let active = model.currentChatID == session.id
+        let key = "chat-session-" + session.id.uuidString
+        let hot = hover.key == key
+        return HStack(spacing: 1 * s) {
+            Button {
+                withAnimation(IslandModel.quick) { model.selectChat(session.id) }
+            } label: {
+                HStack(spacing: 5 * s) {
+                    Image(systemName: session.archived ? "archivebox" : "bubble.left")
+                        .font(.system(size: 7.5 * s, weight: .medium))
+                        .foregroundColor(.white.opacity(active ? 0.68 : 0.38))
+                    Text(session.title)
+                        .font(.system(size: 9 * s, weight: active ? .semibold : .regular))
+                        .foregroundColor(.white.opacity(active ? 0.90 : 0.62))
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 6 * s)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 24 * s)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                withAnimation(.easeOut(duration: 0.15)) { model.toggleChatArchive(session.id) }
+            } label: {
+                Image(systemName: session.archived ? "arrow.uturn.backward" : "archivebox")
+                    .font(.system(size: 7 * s, weight: .medium))
+                    .foregroundColor(.white.opacity(session.archived ? 0.55 : 0.45))
+                    .frame(width: 17 * s, height: 24 * s)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .opacity(session.archived ? 0.75 : (hot ? 0.85 : 0))
+            .help(session.archived ? L("取消归档") : L("归档"))
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 6 * s, style: .continuous)
+                .fill(Color.white.opacity(active ? 0.075 : (hot ? 0.045 : 0)))
+        )
+        .overlay(alignment: .leading) {
+            if active {
+                Capsule()
+                    .fill(model.effectiveAccent.opacity(0.85))
+                    .frame(width: 2 * s, height: 11 * s)
+                    .padding(.leading, 1 * s)
+            }
+        }
+        .hoverBoost(key, scale: 1, lift: 0, glow: 0)
+        .contextMenu {
+            Button(session.archived ? L("取消归档") : L("归档")) {
+                model.toggleChatArchive(session.id)
+            }
+        }
+    }
+
+    private var contextProgress: Double {
+        let limit = Double(max(256, model.aiNumCtx))
+        return max(0, min(1, model.chatContextTokens / limit))
+    }
+
+    private func railTitle(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 8.5 * s, weight: .semibold))
+            .foregroundColor(.white.opacity(0.34))
+            .textCase(.uppercase)
+            .padding(.leading, 1 * s)
+    }
+
+    private func railNote(_ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 1 * s) {
+            Text(title)
+                .font(.system(size: 9 * s, weight: .semibold))
+                .foregroundColor(.white.opacity(0.62))
+            Text(detail)
+                .font(.system(size: 8 * s))
+                .foregroundColor(.white.opacity(0.3))
+                .lineLimit(2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 7 * s)
+        .padding(.vertical, 5 * s)
+        .background(
+            RoundedRectangle(cornerRadius: Tokens.R.chip * s, style: .continuous)
+                .fill(Color.white.opacity(0.035))
+        )
+    }
+
     // MARK: 空格长按听写
 
     /// 只在岛自己的聊天面板里接管空格：轻点补空格，按住 0.32s 开麦，松手停。
@@ -641,7 +1421,8 @@ struct LlamaPanel: View {
             guard NSApp.keyWindow is IslandWindow else { return event }
             guard !model.chatBusy, !model.editingEndpoint, !model.showModelPicker,
                   !model.showTaskShelf, !model.showReasoningPanel,
-                  !model.showAttachMenu, model.imageMenu == nil else { return event }
+                  !model.showAttachMenu, !model.chatSearchVisible,
+                  model.imageMenu == nil else { return event }
             let blocked = event.modifierFlags.intersection([.command, .control, .option])
             guard blocked.isEmpty else { return event }
 
@@ -790,33 +1571,6 @@ struct LlamaPanel: View {
             }
 
             Spacer(minLength: 2 * s)
-
-            iconButton("clock.badge.checkmark", hint: L("定时 / 持续任务")) {
-                withAnimation(IslandModel.quick) { model.showTaskShelf.toggle() }
-            }
-            iconButton("square.and.pencil", hint: L("新对话")) {
-                withAnimation(IslandModel.quick) { model.startNewChat() }
-            }
-            iconButton("arrow.clockwise", hint: L("重新拉取模型列表")) { model.refreshLlamaModels() }
-            // 有审批单没处理时，图标带一枚红点
-            iconButton(model.pendingApproval.isEmpty ? "gearshape" : "checkmark.shield.fill",
-                       hint: model.pendingApproval.isEmpty ? "修改后端地址" : "有 \(model.pendingApproval.count) 步待批准") {
-                if model.pendingApproval.isEmpty {
-                    model.editingEndpoint.toggle()
-                } else {
-                    withAnimation(IslandModel.quick) { model.showTaskShelf.toggle() }
-                }
-            }
-            .overlay(alignment: .topTrailing) {
-                if !model.pendingApproval.isEmpty {
-                    Circle()
-                        .fill(Color(red: 1.0, green: 0.27, blue: 0.27))
-                        .frame(width: 5 * s, height: 5 * s)
-                        .offset(x: 1.5 * s, y: -1 * s)
-                        .transition(.scale.combined(with: .opacity))
-                }
-            }
-            iconButton("trash", hint: L("清空对话")) { model.clearChat() }
         }
         .animation(IslandModel.quick, value: model.imageMode)
         .animation(IslandModel.menuSpring, value: model.imageModel)
@@ -1513,10 +2267,6 @@ struct LlamaPanel: View {
         }
         .padding(.horizontal, 8 * s)
         .padding(.vertical, 6 * s)
-        .background(
-            RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous)
-                .fill(Color.white.opacity(0.04))
-        )
     }
 
     private func follow(_ proxy: ScrollViewProxy) {
@@ -1826,6 +2576,86 @@ struct LlamaPanel: View {
         .overlay(RoundedRectangle(cornerRadius: 9 * s, style: .continuous)
             .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
         .transition(.opacity.combined(with: .move(edge: .bottom)))
+    }
+
+    // 审批卡：一句话摘要 + 取消/同意。完整单子仍落盘，但不再往聊天里贴路径
+    private var approvalBar: some View {
+        VStack(alignment: .leading, spacing: 7 * s) {
+            HStack(spacing: 5 * s) {
+                Image(systemName: "hand.raised.fill")
+                    .font(.system(size: 9 * s, weight: .semibold))
+                    .foregroundColor(model.effectiveAccent.opacity(0.9))
+                Text(L("要我动手？"))
+                    .font(.system(size: 9.5 * s, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.55))
+                if hasIrreversibleStep {
+                    Text(L("不可逆"))
+                        .font(.system(size: 8.5 * s, weight: .bold))
+                        .foregroundColor(Color(red: 1.0, green: 0.52, blue: 0.42))
+                        .padding(.horizontal, 5 * s)
+                        .frame(height: 15 * s)
+                        .background(Capsule().fill(Color(red: 1.0, green: 0.32, blue: 0.24).opacity(0.16)))
+                }
+                Spacer(minLength: 0)
+                if model.approvalBriefLoading && model.approvalBrief == nil {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.55)
+                        .frame(width: 12 * s, height: 12 * s)
+                }
+            }
+
+            Text(model.approvalBrief ?? L("共 \(model.pendingApproval.count) 步操作，等你点头"))
+                .font(.system(size: 11.5 * s, weight: .medium))
+                .foregroundColor(.white)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 6 * s) {
+                Button {
+                    model.cancelFromIsland()
+                } label: {
+                    Text(L("取消"))
+                        .font(.system(size: 10.5 * s, weight: .medium))
+                        .foregroundColor(.white.opacity(0.78))
+                        .frame(width: 58 * s, height: 22 * s)
+                        .background(Capsule().fill(Color.white.opacity(0.09)))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6))
+                }
+                .buttonStyle(.plain)
+                .hoverBoost("approval-cancel", scale: 1.03, lift: 0, glow: 0.2)
+
+                Button {
+                    model.approveFromIsland()
+                } label: {
+                    Text(L("同意"))
+                        .font(.system(size: 10.5 * s, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 58 * s, height: 22 * s)
+                        .background(Capsule().fill(model.effectiveAccent))
+                }
+                .buttonStyle(.plain)
+                .hoverBoost("approval-ok", scale: 1.04, lift: 0, glow: 0.35)
+
+                Spacer(minLength: 0)
+
+                Text(L("明细在审批箱"))
+                    .font(.system(size: 8.5 * s))
+                    .foregroundColor(.white.opacity(0.28))
+            }
+        }
+        .padding(.horizontal, 10 * s)
+        .padding(.vertical, 8 * s)
+        .background(RoundedRectangle(cornerRadius: 12 * s, style: .continuous)
+            .fill(Color.white.opacity(0.055)))
+        .overlay(RoundedRectangle(cornerRadius: 12 * s, style: .continuous)
+            .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6))
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
+    }
+
+    private var hasIrreversibleStep: Bool {
+        !model.pendingApproval.isEmpty && model.pendingApproval.contains { $0.needsApproval }
     }
 
     private var trimmedDraftEmpty: Bool {

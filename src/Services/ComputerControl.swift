@@ -281,6 +281,59 @@ enum ComputerControl {
         return ["取消", "算了", "别执行", "不要", "停"].contains { t == $0 || t.hasPrefix($0) }
     }
 
+    // MARK: 应用名清洗 / 查找
+
+    /// 模型常把「照片」说成「照片app」「照片 App」「照片应用」，先统一剥掉
+    static func canonicalAppName(_ raw: String) -> String {
+        var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        name = name.replacingOccurrences(of: "。", with: "")
+        for suffix in ["应用程序", "应用", ".app", "App", "APP", "app"] {
+            if name.hasSuffix(suffix) {
+                name = String(name.dropLast(suffix.count))
+                break
+            }
+        }
+        name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 系统应用在磁盘上是英文包名，中文说法先翻成英文
+        if let alias = appAliases[name] { return alias }
+        return name
+    }
+
+    /// 常见系统应用的中文 → 英文包名
+    static let appAliases: [String: String] = [
+        "照片": "Photos", "照片图库": "Photos", "家庭": "Home", "日历": "Calendar",
+        "备忘录": "Notes", "提醒事项": "Reminders", "提醒": "Reminders", "邮件": "Mail",
+        "地图": "Maps", "音乐": "Music", "播客": "Podcasts", "计算器": "Calculator",
+        "时钟": "Clock", "天气": "Weather", "设置": "System Settings", "系统设置": "System Settings",
+        "访达": "Finder", "终端": "Terminal", "活动监视器": "Activity Monitor",
+        "预览": "Preview", "文本编辑": "TextEdit", "信息": "Messages", "电话": "Phone",
+        "图书": "Books", "新闻": "News", "股市": "Stocks", "提示": "Tips",
+        "密码": "Passwords", "相机": "Camera", "App Store": "App Store"
+    ]
+
+    /// 在常见应用目录里按文件名找（先精确、再包含；大小写不敏感）
+    static func findApp(named name: String) -> URL? {
+        let fm = FileManager.default
+        let dirs = ["/System/Applications", "/Applications",
+                    "/System/Applications/Utilities", NSHomeDirectory() + "/Applications"]
+        let lowered = name.lowercased()
+        for dir in dirs {
+            guard let items = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for item in items where item.hasSuffix(".app") {
+                if String(item.dropLast(4)).lowercased() == lowered {
+                    return URL(fileURLWithPath: dir).appendingPathComponent(item)
+                }
+            }
+            for item in items where item.hasSuffix(".app") {
+                let base = String(item.dropLast(4)).lowercased()
+                if lowered.count >= 2 && base.contains(lowered) {
+                    return URL(fileURLWithPath: dir).appendingPathComponent(item)
+                }
+            }
+        }
+        return nil
+    }
+
     // MARK: 执行
 
     static func execute(_ step: ControlStep, approved: Bool = false) async -> ControlStep {
@@ -290,11 +343,23 @@ enum ComputerControl {
 
         switch s.action {
         case .openApp:
-            let name = s.arg.trimmingCharacters(in: .whitespaces)
+            let name = canonicalAppName(s.arg)
             guard !name.isEmpty else { return fail(s, "没给应用名") }
+            // 先按名字开；名字对不上（比如模型把「照片」写成「照片app」）就
+            // 在本机应用目录里按名字/英文别名找一遍真正的 .app，再按路径开。
             let (code, out) = tool("/usr/bin/open", ["-a", name])
-            s.ok = code == 0
-            s.output = code == 0 ? "已打开 \(name)" : out
+            if code == 0 {
+                s.ok = true
+                s.output = "已打开 \(name)"
+            } else if let url = findApp(named: name) {
+                let (code2, out2) = tool("/usr/bin/open", [url.path])
+                s.ok = code2 == 0
+                s.output = code2 == 0 ? "已打开 \(url.deletingPathExtension().lastPathComponent)"
+                                      : out2
+            } else {
+                s.ok = false
+                s.output = "没找到「\(name)」这个应用（\(out.trimmingCharacters(in: .whitespacesAndNewlines))）"
+            }
         case .openURL:
             guard let url = URL(string: s.arg), url.scheme != nil else { return fail(s, "网址不合法") }
             s.ok = NSWorkspace.shared.open(url)

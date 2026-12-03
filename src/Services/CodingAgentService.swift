@@ -10,6 +10,8 @@ struct CodingModelConfig: Equatable {
     var apiKey: String
     var model: String
     var providerID: UUID?
+    /// 云端厂商预设 id（deepseek / moonshot / ...），本地和自定义为 nil
+    var presetId: String? = nil
 
     var displayName: String {
         if providerName.isEmpty { return model }
@@ -32,6 +34,8 @@ final class CodingAgentService: ObservableObject {
         case thoughtDone
         case say(String)
         case sayDelta(String)
+        /// 正在流式写入的文件：path + 目前已到达的代码。
+        case codeDraft(String, String)
         case plan([String])
         case step(Int, String)      // 1-based 计划序号；0 表示让界面顺延到下一个未完成项
         case command(String)
@@ -47,7 +51,7 @@ final class CodingAgentService: ObservableObject {
 
     private var task: Task<Void, Never>?
 
-    private static let maxSteps = 10
+    private static let maxSteps = 40
 
     func start(prompt: String,
                workspace: URL,
@@ -110,8 +114,8 @@ final class CodingAgentService: ObservableObject {
 
         for step in 0..<Self.maxSteps {
             try Task.checkCancellation()
-            if Date().timeIntervalSince(startedAt) > 120 {
-                onEvent(.message("这一轮超过 120 秒，我先停下来把控制权交回给你。"))
+            if Date().timeIntervalSince(startedAt) > 300 {
+                onEvent(.message("这一轮超过 300 秒，我先停下来把控制权交回给你。"))
                 return
             }
             if step > 0 { onEvent(.status("思考中")) }
@@ -357,7 +361,17 @@ final class CodingAgentService: ObservableObject {
             let c = chars[i]
             if inString {
                 if escaped {
-                    out.append(c)
+                    // 代码里常见的 Swift 字符串插值会写成 "\(...)"；
+                    // 反斜杠后面不是合法 JSON 转义时，补成 "\\(" 再交给 JSON 解析。
+                    let validEscapes = "\"\\/bfnrtu"
+                    if validEscapes.contains(c) {
+                        out.append(c)
+                    } else {
+                        // 原反斜杠已经写进 out 了，这里只再补一个：
+                        // 输入 \(  -> 输出 \\(，JSON 解码后仍是 \(。
+                        out.append("\\")
+                        out.append(c)
+                    }
                     escaped = false
                     i += 1
                     continue
@@ -393,7 +407,33 @@ final class CodingAgentService: ObservableObject {
                     }
                 }
             } else {
-                if c == "\"" { inString = true }
+                if c == "\"" {
+                    inString = true
+                    out.append(c)
+                    i += 1
+                    continue
+                }
+                // 小模型偶尔漏掉键名开头的引号：`,plan":[...]`。
+                // 在对象分隔符后识别「裸键名 + 引号 + 冒号」，补回开引号。
+                if c == "," || c == "{" {
+                    var j = i + 1
+                    while j < chars.count, chars[j].isWhitespace { j += 1 }
+                    var k = j
+                    while k < chars.count, chars[k].isLetter || chars[k].isNumber || chars[k] == "_" { k += 1 }
+                    if k > j, k < chars.count, chars[k] == "\"" {
+                        var m = k + 1
+                        while m < chars.count, chars[m].isWhitespace { m += 1 }
+                        if m < chars.count, chars[m] == ":" {
+                            out.append(c)
+                            out.append(contentsOf: chars[(i + 1)..<j])
+                            out.append("\"")
+                            out.append(contentsOf: chars[j..<k])
+                            out.append("\"")
+                            i = k + 1
+                            continue
+                        }
+                    }
+                }
                 out.append(c)
             }
             i += 1
@@ -634,7 +674,7 @@ final class CodingAgentService: ObservableObject {
         guard let url = endpoint(config.baseURL) else { throw CodingError.badURL }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.timeoutInterval = 90
+        req.timeoutInterval = 180
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         if !config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -643,7 +683,7 @@ final class CodingAgentService: ObservableObject {
         let msgs = messages.map { OutMessage(role: $0["role"] ?? "user", content: $0["content"] ?? "") }
         req.httpBody = try JSONEncoder().encode(
             Body(model: config.model, messages: msgs, temperature: 0.2,
-                 max_tokens: 4096, stream: true)
+                 max_tokens: 8192, stream: true)
         )
 
         let (bytes, resp) = try await URLSession.shared.bytes(for: req)
@@ -658,6 +698,9 @@ final class CodingAgentService: ObservableObject {
         var reasoning = ""
         var streamedSay = ""
         var streamedSummary = ""
+        var streamedCode = ""
+        var streamedCodePath = ""
+        var announcedCodePath = false
 
         func emit(_ field: String, into current: inout String) {
             let full = Self.partialJSONString(field, in: content)
@@ -686,6 +729,21 @@ final class CodingAgentService: ObservableObject {
                 content += c
                 emit("say", into: &streamedSay)
                 emit("summary", into: &streamedSummary)
+                // 写文件的动作里 content 是真正的代码：边到边显示，不等整个 JSON 闭合。
+                let path = Self.partialJSONString("path", in: content)
+                let code = Self.partialCodeString(in: content)
+                // 模型经常不写 say。代码一开始到达就补一句正式话术，
+                // 主对话不必等整段 JSON 结束才“啪”地出现。
+                if !announcedCodePath, !path.isEmpty, !code.isEmpty,
+                   streamedSay.isEmpty {
+                    announcedCodePath = true
+                    onEvent(.say("我来创建 `\(path)`。"))
+                }
+                if !path.isEmpty, !code.isEmpty, code.count > streamedCode.count + 8 {
+                    streamedCode = code
+                    streamedCodePath = path
+                    onEvent(.codeDraft(path, code))
+                }
             }
         }
         if !reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -719,8 +777,58 @@ final class CodingAgentService: ObservableObject {
                 case "r": out.append("\r")
                 case "\"": out.append("\"")
                 case "\\": out.append("\\")
-                default: out.append(e)
+                default:
+                    // 模型把 Swift 的 \( 直接塞进 JSON 时，这里还没经过 repair，
+                    // 保留反斜杠，代码卡才不会在流式阶段丢掉插值符号。
+                    out.append("\\")
+                    out.append(e)
                 }
+            } else {
+                out.append(c)
+            }
+            i += 1
+        }
+        return out
+    }
+
+    /// 从半截 JSON 里取出 write 动作的 `content`。
+    /// 代码里会有大量未转义的引号，所以不能像普通字符串那样遇到第一个引号就停；
+    /// 只有引号后面跟着 , } ] 或结尾时，才认为 content 结束。
+    private static func partialCodeString(in raw: String) -> String {
+        guard let key = raw.range(of: "\"content\"") else { return "" }
+        let chars = Array(raw)
+        var i = raw.distance(from: raw.startIndex, to: key.upperBound)
+        func skipSpace() { while i < chars.count, chars[i].isWhitespace { i += 1 } }
+        skipSpace()
+        guard i < chars.count, chars[i] == ":" else { return "" }
+        i += 1; skipSpace()
+        guard i < chars.count, chars[i] == "\"" else { return "" }
+        i += 1
+        var out = ""
+        while i < chars.count {
+            let c = chars[i]
+            if c == "\\", i + 1 < chars.count {
+                i += 1
+                let e = chars[i]
+                switch e {
+                case "n": out.append("\n")
+                case "t": out.append("\t")
+                case "r": out.append("\r")
+                case "\"": out.append("\"")
+                case "\\": out.append("\\")
+                default:
+                    // 模型把 Swift 的 \( 直接塞进 JSON 时，这里还没经过 repair，
+                    // 保留反斜杠，代码卡才不会在流式阶段丢掉插值符号。
+                    out.append("\\")
+                    out.append(e)
+                }
+            } else if c == "\"" {
+                var j = i + 1
+                while j < chars.count, chars[j].isWhitespace { j += 1 }
+                if j >= chars.count || chars[j] == "," || chars[j] == "}" || chars[j] == "]" {
+                    break
+                }
+                out.append(c)
             } else {
                 out.append(c)
             }
@@ -734,7 +842,7 @@ final class CodingAgentService: ObservableObject {
         guard let url = endpoint(config.baseURL) else { throw CodingError.badURL }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.timeoutInterval = 90
+        req.timeoutInterval = 180
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             req.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization")
@@ -742,7 +850,7 @@ final class CodingAgentService: ObservableObject {
         let msgs = messages.map { OutMessage(role: $0["role"] ?? "user", content: $0["content"] ?? "") }
         req.httpBody = try JSONEncoder().encode(
             Body(model: config.model, messages: msgs, temperature: 0.2,
-                 max_tokens: 4096, stream: false)
+                 max_tokens: 8192, stream: false)
         )
 
         let (data, resp) = try await URLSession.shared.data(for: req)

@@ -3,22 +3,47 @@ import AppKit
 
 // MARK: - 通用卡片
 
+private struct HomeCardChromeKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    var homeCardChrome: Bool {
+        get { self[HomeCardChromeKey.self] }
+        set { self[HomeCardChromeKey.self] = newValue }
+    }
+}
+
 struct HomeCard<Content: View>: View {
     var scale: CGFloat
     var padding: CGFloat = 9
+    @Environment(\.homeCardChrome) private var chrome
     @ViewBuilder var content: Content
 
     var body: some View {
         content
             .padding(padding * scale)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background {
+                if chrome {
+                    RoundedRectangle(cornerRadius: 16 * scale, style: .continuous)
+                        .fill(Color.white.opacity(0.045))
+                }
+            }
+    }
+}
+
+/// 把三个小组件并成一块连续表面：只留一层底，组件之间用细线分隔。
+struct HomeGroup<Content: View>: View {
+    var scale: CGFloat
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        content
+            .environment(\.homeCardChrome, false)
             .background(
-                RoundedRectangle(cornerRadius: Tokens.R.card * scale, style: .continuous)
-                    .fill(Color.white.opacity(0.07))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Tokens.R.card * scale, style: .continuous)
-                    .strokeBorder(Tokens.S.stroke, lineWidth: 0.7)
+                RoundedRectangle(cornerRadius: 16 * scale, style: .continuous)
+                    .fill(Color.white.opacity(0.04))
             )
     }
 }
@@ -28,6 +53,20 @@ struct HomeCard<Content: View>: View {
 struct HomePanel: View {
     @ObservedObject var model: IslandModel
     private var s: CGFloat { model.screenScale }
+
+    private var homeDivider: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.055))
+            .frame(width: 0.6 * s)
+            .padding(.vertical, 12 * s)
+    }
+
+    private var homeRowDivider: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.055))
+            .frame(height: 0.6 * s)
+            .padding(.horizontal, 12 * s)
+    }
 
     /// 38.54 GB → 38.5G，腾出一点横向空间
     static func shortDisk(_ raw: String) -> String {
@@ -42,47 +81,76 @@ struct HomePanel: View {
         return trimmed
     }
 
-    var body: some View {
-        ZStack(alignment: .top) {
-        VStack(spacing: 7 * s) {
-            HStack(spacing: 7 * s) {
-                WeatherCard(model: model)
-                    .frame(height: 104 * s)
-                PomodoroCard(model: model)
-                    .frame(width: 104 * s, height: 104 * s)
-            }
+    private func miniWidth(_ total: CGFloat, _ weight: CGFloat) -> CGFloat {
+        max(0, (total - 4 * s) / 5.6 * weight)
+    }
 
-            NoteCard(model: model)
-                .frame(height: 42 * s)
-
-            HStack(spacing: 6 * s) {
-                TodoMiniWidget(model: model)
-                ClipboardMiniWidget(model: model)
-                FilesMiniWidget(model: model)
-            }
-            .frame(height: 96 * s)
-
-            HStack(spacing: 6 * s) {
-                MusicMiniWidget(model: model)
-                TimerMiniWidget(model: model)
-                LauncherMiniWidget(model: model)
-            }
-            .frame(height: 96 * s)
-
-            HStack(spacing: 6 * s) {
+    private var systemOverview: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
                 StatChip(symbol: "cpu", value: "\(Int((model.cpu * 100).rounded()))%",
                          label: "CPU", scale: s)
-                    .frame(maxWidth: .infinity)
+                homeDivider
                 StatChip(symbol: "memorychip", value: "\(Int((model.memory * 100).rounded()))%",
                          label: L("内存"), scale: s)
-                    .frame(maxWidth: .infinity)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            homeRowDivider
+            HStack(spacing: 0) {
                 StatChip(symbol: "internaldrive", value: Self.shortDisk(model.diskFree),
                          label: L("磁盘"), scale: s)
-                    .frame(maxWidth: .infinity)
+                homeDivider
                 NetChip(down: model.netDown, up: model.netUp, scale: s)
-                    .frame(maxWidth: .infinity)
             }
-            .frame(height: 48 * s)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+        VStack(spacing: 8 * s) {
+            // 第一排：环境、专注与机器状态。速记收进状态区，不再独占一整层。
+            HStack(spacing: 10 * s) {
+                WeatherCard(model: model)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                PomodoroCard(model: model)
+                    .frame(width: 168 * s, height: 124 * s)
+
+                HomeGroup(scale: s) {
+                    VStack(spacing: 0) {
+                        NoteCard(model: model)
+                            .frame(height: 38 * s)
+                        homeRowDivider
+                        systemOverview
+                    }
+                }
+                .frame(width: 196 * s, height: 124 * s)
+            }
+            .frame(height: 124 * s)
+
+            // 第二排：六个直接可用的工具。按内容分配宽度，不等宽硬挤。
+            HomeGroup(scale: s) {
+                GeometryReader { geo in
+                    HStack(spacing: 0) {
+                        TodoMiniWidget(model: model)
+                            .frame(width: miniWidth(geo.size.width, 0.95), height: 100 * s)
+                        homeDivider
+                        ClipboardMiniWidget(model: model)
+                            .frame(width: miniWidth(geo.size.width, 1.08), height: 100 * s)
+                        homeDivider
+                        FilesMiniWidget(model: model)
+                            .frame(width: miniWidth(geo.size.width, 0.98), height: 100 * s)
+                        homeDivider
+                        MusicMiniWidget(model: model)
+                            .frame(width: miniWidth(geo.size.width, 1.16), height: 100 * s)
+                        homeDivider
+                        LauncherMiniWidget(model: model)
+                            .frame(width: miniWidth(geo.size.width, 1.43), height: 100 * s)
+                    }
+                }
+            }
+            .frame(height: 100 * s)
         }
 
         if model.pomodoroSheet {
@@ -233,11 +301,7 @@ struct WeatherCard: View {
             .padding(9 * s)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .clipShape(RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous)
-                .strokeBorder(Tokens.S.stroke, lineWidth: 0.7)
-        )
+        .clipShape(RoundedRectangle(cornerRadius: 16 * s, style: .continuous))
         .onTapGesture { model.refreshWeather() }
         .help("点一下刷新天气")
     }
@@ -249,59 +313,146 @@ struct PomodoroCard: View {
     @ObservedObject var model: IslandModel
     private var s: CGFloat { model.screenScale }
 
+    private let focusTint = Color(red: 1, green: 0.62, blue: 0.30)
+
+    private var isActive: Bool {
+        model.timer.running
+            || (model.timer.remaining < model.timer.total && model.timer.remaining > 0)
+    }
+
     private var remaining: TimeInterval {
         // 正在跑，或有一段未走完的剩余时间，就显示真实剩余；否则展示默认专注时长
-        let active = model.timer.running
-            || (model.timer.remaining < model.timer.total && model.timer.remaining > 0)
-        return active ? model.timer.remaining : model.pomodoroDefaultMinutes * 60
+        isActive ? model.timer.remaining : model.pomodoroDefaultMinutes * 60
     }
+
     private var progress: Double {
         model.timer.running ? model.timer.progress : 0
     }
 
     var body: some View {
         HomeCard(scale: s, padding: 7) {
-            VStack(spacing: 4 * s) {
-                ZStack {
+            VStack(alignment: .leading, spacing: 6 * s) {
+                // 顶行只留身份与状态，不跟时间抢注意力
+                HStack(spacing: 4 * s) {
+                    Image(systemName: "timer")
+                        .font(.system(size: 8 * s, weight: .semibold))
+                        .foregroundColor(focusTint.opacity(0.9))
+                    Text(L("番茄钟"))
+                        .font(.system(size: 8.5 * s, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.42))
+                    Spacer(minLength: 0)
                     Circle()
-                        .stroke(Color.white.opacity(0.08), lineWidth: 3 * s)
-                    Circle()
-                        .trim(from: 0, to: max(0.001, progress))
-                        .stroke(Color(red: 1, green: 0.62, blue: 0.3),
-                                style: StrokeStyle(lineWidth: 3 * s, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .opacity(progress > 0.004 ? 1 : 0)
-                    VStack(spacing: 0) {
-                        Text(Self.fmt(remaining))
-                            .font(.system(size: 15 * s, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .tracking(-0.3 * s)
-                            .foregroundColor(.white)
-                        Text(model.timer.running ? L("专注中") : L("番茄钟"))
-                            .font(.system(size: 7.5 * s))
-                            .foregroundColor(.white.opacity(0.4))
-                    }
-                }
-                .frame(width: 58 * s, height: 58 * s)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
-                        model.pomodoroSheet = true
-                    }
+                        .fill(model.timer.running ? focusTint : Color.white.opacity(0.18))
+                        .frame(width: 4 * s, height: 4 * s)
+                    Text(model.timer.running ? L("专注中") : L("待开始"))
+                        .font(.system(size: 7.5 * s, weight: .medium))
+                        .foregroundColor(.white.opacity(model.timer.running ? 0.55 : 0.30))
                 }
 
-                HStack(spacing: 4 * s) {
-                    PomodoroButton(text: model.timer.running ? L("暂停") : "\(Int(model.pomodoroDefaultMinutes)) " + L("分"), scale: s) {
-                        if model.timer.running {
-                            model.toggleTimer()
-                        } else {
-                            model.startTimer(minutes: model.pomodoroDefaultMinutes)
+                HStack(spacing: 9 * s) {
+                    ZStack {
+                        Circle()
+                            .stroke(Color.white.opacity(0.07), lineWidth: 3.5 * s)
+                        Circle()
+                            .trim(from: 0, to: max(0.001, progress))
+                            .stroke(focusTint,
+                                    style: StrokeStyle(lineWidth: 3.5 * s, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .shadow(color: focusTint.opacity(progress > 0.004 ? 0.45 : 0),
+                                    radius: 5 * s)
+                            .opacity(progress > 0.004 ? 1 : 0)
+                        VStack(spacing: 0) {
+                            Text(Self.fmt(remaining))
+                                .font(.system(size: 16 * s, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .tracking(-0.4 * s)
+                                .foregroundColor(.white)
+                            Text(isActive ? L("剩余") : L("准备"))
+                                .font(.system(size: 7 * s, weight: .medium))
+                                .foregroundColor(.white.opacity(0.34))
                         }
                     }
-                    PomodoroButton(text: "\(Int(model.pomodoroBreakMinutes)) " + L("分"), scale: s) {
-                        model.startTimer(minutes: model.pomodoroBreakMinutes)
+                    .frame(width: 60 * s, height: 60 * s)
+                    .contentShape(Circle())
+                    .onTapGesture {
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                            model.pomodoroSheet = true
+                        }
                     }
+                    .help(L("点圆环调整专注与休息时长"))
+
+                    VStack(alignment: .leading, spacing: 4 * s) {
+                        Text(model.timer.running ? L("保持专注") : L("准备一轮"))
+                            .font(.system(size: 10 * s, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.86))
+                            .lineLimit(1)
+
+                        Text(model.timer.running
+                             ? L("结束后休息") + " \(Int(model.pomodoroBreakMinutes)) " + L("分")
+                             : L("默认") + " \(Int(model.pomodoroDefaultMinutes)) " + L("分钟"))
+                            .font(.system(size: 7.5 * s))
+                            .foregroundColor(.white.opacity(0.32))
+                            .lineLimit(1)
+
+                        HStack(spacing: 4 * s) {
+                            PomodoroButton(text: "\(Int(model.pomodoroDefaultMinutes)) " + L("分"),
+                                           scale: s,
+                                           active: !model.timer.running,
+                                           tint: focusTint) {
+                                if model.timer.running {
+                                    model.toggleTimer()
+                                } else {
+                                    model.startTimer(minutes: model.pomodoroDefaultMinutes)
+                                }
+                            }
+                            PomodoroButton(text: "\(Int(model.pomodoroBreakMinutes)) " + L("分"),
+                                           scale: s,
+                                           tint: focusTint) {
+                                model.startTimer(minutes: model.pomodoroBreakMinutes)
+                            }
+                        }
+
+                        Button {
+                            model.timer.running ? model.toggleTimer()
+                                                   : model.startTimer(minutes: model.pomodoroDefaultMinutes)
+                        } label: {
+                            HStack(spacing: 4 * s) {
+                                Image(systemName: model.timer.running ? "pause.fill" : "play.fill")
+                                    .font(.system(size: 7.5 * s, weight: .bold))
+                                Text(model.timer.running ? L("暂停") : L("开始"))
+                                    .font(.system(size: 9 * s, weight: .semibold))
+                                Spacer(minLength: 0)
+                            }
+                            .foregroundColor(.white.opacity(0.92))
+                            .padding(.horizontal, 7 * s)
+                            .frame(height: 21 * s)
+                            .background(
+                                Capsule().fill(focusTint.opacity(model.timer.running ? 0.24 : 0.30))
+                            )
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(IslandPressStyle(scale: 0.95))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+
+                Spacer(minLength: 2 * s)
+
+                Rectangle()
+                    .fill(Color.white.opacity(0.05))
+                    .frame(height: 0.5 * s)
+
+                HStack(spacing: 4 * s) {
+                    Image(systemName: "hand.tap")
+                        .font(.system(size: 7 * s, weight: .medium))
+                    Text(L("点圆环调整时长"))
+                        .font(.system(size: 7.5 * s))
+                    Spacer(minLength: 0)
+                    Text(L("专注 · 休息"))
+                        .font(.system(size: 7 * s, weight: .medium))
+                        .foregroundColor(.white.opacity(0.24))
+                }
+                .foregroundColor(.white.opacity(0.28))
             }
         }
     }
@@ -315,16 +466,20 @@ struct PomodoroCard: View {
 struct PomodoroButton: View {
     var text: String
     var scale: CGFloat
+    var active = false
+    var tint: Color = Color(red: 1, green: 0.62, blue: 0.30)
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Text(text)
-                .font(.system(size: 8.5 * scale, weight: .medium))
-                .foregroundColor(.white.opacity(0.75))
+                .font(.system(size: 8 * scale, weight: .semibold))
+                .foregroundColor(active ? tint.opacity(0.95) : .white.opacity(0.66))
                 .padding(.horizontal, 6 * scale)
-                .padding(.vertical, 3 * scale)
-                .background(Capsule().fill(Color.white.opacity(0.08)))
+                .frame(height: 18 * scale)
+                .background(
+                    Capsule().fill(active ? tint.opacity(0.16) : Color.white.opacity(0.06))
+                )
                 .contentShape(Capsule())
         }
         .buttonStyle(IslandPressStyle(scale: 0.94))
@@ -335,6 +490,7 @@ struct PomodoroButton: View {
 
 struct NoteCard: View {
     @ObservedObject var model: IslandModel
+    @Environment(\.homeCardChrome) private var chrome
     private var s: CGFloat { model.screenScale }
 
     var body: some View {
@@ -352,7 +508,7 @@ struct NoteCard: View {
             .foregroundColor(.white)
             .onSubmit { model.addNote() }
 
-            if let latest = model.notes.first {
+            if chrome, let latest = model.notes.first {
                 Text(latest.text)
                     .font(.system(size: 9 * s))
                     .foregroundColor(.white.opacity(0.28))
@@ -372,14 +528,12 @@ struct NoteCard: View {
         }
         .padding(.horizontal, 9 * s)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: 12 * s, style: .continuous)
-                .fill(Color.white.opacity(0.055))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12 * s, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.075), lineWidth: 0.7)
-        )
+        .background {
+            if chrome {
+                RoundedRectangle(cornerRadius: 12 * s, style: .continuous)
+                    .fill(Color.white.opacity(0.04))
+            }
+        }
     }
 }
 
@@ -542,7 +696,7 @@ struct ClipboardMiniWidget: View {
                         Image(systemName: "doc.on.clipboard")
                             .font(.system(size: 13 * s, weight: .light))
                             .foregroundColor(.white.opacity(0.22))
-                        Text(L("复制文字就会出现在这"))
+                    Text(L("复制后显示在这里"))
                             .font(.system(size: 9.5 * s))
                             .foregroundColor(.white.opacity(0.38))
                     }
@@ -736,7 +890,7 @@ struct FilesMiniWidget: View {
                     Image(systemName: "tray.and.arrow.down.fill")
                         .font(.system(size: 9.5 * s, weight: .medium))
                         .foregroundColor(.white.opacity(0.42))
-                    Text(L("文件暂存"))
+                    Text(L("暂存"))
                         .font(.system(size: 9.5 * s, weight: .medium))
                         .foregroundColor(.white.opacity(0.5))
                     Spacer(minLength: 0)
@@ -834,6 +988,7 @@ struct StatChip: View {
     var value: String
     var label: String
     var scale: CGFloat
+    @Environment(\.homeCardChrome) private var chrome
 
     var body: some View {
         HStack(spacing: 5 * scale) {
@@ -853,14 +1008,18 @@ struct StatChip: View {
         .padding(.horizontal, 8 * scale)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 5 * scale)
-        .background(
-            RoundedRectangle(cornerRadius: 9 * scale, style: .continuous)
-                .fill(Color.white.opacity(0.05))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 9 * scale, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.6)
-        )
+        .background {
+            if chrome {
+                RoundedRectangle(cornerRadius: 9 * scale, style: .continuous)
+                    .fill(Color.white.opacity(0.05))
+            }
+        }
+        .overlay {
+            if chrome {
+                RoundedRectangle(cornerRadius: 9 * scale, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.6)
+            }
+        }
     }
 }
 
@@ -868,6 +1027,7 @@ struct NetChip: View {
     var down: String
     var up: String
     var scale: CGFloat
+    @Environment(\.homeCardChrome) private var chrome
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1 * scale) {
@@ -891,14 +1051,18 @@ struct NetChip: View {
         .padding(.horizontal, 8 * scale)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 5 * scale)
-        .background(
-            RoundedRectangle(cornerRadius: 9 * scale, style: .continuous)
-                .fill(Color.white.opacity(0.05))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 9 * scale, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.6)
-        )
+        .background {
+            if chrome {
+                RoundedRectangle(cornerRadius: 9 * scale, style: .continuous)
+                    .fill(Color.white.opacity(0.05))
+            }
+        }
+        .overlay {
+            if chrome {
+                RoundedRectangle(cornerRadius: 9 * scale, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.6)
+            }
+        }
         .help("实时网速（↓ 下载 ↑ 上传）")
     }
 }

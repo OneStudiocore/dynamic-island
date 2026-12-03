@@ -81,7 +81,7 @@ enum CloudPresets {
               keyURL: "https://bigmodel.cn/usercenter/apikeys",
               logoFile: "zhipu", brandIcon: "grid.circle.fill", modelIcon: "function"),
         .init(id: "moonshot", name: "Kimi 月之暗面",
-              baseURL: "https://api.monshot.cn/v1",
+              baseURL: "https://api.moonshot.cn/v1",
               keyHint: "sk-...",
               keyURL: "https://platform.moonshot.cn/console/api-keys",
               logoFile: "kimi", brandIcon: "moon.stars.fill", modelIcon: "message.fill"),

@@ -26,8 +26,8 @@ struct TodoPanel: View {
             .padding(.horizontal, 9 * s)
             .padding(.vertical, 6 * s)
             .background(
-                RoundedRectangle(cornerRadius: 9 * s, style: .continuous)
-                    .fill(Color.white.opacity(0.06))
+                RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous)
+                    .fill(Tokens.S.chip)
             )
 
             if model.todos.isEmpty {
@@ -145,12 +145,8 @@ struct NotesPanel: View {
             .padding(8 * s)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(
-                RoundedRectangle(cornerRadius: 10 * s, style: .continuous)
-                    .fill(Color.white.opacity(0.05))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10 * s, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous)
+                    .fill(Color.white.opacity(0.04))
             )
 
             Text("\(model.scratchpad.count) 字")
