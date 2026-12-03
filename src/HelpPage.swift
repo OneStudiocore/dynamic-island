@@ -616,6 +616,8 @@ struct HelpPage: View {
 
     private var guideBody: some View {
         VStack(spacing: 0) {
+            inputRow
+            Divider().overlay(Color.white.opacity(0.07))
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 8) {
@@ -643,8 +645,6 @@ struct HelpPage: View {
                     if let last = center.messages.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } }
                 }
             }
-            Divider().overlay(Color.white.opacity(0.07))
-            inputRow
         }
         .frame(height: 400)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.035)))
