@@ -246,14 +246,15 @@ enum CloudChatService {
         }
 
         for try await line in bytes.lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard trimmed.hasPrefix("data:") else { continue }
-            let payload = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
-            if payload == "[DONE]" { break }
-            guard let data = payload.data(using: .utf8),
-                  let chunk = try? JSONDecoder().decode(ChunkResponse.self, from: data) else { continue }
-            if let content = chunk.choices.first?.delta?.content, !content.isEmpty {
-                await onDelta(content)
+            switch SSE.parse(line) {
+            case .done:
+                return
+            case .ignore:
+                continue
+            case .json(let payload):
+                if let content = SSE.delta(inJSON: payload) {
+                    await onDelta(content)
+                }
             }
         }
     }

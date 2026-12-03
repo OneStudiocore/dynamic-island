@@ -1,0 +1,297 @@
+import Foundation
+
+// 轻量断言（不引 XCTest：仓库是纯 swiftc 工程，测试脚本直接编这一份）
+var passed = 0
+var failed = 0
+
+func check(_ name: String, _ body: () throws -> Void) {
+    do {
+        try body()
+        passed += 1
+        print("  ✓ \(name)")
+    } catch {
+        failed += 1
+        print("  ✗ \(name) —— \(error)")
+    }
+}
+
+struct AssertionFailure: Error, CustomStringConvertible {
+    var description: String
+}
+
+func expect(_ condition: Bool, _ message: String = "断言失败") throws {
+    if !condition { throw AssertionFailure(description: message) }
+}
+
+func expectEqual<T: Equatable>(_ a: T, _ b: T, _ message: String = "") throws {
+    if a != b { throw AssertionFailure(description: "\(message) 期望 \(b)，实际 \(a)") }
+}
+
+print("==> 灵动岛 · 逻辑测试")
+
+// MARK: - 1. 验签（GuardianService）
+
+// 测试根放 HOME 下：系统目录（/var、/private、/tmp）本来就被守卫拉黑，
+// 放那儿测不出「根内放行」。
+let tmpRoot = URL(fileURLWithPath: NSHomeDirectory())
+    .appendingPathComponent(".island-tests-\(UUID().uuidString.prefix(6))", isDirectory: true)
+try? FileManager.default.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+let keyURL = tmpRoot.appendingPathComponent("guardian.key")
+let guardian = GuardianService(keyURL: keyURL)
+
+check("签发后原样校验通过") {
+    let g = guardian.issue(taskID: "t1", steps: [("read_file", tmpRoot.path)], perRunLimit: 3)
+    try expectEqual(guardian.verify(g, tool: "read_file", path: tmpRoot.path + "/a.txt", usedInRun: 0), .ok)
+}
+check("改一个字段就报签名错") {
+    var g = guardian.issue(taskID: "t1", steps: [("read_file", tmpRoot.path)], perRunLimit: 3)
+    g.maxCallsPerRun = 99
+    try expectEqual(guardian.verify(g, tool: "read_file", path: nil, usedInRun: 0), .badSignature)
+}
+check("换工具报未授权") {
+    let g = guardian.issue(taskID: "t1", steps: [("read_file", tmpRoot.path)], perRunLimit: 3)
+    try expectEqual(guardian.verify(g, tool: "move_file", path: tmpRoot.path + "/a", usedInRun: 0), .toolNotGranted)
+}
+check("黑名单工具永远拒绝") {
+    let g = guardian.issue(taskID: "t1", steps: [("shell", tmpRoot.path)], perRunLimit: 3)
+    try expectEqual(guardian.verify(g, tool: "shell", path: nil, usedInRun: 0), .bannedTool)
+}
+check("过期单拒绝") {
+    var g = guardian.issue(taskID: "t1", steps: [("read_file", tmpRoot.path)], perRunLimit: 3)
+    g.expiresAt = Date(timeIntervalSinceNow: -60)
+    g.signature = ""   // 过期也先过签名：这里重新签一张过期单
+    let expired = guardian.issue(taskID: "t2", steps: [("read_file", tmpRoot.path)], perRunLimit: 3, days: -1)
+    try expectEqual(guardian.verify(expired, tool: "read_file", path: nil, usedInRun: 0), .expired)
+    _ = g
+}
+check("撤销单拒绝") {
+    var g = guardian.issue(taskID: "t1", steps: [("read_file", tmpRoot.path)], perRunLimit: 3)
+    g.revoked = true
+    try expectEqual(guardian.verify(g, tool: "read_file", path: nil, usedInRun: 0), .revoked)
+}
+check("超过次数拒绝") {
+    let g = guardian.issue(taskID: "t1", steps: [("read_file", tmpRoot.path)], perRunLimit: 2)
+    try expectEqual(guardian.verify(g, tool: "read_file", path: nil, usedInRun: 2), .budgetExceeded)
+}
+check("路径越界拒绝") {
+    let g = guardian.issue(taskID: "t1", steps: [("read_file", tmpRoot.path)], perRunLimit: 3)
+    try expectEqual(guardian.verify(g, tool: "read_file", path: "/etc/passwd", usedInRun: 0),
+                    .outsideRoot(PathGuard.canonical(tmpRoot.path)))
+}
+check("存盘后读回签名仍有效") {
+    let g = guardian.issue(taskID: "t1", steps: [("read_file", tmpRoot.path)], perRunLimit: 3)
+    let enc = JSONEncoder(); enc.dateEncodingStrategy = .secondsSince1970
+    let dec = JSONDecoder(); dec.dateDecodingStrategy = .secondsSince1970
+    let data = try enc.encode(g)
+    let back = try dec.decode(Grant.self, from: data)
+    try expectEqual(guardian.verify(back, tool: "read_file", path: tmpRoot.path + "/x", usedInRun: 0), .ok)
+}
+
+// MARK: - 2. 路径守卫
+
+check("根内的文件放行") {
+    try expect(PathGuard.isInside(tmpRoot.path + "/deep/a.txt", root: tmpRoot.path))
+}
+check("根自己也算根内") {
+    try expect(PathGuard.isInside(tmpRoot.path, root: tmpRoot.path))
+}
+check("前缀相同但不是子目录不放行") {
+    try expect(!PathGuard.isInside(tmpRoot.path + "evil/a.txt", root: tmpRoot.path))
+}
+check("带 .. 一律拒绝") {
+    try expect(!PathGuard.isInside(tmpRoot.path + "/../secret", root: tmpRoot.path))
+}
+check("系统目录一律拒绝") {
+    try expect(!PathGuard.isInside("/System/Library/CoreServices", root: "/"))
+    try expect(!PathGuard.isInside("/usr/bin/env", root: "/usr"))
+}
+check("指向根外的软链不放行") {
+    let link = tmpRoot.appendingPathComponent("escape")
+    try? FileManager.default.removeItem(at: link)
+    try? FileManager.default.createSymbolicLink(at: link,
+        withDestinationURL: URL(fileURLWithPath: "/etc"))
+    try expect(!PathGuard.isInside(link.path + "/passwd", root: tmpRoot.path))
+}
+check("公共根只退到公共前缀") {
+    try expectEqual(PathGuard.commonRoot(of: ["/Users/a/Pictures", "/Users/a/Downloads"]), "/Users/a")
+    try expectEqual(PathGuard.commonRoot(of: ["/Users/a", "/Volumes/x"]), "/")
+}
+check("给文件路径时根退到父目录") {
+    try expectEqual(PathGuard.rootFor(tmpRoot.appendingPathComponent("nofile.txt").path),
+                    PathGuard.canonical(tmpRoot.path))
+}
+
+// MARK: - 3. 审批卡文案
+
+check("动作行是「动作 + 参数」") {
+    let a = ApprovalAction(title: "运行命令", arg: "rm -rf ~/Downloads/旧素材", intent: "", irreversible: true)
+    try expectEqual(ApprovalText.line(for: a), "运行命令  rm -rf ~/Downloads/旧素材")
+}
+check("没有参数的动作只有动作名") {
+    try expectEqual(ApprovalText.line(for: ApprovalAction(title: "截屏", arg: "  ", intent: "", irreversible: false)), "截屏")
+}
+check("超长参数保留头尾") {
+    let long = String(repeating: "a", count: 200)
+    let short = ApprovalText.shorten(long)
+    try expect(short.count < long.count)
+    try expect(short.hasSuffix(String(long.suffix(5))))
+}
+check("卡片最多两行，其余折成另有 N 步") {
+    let three = (0..<3).map { ApprovalAction(title: "打开应用", arg: "App\($0)", intent: "", irreversible: false) }
+    let r = ApprovalText.lines(for: three)
+    try expectEqual(r.lines.count, 2)
+    try expectEqual(r.more, 1)
+}
+check("摘要去掉序号和重复句") {
+    let raw = "1. 删除旧素材；2. 删除旧素材；3. 打开微信"
+    let tidy = ApprovalText.tidy(raw, needsApproval: true)
+    try expectEqual(tidy, "删除旧素材，打开微信（不可逆）")
+}
+check("兜底摘要带不可逆标记并截断") {
+    let actions = [ApprovalAction(title: "运行命令", arg: "rm -rf ~/Downloads/旧素材", intent: "", irreversible: true)]
+    let f = ApprovalText.fallback(actions)
+    try expect(f.contains("不可逆"))
+}
+
+// MARK: - 4. SSE 流式解析
+
+check("data 行解析成 JSON") {
+    try expectEqual(SSE.parse("data: {\"a\":1}"), .json("{\"a\":1}"))
+}
+check("[DONE] 结束") {
+    try expectEqual(SSE.parse("data: [DONE]"), .done)
+}
+check("空行与注释行忽略") {
+    try expectEqual(SSE.parse(""), .ignore)
+    try expectEqual(SSE.parse(": keep-alive"), .ignore)
+    try expectEqual(SSE.parse("event: message"), .ignore)
+}
+check("乱掉的半行 JSON 不抛错") {
+    try expectEqual(SSE.parse("data: {\"a\":"), .json("{\"a\":"))
+    try expect(SSE.delta(inJSON: "{\"a\":") == nil)
+}
+check("取正文增量，保留换行") {
+    let json = "{\"choices\":[{\"delta\":{\"content\":\"line1\\nline2\"}}]}"
+    try expectEqual(SSE.delta(inJSON: json), "line1\nline2")
+}
+check("role 首帧没有 content 返回 nil") {
+    let json = "{\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}"
+    try expect(SSE.delta(inJSON: json) == nil)
+}
+
+// MARK: - 5. 剪贴板去重
+
+check("同一条再来一次会提到最前") {
+    let r = ClipboardHistory.merge(["b", "a"], new: "a", maxCount: 6, dedupe: true)
+    try expectEqual(r, ["a", "b"])
+}
+check("关掉去重就允许重复") {
+    let r = ClipboardHistory.merge(["a"], new: "a", maxCount: 6, dedupe: false)
+    try expectEqual(r, ["a", "a"])
+}
+check("超过上限裁掉最旧的") {
+    var list = ["c", "b", "a"]
+    list = ClipboardHistory.merge(list, new: "d", maxCount: 3, dedupe: true)
+    try expectEqual(list, ["d", "c", "b"])
+}
+check("空白内容不入库") {
+    try expectEqual(ClipboardHistory.merge(["a"], new: "  \n ", maxCount: 6, dedupe: true), ["a"])
+}
+check("超长内容截到 400 字") {
+    let long = String(repeating: "x", count: 500)
+    let r = ClipboardHistory.merge([], new: long, maxCount: 6, dedupe: true)
+    try expectEqual(r.first?.count, 400)
+}
+
+// MARK: - 6. 窗口几何
+
+check("缩放有上下限") {
+    try expectEqual(WindowGeometry.scale(screenWidth: 1000), 0.85)
+    try expectEqual(WindowGeometry.scale(screenWidth: 1728), 1.0)
+    try expectEqual(WindowGeometry.scale(screenWidth: 3000), 1.7)
+}
+check("窗口不小于紧凑面板") {
+    let s = WindowGeometry.desiredSize(screenWidth: 1512, screenHeight: 982, scale: 0.875,
+                                       panelWidth: 560, panelScale: 1.1,
+                                       codingPanelHeight: 620, notchClearance: 12)
+    try expect(s.width >= 880 * 0.875)
+    try expect(s.height >= 640 * 0.875)
+}
+check("窗口不超过屏幕") {
+    let s = WindowGeometry.desiredSize(screenWidth: 1000, screenHeight: 700, scale: 1.7,
+                                       panelWidth: 900, panelScale: 1.4,
+                                       codingPanelHeight: 900, notchClearance: 20)
+    try expect(s.width <= 984.5)
+    try expect(s.height <= 692.5)
+}
+check("顶部居中贴边") {
+    let o = WindowGeometry.frameOrigin(windowWidth: 1280, windowHeight: 864,
+                                       screenX: 0, screenWidth: 2560, screenMaxY: 1440)
+    try expectEqual(o.x, 640)
+    try expectEqual(o.y, 576)
+}
+check("半点的抖动不重设窗口") {
+    try expect(!WindowGeometry.needsReframe(current: (0, 0, 1280, 864),
+                                            target: (0.3, 0, 1280, 864.2)))
+    try expect(WindowGeometry.needsReframe(current: (0, 0, 1280, 864),
+                                           target: (0, 0, 1280, 870)))
+}
+
+// MARK: - 7. 设置导出与恢复
+
+let suiteA = UserDefaults(suiteName: "island.tests.a")!
+let suiteB = UserDefaults(suiteName: "island.tests.b")!
+for s in [suiteA, suiteB] {
+    s.removePersistentDomain(forName: s == suiteA ? "island.tests.a" : "island.tests.b")
+}
+suiteA.set(2, forKey: "tune.clipMax")
+suiteA.set(true, forKey: "tune.clipDedup")
+suiteA.set(0.4, forKey: "panelScale")          // 不在前缀里，不该被带走
+suiteA.set(["a", "b"], forKey: "ui.hiddenTabs")
+suiteA.set(Date(), forKey: "ui.lastOpened")    // 不认识的类型，丢弃
+
+check("只导出设置前缀下的键") {
+    let dict = SettingsSnapshot.export(from: suiteA)
+    try expectEqual(dict.count, 3)
+    try expect(dict["panelScale"] == nil)
+    try expect(dict["ui.lastOpened"] == nil)
+}
+check("导出 → JSON → 读回 → 写进另一个域") {
+    let dict = SettingsSnapshot.export(from: suiteA)
+    let data = try expectNonNil(SettingsSnapshot.encode(dict), "编码失败")
+    let back = try expectNonNil(SettingsSnapshot.decode(data), "解码失败")
+    let written = SettingsSnapshot.write(back, to: suiteB)
+    try expectEqual(written, 3)
+    try expectEqual(suiteB.integer(forKey: "tune.clipMax"), 2)
+    try expectEqual(suiteB.bool(forKey: "tune.clipDedup"), true)
+    try expectEqual(suiteB.stringArray(forKey: "ui.hiddenTabs") ?? [], ["a", "b"])
+}
+check("脏数据不会写进去") {
+    let written = SettingsSnapshot.write(["ui.bad": Date(), "evil.key": 1], to: suiteB)
+    try expectEqual(written, 0)
+}
+
+// MARK: - 8. 版本比较
+
+check("更高版本才算更新") {
+    try expect(VersionCompare.isNewer("1.5.0", than: "1.4"))
+    try expect(VersionCompare.isNewer("v1.10.0", than: "1.9"))
+    try expect(!VersionCompare.isNewer("1.4", than: "1.4"))
+    try expect(!VersionCompare.isNewer("1.4.0", than: "1.4"))
+    try expect(!VersionCompare.isNewer("1.3.9", than: "1.4.0"))
+}
+check("缺段按 0 补齐") {
+    try expect(VersionCompare.isNewer("1.4.1", than: "1.4"))
+    try expect(!VersionCompare.isNewer("1.4", than: "1.4.1"))
+}
+
+// MARK: - 汇总
+
+try? FileManager.default.removeItem(at: tmpRoot)
+print("\n\(passed) 通过 / \(failed) 失败")
+if failed > 0 { exit(1) }
+
+func expectNonNil<T>(_ value: T?, _ message: String) throws -> T {
+    guard let value else { throw AssertionFailure(description: message) }
+    return value
+}

@@ -91,6 +91,8 @@ struct IslandGeometry: Equatable {
 enum WorkHubMode {
     case skills
     case scheduled
+    /// 本机别处正在跑的编码代理（Claude Code / Codex / DSH）
+    case external
 }
 
 enum PanelMetrics {
@@ -533,6 +535,9 @@ final class IslandModel: ObservableObject {
     @Published var chatSearchVisible = false
     @Published var chatSearchText = ""
     @Published var workHubMode: WorkHubMode? = nil
+    /// 外部 CLI 会话列表，打开「外部会话」页时现扫一次
+    @Published var externalSessions: [ExternalSession] = []
+    @Published var externalSessionsLoading = false
     @Published var chatDraft: String = ""
     @Published var chatBusy = false
     @Published var editingEndpoint = false
@@ -4029,17 +4034,12 @@ final class IslandModel: ObservableObject {
             return
         }
         guard let raw = pb.string(forType: .string) else { return }
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        let snippet = String(text.prefix(400))
-        // 去重开关打开时，先移除已存在的同一条，让它重新排到最前
-        if clipboardDedup {
-            clipboardItems.removeAll { $0 == snippet }
-        }
-        if clipboardItems.first != snippet {
-            clipboardItems.insert(snippet, at: 0)
-            while clipboardItems.count > clipboardMaxCount { clipboardItems.removeLast() }
-        }
+        clipboardItems = ClipboardHistory.merge(
+            clipboardItems,
+            new: raw,
+            maxCount: clipboardMaxCount,
+            dedupe: clipboardDedup
+        )
         if !expanded && showClipboardHUD && !inQuietHours {
             showTransient(.clipboard, duration: hudDuration)
         }
@@ -4254,6 +4254,58 @@ final class IslandModel: ObservableObject {
     }
 
     // MARK: - 设置
+
+    // MARK: - 设置备份
+
+    /// 导出全部界面/行为设置为一个 JSON，方便换机或回滚
+    func exportSettingsFile() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "灵动岛设置.json"
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let values = SettingsSnapshot.export(from: .standard)
+        guard let data = SettingsSnapshot.encode(values) else {
+            showTransient(.notice(L("导出失败")), duration: 1.6)
+            return
+        }
+        do {
+            try data.write(to: url, options: .atomic)
+            showTransient(.notice(L("设置已导出")), duration: 1.4)
+        } catch {
+            showTransient(.notice(L("导出失败")), duration: 1.6)
+        }
+    }
+
+    /// 从 JSON 恢复设置：只写白名单前缀，写完整页刷新
+    func importSettingsFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let data = try? Data(contentsOf: url),
+              let values = SettingsSnapshot.decode(data) else {
+            showTransient(.notice(L("这个文件读不出来")), duration: 1.8)
+            return
+        }
+        let count = SettingsSnapshot.write(values, to: .standard)
+        // 不逐个回灌已加载的 @Published：字段太多，漏一个就是「一半新一半旧」
+        // 更糟；统一提示重启，重启时会从 UserDefaults 完整读一遍。
+        showTransient(.notice(L("已恢复 \(count) 项设置，重启灵动岛后生效")), duration: 2.4)
+    }
+
+    /// 扫本机外部会话（读盘，放后台，不进主线程）
+    func refreshExternalSessions() {
+        guard !externalSessionsLoading else { return }
+        externalSessionsLoading = true
+        Task.detached(priority: .utility) { [weak self] in
+            let list = ExternalSessions.scan()
+            await MainActor.run {
+                self?.externalSessions = list
+                self?.externalSessionsLoading = false
+            }
+        }
+    }
 
     func saveSettings() {
         let d = UserDefaults.standard

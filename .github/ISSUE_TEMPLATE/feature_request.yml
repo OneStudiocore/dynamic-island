@@ -1,0 +1,29 @@
+name: 功能建议
+description: 想要的新能力或体验改进
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: 你想解决什么问题
+      description: 说场景，不用先想实现方案
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: 你希望它长什么样
+  - type: dropdown
+    id: module
+    attributes:
+      label: 属于哪块
+      options:
+        - AI 面板
+        - 电脑操作 / 审批
+        - 编码代理 / 外部会话
+        - 系统活动（电量、下载、专注等）
+        - 界面与动效
+        - 扩展机制
+        - 分发与更新
+        - 其他

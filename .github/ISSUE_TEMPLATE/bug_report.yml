@@ -1,0 +1,63 @@
+name: Bug 报告
+description: 卡住、打叉、崩溃、界面错位，都从这里报
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        先看 [docs/faq.md](https://github.com/OneStudiocore/dynamic-island/blob/main/docs/faq.md)，很多问题那里有答案。
+        提之前请先升级到最新 Release。
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 菜单栏 → 关于，或 `PlistBuddy -c "Print :CFBundleShortVersionString" /Applications/灵动岛.app/Contents/Info.plist`
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: 系统与机型
+      placeholder: macOS 26.x，Mac mini M4 / 24GB
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: 1. 打开 AI 面板 2. 输入「帮我打开照片」 3. 点同意…
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果 vs 实际结果
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 出问题的区域
+      options:
+        - 收起 / 展开动画
+        - 主页小组件
+        - AI 对话（本机 / 云端）
+        - 审批卡与电脑操作
+        - 代码控制台
+        - 外部会话
+        - 文件暂存 / 剪贴板
+        - 出图
+        - 设置窗口
+        - 安装 / 启动 / 权限
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志与截图
+      description: |
+        - `~/Documents/灵动岛/操控记录/操控-*.md`（执行打叉时必贴）
+        - `log stream --predicate 'process == "DynamicIsland"' --level debug` 的关键几行
+        - 截图直接拖进来

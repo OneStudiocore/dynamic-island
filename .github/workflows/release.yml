@@ -1,0 +1,52 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号（不带 v），例如 1.5.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  dmg:
+    name: 打包 DMG 并发布
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 逻辑测试
+        run: ./Tools/run-tests.sh
+
+      - name: 构建
+        run: ./build.sh
+
+      - name: 版本号对齐
+        run: |
+          VERSION="${{ github.ref_name }}"
+          VERSION="${VERSION#v}"
+          if [ -n "${{ inputs.version }}" ]; then VERSION="${{ inputs.version }}"; fi
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" src/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" src/Info.plist
+          ./build.sh
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: 打 DMG
+        run: ./Tools/make-dmg.sh "$VERSION"
+
+      - name: 发布
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: v${{ env.VERSION }}
+          files: dist/DynamicIsland-${{ env.VERSION }}.dmg
+          generate_release_notes: true
+          body: |
+            - 未签名、未公证，首次启动请执行：
+              `xattr -dr com.apple.quarantine "/Applications/灵动岛.app"`
+            - 要求 macOS 26+（Apple Silicon 优化，Intel 未测）

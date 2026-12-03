@@ -67,7 +67,7 @@ else
     -O \
     -target arm64-apple-macos26.0 \
     -o "$APP_DIR/Contents/MacOS/$EXEC_NAME" \
-    src/*.swift src/Services/*.swift src/Pet/*.swift src/Welcome/*.swift
+    src/*.swift src/Core/*.swift src/Services/*.swift src/Pet/*.swift src/Welcome/*.swift
 fi
 
 echo "==> 生成 PkgInfo"

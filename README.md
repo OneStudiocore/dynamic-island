@@ -18,9 +18,25 @@ macOS 顶部那颗胶囊：鼠标靠近就张开，里面装着天气、番茄�
 xattr -dr com.apple.quarantine "/Applications/灵动岛.app"
 ```
 
+或者用 Homebrew：
+
+```bash
+brew install --cask ./Casks/dynamicisland.rb   # 本地 cask 文件
+```
+
 不签名、不联网校验、不装后台服务，删掉 App 就干净了。
 
-要求 **macOS 26 及以上**（液态玻璃 API 的门槛）。按 Apple Silicon 优化，Intel 未测。
+### 支持范围
+
+| 项 | 状态 |
+|---|---|
+| 系统 | **仅 macOS 26+**（`glassEffect` 等液态玻璃 API 的门槛），没有旧系统降级分支 |
+| 芯片 | Apple Silicon 实测；**Intel 未测**，不保证能启动 |
+| 平台 | 只有 macOS，**没有 Windows / Linux / iOS 版本** |
+| 签名 | ad-hoc，未公证；首次启动要手动去 quarantine，或 `brew install` 后按 caveats 执行 |
+| 更新 | 应用内「检查更新…」只提示并打开下载页，**不自动替换 App** |
+
+更细的用法、排障和隐私说明见 [docs/usage.md](docs/usage.md)、[docs/faq.md](docs/faq.md)、[docs/privacy.md](docs/privacy.md)。
 
 ## 它有什么
 
@@ -34,6 +50,8 @@ xattr -dr com.apple.quarantine "/Applications/灵动岛.app"
 | 剪贴板 | 复制即记录、去重、可配保留条数、点条目回填 |
 | 待办 / 笔记 | 岛内直接增删改，自动保存 |
 | AI 对话 | 流式输出、上下文用量环、推理强度五档、本机/云端模型一键切 |
+| 电脑操作 | 动电脑前先弹审批卡：规则拼的「动作 + 参数」在上，0.5B 一句话摘要在下，只给「取消 / 同意」 |
+| 外部会话 | 扫本机 Claude Code / Codex / DSH / Gemini / Qwen / OpenCode 等 CLI 的会话，一键跳回终端或编辑器 |
 
 ### AI：本机优先，云端可选
 
@@ -66,27 +84,37 @@ xattr -dr com.apple.quarantine "/Applications/灵动岛.app"
 ```bash
 git clone https://github.com/OneStudiocore/dynamic-island.git
 cd dynamic-island
-./build.sh          # swiftc -O -target arm64-apple-macos26.0 → 灵动岛.app
+./Tools/run-tests.sh   # 纯逻辑测试：验签、路径守卫、审批文案、SSE、剪贴板、窗口几何、设置快照
+./build.sh             # SwiftPM 增量构建 → 灵动岛.app，失败退回 swiftc 全量
 open 灵动岛.app
 ```
 
-只需要 Command Line Tools，不需要 Xcode.app。打 DMG：`./Tools/make-dmg.sh`。
+只需要 Command Line Tools，不需要 Xcode.app。打 DMG：`./Tools/make-dmg.sh 1.5.0`，会打印 sha256；有证书时带上 `SIGN_IDENTITY` / `NOTARY_PROFILE` 走签名与公证。
+
+CI 在 macOS 26 上跑同一套测试再出包；打 `v*` tag 会自动发 Release（`.github/workflows/release.yml`）。
 
 ## 目录
 
 ```
 src/                  AppKit 宿主 + SwiftUI 面板 + 服务层（AI / 出图 / 任务 / 音乐…）
+src/Core/             纯逻辑：路径守卫、审批文案、SSE、剪贴板、窗口几何、设置快照、版本比较
+Tests/                逻辑测试（swiftc 直接编，不依赖 XCTest）
 assets/               图标、品牌标识、壁纸、README 素材
-Tools/                打 DMG、生成图标、桌宠与天气渲染脚本
-build.sh              swiftc 编译 + ad-hoc 签名 → .app
+Casks/                Homebrew cask
+docs/                 使用指南、FAQ、隐私、扩展 API、第三方声明
+Tools/                测试、打 DMG、生成图标、桌宠与天气渲染脚本
+build.sh              SwiftPM / swiftc 编译 + 签名 → .app
 ```
 
 ## 已知限制
 
-- 只支持 macOS 26+，没有旧系统降级分支。
-- 未做代码签名与公证，首次启动需手动去掉 quarantine 属性。
-- 出图依赖本机 ComfyUI 与对应权重，权重不进仓库；权重名硬编码在 `ImageGenService`，换权重需改这里。
+- 只支持 macOS 26+，Intel 未测，无跨平台版本。
+- 未做代码签名与公证（仓库有签名 / 公证脚本和 cask，但要自己的 Developer ID 证书）。
+- 自动化测试只覆盖纯逻辑（验签、路径守卫、审批文案、SSE、剪贴板、窗口几何、设置快照），UI 与动画仍靠手动验收。
+- 外部会话只识别有本地会话目录的 CLI；没留记录的代理不会出现在列表里。
+- 出图依赖本机 ComfyUI 与对应权重，权重不进仓库；权重名硬编码在 `ImageGenService`。
 - 图像生成单任务串行、无队列；切模型会先卸载上一套权重（内存压在 10 GB 以下）。
+- 「检查更新」只读 GitHub 公开接口，下载与替换交给用户。
 
 ## 许可证
 

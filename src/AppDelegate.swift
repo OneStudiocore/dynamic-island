@@ -307,7 +307,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if let hub = CommandLine.arguments.first(where: { $0.hasPrefix("--workhub") }) {
                 print("WORKHUB ARG:", hub)
-                model.workHubMode = hub.contains("scheduled") ? .scheduled : .skills
+                model.workHubMode = hub.contains("scheduled") ? .scheduled
+                    : (hub.contains("external") ? .external : .skills)
+                if model.workHubMode == .external { model.refreshExternalSessions() }
                 print("WORKHUB MODE:", model.workHubMode == .scheduled ? "scheduled" : "skills")
             }
             // 只核对设置窗口时不展开岛，避免高层级面板挡住设置内容
@@ -768,28 +770,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 窗口必须能装下最大的展开面板（三栏代码控制台），否则 SwiftUI 内容
         // 比窗口宽时会左右对称溢出，左/中/右三栏一起被裁，视觉上就是歪的。
-        // 预留 28pt 横向呼吸、24pt 纵向（含 topInset 与底部余量）。
-        let compactW = 880 * scale
-        let compactH = 640 * scale
-        let codingW = (CGFloat(model.panelWidth) + 680) * CGFloat(model.panelScale) * scale
-        let codingH = PanelMetrics.height(PanelMetrics.Content.coding)
-            * CGFloat(model.panelScale) * scale + model.notchClearance + 8 * scale
-        let desiredW = max(compactW, codingW + 28 * scale)
-        let desiredH = max(compactH, codingH + 24 * scale)
-        let windowSize = CGSize(width: min(desiredW, screen.frame.width - 16),
-                                height: min(desiredH, screen.frame.height - 8))
+        let size = WindowGeometry.desiredSize(
+            screenWidth: screen.frame.width,
+            screenHeight: screen.frame.height,
+            scale: scale,
+            panelWidth: model.panelWidth,
+            panelScale: model.panelScale,
+            codingPanelHeight: PanelMetrics.height(PanelMetrics.Content.coding),
+            notchClearance: model.notchClearance
+        )
+        let windowSize = CGSize(width: size.width, height: size.height)
         model.windowSize = windowSize
 
-        let frame = NSRect(x: screen.frame.midX - windowSize.width / 2,
-                           y: screen.frame.maxY - windowSize.height,
-                           width: windowSize.width,
-                           height: windowSize.height)
+        let origin = WindowGeometry.frameOrigin(
+            windowWidth: size.width,
+            windowHeight: size.height,
+            screenX: screen.frame.minX,
+            screenWidth: screen.frame.width,
+            screenMaxY: screen.frame.maxY
+        )
+        let frame = NSRect(x: origin.x, y: origin.y, width: size.width, height: size.height)
         // 尺寸没变就别再 setFrame + display:true 了。拖动底条时这条链路会被
         // 每帧触发一次，重复强制整窗重绘就是“闪”的来源。
-        if abs(frame.width - window.frame.width) > 0.5
-            || abs(frame.height - window.frame.height) > 0.5
-            || abs(frame.origin.x - window.frame.origin.x) > 0.5
-            || abs(frame.origin.y - window.frame.origin.y) > 0.5 {
+        if WindowGeometry.needsReframe(
+            current: (window.frame.origin.x, window.frame.origin.y, window.frame.width, window.frame.height),
+            target: (frame.origin.x, frame.origin.y, frame.width, frame.height)
+        ) {
             window.setFrame(frame, display: true)
         }
 
@@ -827,6 +833,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         settings.show()
     }
+    @objc private func checkForUpdates() {
+        UpdateChecker.checkManually()
+    }
+
     @objc private func refreshWeather() { model.refreshWeather() }
     @objc private func quitApp() { NSApp.terminate(nil) }
 

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用指南
+    url: https://github.com/OneStudiocore/dynamic-island/blob/main/docs/usage.md
+    about: 安装、权限、面板用法
+  - name: 排障 FAQ
+    url: https://github.com/OneStudiocore/dynamic-island/blob/main/docs/faq.md
+    about: 打不开、权限失效、执行打叉

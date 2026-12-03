@@ -4,6 +4,10 @@
 !src/**
 !Tools/
 !Tools/**
+!Tests/
+!Tests/**
+!Casks/
+!Casks/**
 !docs/
 !docs/**
 !examples/

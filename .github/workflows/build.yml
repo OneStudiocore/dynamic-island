@@ -26,6 +26,9 @@ jobs:
           set -e
           test -f README.md
           test -f LICENSE
+          test -f Casks/dynamicisland.rb
+          test -f Tests/main.swift
+          test -f docs/usage.md
           test -f assets/readme/overview.png
           test -f assets/readme/demo.gif
           grep -q "assets/readme/overview.png" README.md
@@ -34,6 +37,9 @@ jobs:
           ! git ls-files | grep -E '\.(app|dmg|mp4|mov|zip)$'
           ! git ls-files | grep -q '\.DS_Store'
           echo "卫生检查通过"
+
+      - name: 逻辑测试
+        run: ./Tools/run-tests.sh
 
       - name: 构建 .app
         run: ./build.sh

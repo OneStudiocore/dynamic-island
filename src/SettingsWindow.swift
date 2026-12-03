@@ -569,6 +569,38 @@ struct GeneralPage: View {
                 }
             }
 
+            SettingsCard(title: L("备份与恢复")) {
+                HStack(spacing: 8) {
+                    Button {
+                        model.exportSettingsFile()
+                    } label: {
+                        Text(L("导出设置"))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(.white.opacity(0.85))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(Color.white.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        model.importSettingsFile()
+                    } label: {
+                        Text(L("恢复设置"))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(.white.opacity(0.85))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(Color.white.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
+                }
+                Text(L("只含界面与行为设置，不含对话记录、API 密钥和文件；恢复后需重启灵动岛"))
+                    .font(.system(size: 10))
+                    .foregroundColor(.white.opacity(0.35))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             SettingsCard(title: L("全局快捷键")) {
                 ToggleRow(label: L("启用全局快捷键"),
                           hint: L("在任何 App 里按一下，都能唤起或收起灵动岛"),

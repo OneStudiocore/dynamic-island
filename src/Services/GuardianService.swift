@@ -98,10 +98,13 @@ final class GuardianService {
     private let key: SymmetricKey
     private let keyURL: URL
 
-    init() {
-        let dir = GuardianService.supportDir
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        keyURL = dir.appendingPathComponent("guardian.key")
+    /// keyURL 可注入：正常启动用 supportDir 下的固定密钥（跨进程一致），
+    /// 测试用临时目录，互不污染。
+    init(keyURL overrideURL: URL? = nil) {
+        let url = overrideURL ?? GuardianService.supportDir.appendingPathComponent("guardian.key")
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        keyURL = url
 
         if let data = try? Data(contentsOf: keyURL), data.count >= 32 {
             key = SymmetricKey(data: data)
@@ -217,52 +220,5 @@ final class GuardianService {
             }
         }
         return .ok
-    }
-}
-
-// MARK: - 路径守卫
-
-enum PathGuard {
-
-    static func canonical(_ path: String) -> String {
-        let expanded = (path as NSString).expandingTildeInPath
-        let standardized = (expanded as NSString).standardizingPath
-        return standardized.hasSuffix("/") && standardized.count > 1
-            ? String(standardized.dropLast())
-            : standardized
-    }
-
-    /// 授予的根：如果给的是文件路径，退到它的父目录。
-    static func rootFor(_ path: String) -> String {
-        let c = canonical(path)
-        var isDir: ObjCBool = false
-        if FileManager.default.fileExists(atPath: c, isDirectory: &isDir), isDir.boolValue {
-            return c
-        }
-        return (c as NSString).deletingLastPathComponent
-    }
-
-    static func commonRoot(of paths: [String]) -> String? {
-        guard var prefix = paths.first else { return nil }
-        for p in paths.dropFirst() {
-            while !p.hasPrefix(prefix) && prefix != "/" {
-                prefix = (prefix as NSString).deletingLastPathComponent
-            }
-        }
-        return prefix.isEmpty ? nil : prefix
-    }
-
-    /// 必须在根内，且不能穿出系统目录或带 ..
-    static func isInside(_ path: String, root: String) -> Bool {
-        let raw = (path as NSString).expandingTildeInPath
-        if raw.contains("..") { return false }
-        let c = canonical(path)
-        let r = canonical(root)
-
-        // 系统目录一律拒绝
-        let forbidden = ["/System", "/Library", "/usr", "/etc", "/bin", "/sbin", "/private/var", "/Volumes"]
-        if forbidden.contains(where: { c == $0 || c.hasPrefix($0 + "/") }) { return false }
-
-        return c == r || c.hasPrefix(r + "/")
     }
 }

@@ -809,6 +809,8 @@ struct LlamaPanel: View {
                     subtitle: L("文生图与参考图改图"), tag: L("技能"), action: L("打开")),
             HubItem(id: "coding", symbol: "chevron.left.forwardslash.chevron.right", title: L("代码控制台"),
                     subtitle: L("项目、终端与编码代理"), tag: L("技能"), action: L("打开")),
+            HubItem(id: "external", symbol: "terminal", title: L("外部会话"),
+                    subtitle: L("Claude / Codex / Gemini / DSH 等"), tag: L("终端"), action: L("打开")),
             HubItem(id: "feishu", symbol: "square.grid.2x2", title: L("飞书"),
                     subtitle: L("文档、消息、日历"), tag: L("连接器"), action: L("配置")),
             HubItem(id: "github", symbol: "cat", title: L("GitHub"),
@@ -825,12 +827,10 @@ struct LlamaPanel: View {
         VStack(alignment: .leading, spacing: 8 * s) {
             HStack(alignment: .top, spacing: 8 * s) {
                 VStack(alignment: .leading, spacing: 2 * s) {
-                    Text(mode == .skills ? L("插件 · 技能 · 伙伴") : L("定时任务"))
+                    Text(hubTitle(mode))
                         .font(.system(size: 12 * s, weight: .semibold))
                         .foregroundColor(.white.opacity(0.92))
-                    Text(mode == .skills
-                         ? L("把资料库、定时任务和外部服务接进来")
-                         : L("让灵动岛按时间自己干活"))
+                    Text(hubSubtitle(mode))
                         .font(.system(size: 7.5 * s))
                         .foregroundColor(.white.opacity(0.34))
                 }
@@ -848,10 +848,10 @@ struct LlamaPanel: View {
                 .help(L("关闭"))
             }
 
-            if mode == .skills {
-                skillStore
-            } else {
-                scheduleStore
+            switch mode {
+            case .skills: skillStore
+            case .scheduled: scheduleStore
+            case .external: externalSessionsView
             }
         }
         .padding(10 * s)
@@ -864,6 +864,142 @@ struct LlamaPanel: View {
             RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous)
                 .stroke(Color.white.opacity(0.07), lineWidth: 0.6 * s)
         )
+    }
+
+    private func hubTitle(_ mode: WorkHubMode) -> String {
+        switch mode {
+        case .skills: return L("插件 · 技能 · 伙伴")
+        case .scheduled: return L("定时任务")
+        case .external: return L("外部会话")
+        }
+    }
+
+    private func hubSubtitle(_ mode: WorkHubMode) -> String {
+        switch mode {
+        case .skills: return L("把资料库、定时任务和外部服务接进来")
+        case .scheduled: return L("让灵动岛按时间自己干活")
+        case .external: return L("接着本机终端里没干完的活")
+        }
+    }
+
+    /// 外部 CLI 会话：只看哪个项目、什么时候动过，点一下就跳回终端 / 编辑器
+    private var externalSessionsView: some View {
+        VStack(alignment: .leading, spacing: 6 * s) {
+            HStack {
+                Text(L("最近会话"))
+                    .font(.system(size: 7.5 * s, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.30))
+                Spacer()
+                Button {
+                    model.refreshExternalSessions()
+                } label: {
+                    HStack(spacing: 3 * s) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 7 * s, weight: .bold))
+                        Text(L("重扫"))
+                            .font(.system(size: 7 * s, weight: .semibold))
+                    }
+                    .foregroundColor(model.effectiveAccent.opacity(0.85))
+                    .padding(.horizontal, 6 * s)
+                    .frame(height: 19 * s)
+                    .background(Capsule().fill(model.effectiveAccent.opacity(0.10)))
+                }
+                .buttonStyle(.plain)
+            }
+
+            if model.externalSessionsLoading && model.externalSessions.isEmpty {
+                HStack(spacing: 6 * s) {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.55)
+                        .frame(width: 10 * s, height: 10 * s)
+                    Text(L("正在扫本机会话…"))
+                        .font(.system(size: 8 * s))
+                        .foregroundColor(.white.opacity(0.28))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8 * s)
+                .frame(height: 30 * s)
+            } else if model.externalSessions.isEmpty {
+                HStack(spacing: 6 * s) {
+                    Image(systemName: "terminal")
+                        .font(.system(size: 10 * s, weight: .light))
+                        .foregroundColor(.white.opacity(0.20))
+                    Text(L("没找到本机 AI 编码代理的会话"))
+                        .font(.system(size: 8 * s))
+                        .foregroundColor(.white.opacity(0.28))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8 * s)
+                .frame(height: 30 * s)
+                .background(RoundedRectangle(cornerRadius: 7 * s, style: .continuous)
+                    .fill(Color.white.opacity(0.022)))
+            } else {
+                ScrollView {
+                    VStack(spacing: 4 * s) {
+                        ForEach(model.externalSessions) { session in
+                            externalSessionRow(session)
+                        }
+                    }
+                    .padding(.trailing, 2 * s)
+                }
+                .frame(maxHeight: .infinity)
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func externalSessionRow(_ session: ExternalSession) -> some View {
+        HStack(spacing: 6 * s) {
+            Circle()
+                .fill(session.running ? Color(red: 0.35, green: 0.85, blue: 0.55) : Color.white.opacity(0.16))
+                .frame(width: 5 * s, height: 5 * s)
+            VStack(alignment: .leading, spacing: 1 * s) {
+                HStack(spacing: 4 * s) {
+                    Text(session.tool)
+                        .font(.system(size: 8.5 * s, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.84))
+                        .lineLimit(1)
+                    Text(session.relTime)
+                        .font(.system(size: 7 * s))
+                        .foregroundColor(.white.opacity(0.26))
+                }
+                Text(session.projectName)
+                    .font(.system(size: 7.5 * s, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.38))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 0)
+            Button {
+                ExternalSessions.openTerminal(session.projectPath)
+            } label: {
+                Text(L("终端"))
+                    .font(.system(size: 7.5 * s, weight: .medium))
+                    .foregroundColor(.white.opacity(0.62))
+                    .padding(.horizontal, 5 * s)
+                    .frame(height: 18 * s)
+                    .background(Capsule().fill(Color.white.opacity(0.07)))
+            }
+            .buttonStyle(.plain)
+            Button {
+                ExternalSessions.openEditor(session.projectPath)
+            } label: {
+                Text(L("打开"))
+                    .font(.system(size: 7.5 * s, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 6 * s)
+                    .frame(height: 18 * s)
+                    .background(Capsule().fill(model.effectiveAccent.opacity(0.55)))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 7 * s)
+        .frame(height: 34 * s)
+        .background(RoundedRectangle(cornerRadius: 7 * s, style: .continuous)
+            .fill(Color.white.opacity(0.035)))
+        .overlay(RoundedRectangle(cornerRadius: 7 * s, style: .continuous)
+            .stroke(Color.white.opacity(0.05), lineWidth: 0.5 * s))
     }
 
     private var skillStore: some View {
@@ -951,6 +1087,9 @@ struct LlamaPanel: View {
             case "coding":
                 model.workHubMode = nil
                 model.openCodingSetup()
+            case "external":
+                model.workHubMode = .external
+                model.refreshExternalSessions()
             case "feishu", "github":
                 model.workHubMode = nil
                 model.onOpenSettings?()
@@ -2605,9 +2744,30 @@ struct LlamaPanel: View {
                 }
             }
 
+            // 固定的「动作 + 参数」行：命令和路径逐字来自审批单，模型摘要只做陪衬
+            VStack(alignment: .leading, spacing: 2 * s) {
+                ForEach(Array(approvalLines.lines.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.system(size: 10.5 * s, weight: .medium, design: .monospaced))
+                        .foregroundColor(.white.opacity(0.92))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if approvalLines.more > 0 {
+                    Text(L("另有 \(approvalLines.more) 步"))
+                        .font(.system(size: 8.5 * s))
+                        .foregroundColor(.white.opacity(0.35))
+                }
+            }
+            .padding(.horizontal, 7 * s)
+            .padding(.vertical, 5 * s)
+            .background(RoundedRectangle(cornerRadius: 7 * s, style: .continuous)
+                .fill(Color.white.opacity(0.05)))
+
             Text(model.approvalBrief ?? L("共 \(model.pendingApproval.count) 步操作，等你点头"))
-                .font(.system(size: 11.5 * s, weight: .medium))
-                .foregroundColor(.white)
+                .font(.system(size: 10 * s, weight: .regular))
+                .foregroundColor(.white.opacity(0.45))
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -2656,6 +2816,11 @@ struct LlamaPanel: View {
 
     private var hasIrreversibleStep: Bool {
         !model.pendingApproval.isEmpty && model.pendingApproval.contains { $0.needsApproval }
+    }
+
+    /// 动作行：纯规则拼，和摘要模型互不影响
+    private var approvalLines: (lines: [String], more: Int) {
+        ApprovalText.lines(for: ApprovalBrief.actions(model.pendingApproval))
     }
 
     private var trimmedDraftEmpty: Bool {
