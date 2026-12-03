@@ -304,20 +304,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        // 自检用：直接展开代码控制台，核对三栏尺寸与收起行为
-        if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--start-coding") }) {
-            let path = arg.split(separator: "=", maxSplits: 1).dropFirst().first.map(String.init)
-            model.panel = .chat
-            model.hovered = true
-            model.pinned = true
-            if CommandLine.arguments.contains("--force-expanded") { model.forceExpanded = true }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                MainActor.assumeIsolated {
-                    self?.model.enterCodingConsole(path: path)
-                }
-            }
-        }
-
         // 自检用：直接展开 AI 面板，核对底部工具带
         if CommandLine.arguments.contains("--open-chat") {
             model.panel = .chat
