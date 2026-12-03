@@ -70,6 +70,17 @@ else
     src/*.swift src/Core/*.swift src/Services/*.swift src/Pet/*.swift src/Welcome/*.swift
 fi
 
+# 排障页的源码索引：把 src 全量拼成一个带文件标记的 txt，运行时可检索
+echo "==> 生成源码索引"
+: > build/SourceIndex.txt
+while IFS= read -r f; do
+  echo "// ==== FILE: ${f#./} ====" >> build/SourceIndex.txt
+  cat "$f" >> build/SourceIndex.txt
+  echo >> build/SourceIndex.txt
+done < <(find src -name '*.swift' | sort)
+cp build/SourceIndex.txt "$APP_DIR/Contents/Resources/SourceIndex.txt"
+echo "    索引大小 $(du -h build/SourceIndex.txt | cut -f1)"
+
 echo "==> 生成 PkgInfo"
 printf 'APPL????' > "$APP_DIR/Contents/PkgInfo"
 

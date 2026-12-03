@@ -81,7 +81,7 @@ final class SettingsWindowController {
 // MARK: - 设置界面
 
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case general, tuning, appearance, tabs, toolbar, widgets, pet, ai, cloudAI, storage, about
+    case general, tuning, appearance, tabs, toolbar, widgets, pet, ai, cloudAI, storage, help, about
 
     var id: String { rawValue }
 
@@ -97,6 +97,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .ai: return L("本地 AI")
         case .cloudAI: return L("云端 AI")
         case .storage: return L("笔记与暂存")
+        case .help: return L("排查与帮助")
         case .about: return L("检查更新")
         }
     }
@@ -113,6 +114,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .ai: return "sparkles"
         case .cloudAI: return "cloud"
         case .storage: return "tray.full"
+        case .help: return "stethoscope"
         case .about: return "arrow.triangle.2.circlepath"
         }
     }
@@ -251,6 +253,7 @@ struct SettingsView: View {
         case .ai: AIPage(model: model)
         case .cloudAI: CloudAIPage(model: model)
         case .storage: StoragePage(model: model)
+        case .help: HelpPage()
         case .about: SoftwareUpdateView()
         }
     }

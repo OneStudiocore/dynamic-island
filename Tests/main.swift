@@ -285,6 +285,50 @@ check("缺段按 0 补齐") {
     try expect(!VersionCompare.isNewer("1.4", than: "1.4.1"))
 }
 
+// MARK: - 9. 排查与帮助
+
+check("解析 [OPEN:xxx] 指令") {
+    try expectEqual(HelpIntent.parseDirective("去外观页改 [OPEN:appearance]"), "appearance")
+    try expectEqual(HelpIntent.parseDirective("[OPEN:PET]"), "pet")
+    try expect(HelpIntent.parseDirective("[OPEN:unknown]") == nil)
+    try expect(HelpIntent.parseDirective("没有指令") == nil)
+}
+check("指令会从正文里剥掉") {
+    let out = HelpIntent.stripDirective("在「桌面宠物」页这里调大小。\n[OPEN:pet]")
+    try expect(!out.contains("OPEN"))
+    try expect(out.contains("桌面宠物"))
+}
+check("模型没给指令时按关键词兜底") {
+    try expectEqual(HelpIntent.localMatch("桌宠怎么调大小"), "pet")
+    try expectEqual(HelpIntent.localMatch("自动更新能不能关"), "about")
+    try expectEqual(HelpIntent.localMatch("剪贴板历史存哪"), "storage")
+}
+check("源码索引按文件切分并检索") {
+    let index = """
+    // ==== FILE: src/Pet/PetView.swift ====
+    struct PetView { let petSize = 42 }
+    // ==== FILE: src/SettingsWindow.swift ====
+    struct SettingsView { let width = 780 }
+    """
+    let chunks = SourceDigest.split(index)
+    try expectEqual(chunks.count, 2)
+    try expectEqual(chunks[0].path, "src/Pet/PetView.swift")
+    let got = SourceDigest.retrieve(index: index, query: "桌宠大小 petSize")
+    try expect(got.contains("PetView.swift"))
+    try expect(got.contains("petSize"))
+}
+check("检索为空时不硬塞内容") {
+    try expectEqual(SourceDigest.retrieve(index: "// ==== FILE: a.swift ====\nlet x = 1", query: ""), "")
+}
+
+check("只保留 </think> 后的正式回答") {
+    let raw = "先想一想…\n</think>\n在「桌宠」页调大小。\n[OPEN:pet]"
+    let ans = HelpIntent.finalAnswer(raw)
+    try expect(ans.hasPrefix("在「桌宠」页"))
+    try expect(!ans.contains("先想一想"))
+    try expectEqual(HelpIntent.finalAnswer("没有思考标签"), "没有思考标签")
+}
+
 // MARK: - 汇总
 
 try? FileManager.default.removeItem(at: tmpRoot)
