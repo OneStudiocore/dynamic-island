@@ -103,8 +103,31 @@ enum PanelMetrics {
         /// 代码控制台：三栏布局，主对话在中间，左右各留一条辅助栏
         static let coding: CGFloat = 680
         static let files: CGFloat = 275
-        static let todo: CGFloat = 295
+        /// 待办：空/少量时按行数收缩，最多到 8 行（实测一行含间距 33.5）
+        static let todoMax: CGFloat = 324
         static let notes: CGFloat = 295
+
+        /// 速记内容高：随「可见行数」长，最多到 295；一行字也别留一大块空面板
+        static func notes(lines n: Int) -> CGFloat {
+            let clamped = max(1, min(n, 14))
+            return min(notes, max(96, 62 + CGFloat(clamped) * 16))
+        }
+
+        /// 待办内容高：输入行 26 + 间距 8 + N 行（23 + 4 间距）+ 页脚 19
+        static func todo(rows n: Int, hasFooterButton: Bool) -> CGFloat {
+            let footer: CGFloat = hasFooterButton ? 19 : 12
+            guard n > 0 else { return 25 + 8 + 44 + 8 + footer }   // 44 = 空态提示块
+            // 实测：一行 29 + 行间 4 = 33.5 的步进（含字号 10.5 与上下 5pt 内边距）
+            let list = CGFloat(min(n, 8)) * 33.5 - 4
+            return min(todoMax, 25 + 8 + list + 8 + footer)
+        }
+
+        /// 剪贴板内容高：每行 22，行间 4，页脚 17；空态 44
+        static func clipboard(rows n: Int) -> CGFloat {
+            guard n > 0 else { return 44 }
+            let list = CGFloat(min(n, 4)) * 22 + CGFloat(min(n, 4) - 1) * 4
+            return max(56, min(standard, list + 17))
+        }
         /// 主页两排：124 + 100，排间 8pt；底部只留 2pt，去掉最后一条空带。
         static let home: CGFloat = 232
         /// 音乐 / 计时 / 剪贴板这类单卡片面板
@@ -147,9 +170,10 @@ extension PanelMetrics {
             ("chat", Content.chat),
             ("coding", Content.coding),
             ("files", Content.files),
-            ("todo", Content.todo),
+            ("todo", Content.todo(rows: 8, hasFooterButton: true)),
             ("notes", Content.notes),
-            ("music/timer/clipboard", Content.standard)
+            ("clipboard(4)", Content.clipboard(rows: 4)),
+            ("music/timer", Content.standard)
         ]
         var out = "panel                    h      room   content   slack"
         for (name, content) in rows {
@@ -1103,6 +1127,13 @@ final class IslandModel: ObservableObject {
     // 速记草稿
     @Published var scratchpad: String = StashStore.shared.scratchpad
 
+    /// 速记文本的可见行数（按 78 字一行估算折行，至少 1 行）：面板高度跟着它走
+    var scratchpadLines: Int {
+        guard !scratchpad.isEmpty else { return 1 }
+        return scratchpad.split(separator: "\n", omittingEmptySubsequences: false)
+            .reduce(0) { $0 + max(1, Int(ceil(Double($1.count) / 78.0))) }
+    }
+
     // 摄像头镜子
     @Published var cameraMirrorOpen = false
     @Published var cameraDenied = false
@@ -1547,12 +1578,17 @@ final class IslandModel: ObservableObject {
                 case .files:
                     h = PanelMetrics.height(PanelMetrics.Content.files)      // 340
                 case .todo:
-                    h = PanelMetrics.height(PanelMetrics.Content.todo)       // 360
+                    // 行数少的时候面板跟着收，别让空着的地方留一大块死黑
+                    h = PanelMetrics.height(PanelMetrics.Content.todo(
+                        rows: min(todos.count, 8),
+                        hasFooterButton: todos.contains(where: { $0.done })))
                 case .notes:
-                    h = PanelMetrics.height(PanelMetrics.Content.notes)      // 360
+                    h = PanelMetrics.height(PanelMetrics.Content.notes(lines: scratchpadLines))
                 case .home:
                     h = PanelMetrics.homeHeight                              // 276，底边贴住第二排
-                case .music, .timer, .clipboard:
+                case .clipboard:
+                    h = PanelMetrics.height(PanelMetrics.Content.clipboard(rows: clipboardItems.count))
+                case .music, .timer:
                     h = PanelMetrics.height(PanelMetrics.Content.standard)   // 192
                 }
             }
