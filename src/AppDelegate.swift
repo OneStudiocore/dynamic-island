@@ -377,6 +377,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        // 自检用：打开设置并把搜索词填好，核对「千问找设置」这条链路
+        // 自检：直接落在某一页 / 跑一次 Kokoro 朗读
+        if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--settings-page=") }) {
+            let raw = String(arg.dropFirst("--settings-page=".count))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+                MainActor.assumeIsolated {
+                    self.settings.show()
+                    if let sec = SettingsSection(rawValue: raw) { SettingsState.shared.section = sec }
+                }
+            }
+        }
+        if CommandLine.arguments.contains("--kokoro-test") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) {
+                MainActor.assumeIsolated { KokoroService.shared.prepareIfNeeded() }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 9.0) {
+                MainActor.assumeIsolated {
+                    let ok = KokoroService.shared.speak("你好，我是灵动岛。Kokoro 已经内置好了。")
+                    FileHandle.standardError.write(Data("[KOKORO] speak=\(ok) phase=\(KokoroService.shared.phase.rawValue)\n".utf8))
+                }
+            }
+        }
+
+        // 自动朗读会用到 Kokoro：开机把它热起来（没装时什么都不做）
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+            MainActor.assumeIsolated { KokoroService.shared.prepareIfNeeded() }
+        }
+
+        if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--settings-search=") }) {
+            let q = String(arg.dropFirst("--settings-search=".count))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {
+                MainActor.assumeIsolated {
+                    self.settings.show()
+                    SettingsSearchCenter.shared.update(q)
+                    if CommandLine.arguments.contains("--settings-search-focus") {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) {
+                            MainActor.assumeIsolated {
+                                if let hit = SettingsSearchCenter.shared.hits.first {
+                                    SettingsSearchCenter.shared.focus(hit)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 自检用：从镜像直接拉一个 CoreML 仓库，核对下载速度与进度
         if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--ane-install=") }) {
             let repo = String(arg.dropFirst("--ane-install=".count))
@@ -465,7 +512,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--welcome-page=") }),
                        let n = Int(arg.dropFirst("--welcome-page=".count)) {
                         WelcomeModel.shared.stage = .guide
-                        WelcomeModel.shared.page = min(6, max(0, n))
+                        WelcomeModel.shared.page = min(9, max(0, n))
                     }
                     if CommandLine.arguments.contains("--welcome-finale") {
                         WelcomeModel.shared.stage = .finale

@@ -71,6 +71,14 @@ final class SpeechService: NSObject, ObservableObject {
         let text = SpeechService.plain(raw)
         guard !text.isEmpty else { return }
         stop()
+        // Kokoro 装好了就优先用它，音色比系统嗓音自然；用不了再退回系统嗓音
+        let kokoro = KokoroService.shared
+        if kokoro.enabled, kokoro.isReady,
+           kokoro.speak(text, completion: { [weak self] in self?.speaking = false }) {
+            current = text
+            speaking = true
+            return
+        }
         current = text
 
         let utter = AVSpeechUtterance(string: text)
@@ -88,6 +96,7 @@ final class SpeechService: NSObject, ObservableObject {
     }
 
     func stop() {
+        KokoroService.shared.stop()
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
         speaking = false
         current = ""

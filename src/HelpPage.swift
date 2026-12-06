@@ -132,15 +132,12 @@ final class HelpCenter: ObservableObject {
             return
         }
 
-        // 规则先兜一层：明显的故障描述直接进排障流程，别让 1.5B 去猜功能位置
-        let byRule = HelpIntent.looksLikeTrouble(q)
-        var prompt = q
-        if byRule {
-            status = L("先做一次体检…")
-            await refreshChecks()
-            prompt = diagnosticContext(for: q)
-            status = L("对照源码排查中…")
-        }
+        // 这一页只干排障：先体检，再把结果和源码片段交给模型给修法
+        let byRule = true
+        status = L("先做一次体检…")
+        await refreshChecks()
+        let prompt = diagnosticContext(for: q)
+        status = L("对照源码排查中…")
 
         var history: [ChatMessage] = [ChatMessage("system", byRule ? diagnoseSystem : guideSystem)]
         for b in messages.dropLast().suffix(6) where b.role != "note" && !b.thinking {
@@ -527,7 +524,7 @@ struct HelpPage: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Text(L("排查与帮助"))
+            Text(L("排障"))
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(.white.opacity(0.9))
             Spacer()
@@ -589,8 +586,6 @@ struct HelpPage: View {
 
     private var chatCard: some View {
         VStack(spacing: 0) {
-            inputRow
-            Divider().overlay(Color.white.opacity(0.07))
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 10) {
@@ -614,9 +609,16 @@ struct HelpPage: View {
                         withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(last.id, anchor: .bottom) }
                     }
                 }
+                .onChange(of: center.busy) { _, _ in
+                    if let last = center.messages.last {
+                        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(last.id, anchor: .bottom) }
+                    }
+                }
             }
+            Divider().overlay(Color.white.opacity(0.07))
+            inputRow
         }
-        .frame(maxHeight: .infinity)
+        .frame(height: 468)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.035)))
     }
 
@@ -626,18 +628,18 @@ struct HelpPage: View {
                 Image(systemName: "sparkles")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.white.opacity(0.4))
-                Text(L("问功能在哪，或者说说哪里不对劲"))
+                Text(L("哪里不对劲，直接说"))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.white.opacity(0.75))
             }
-            Text(L("会自动判断：找功能直接带你跳到那一页，报故障就先体检、再对照源码给修法。"))
+            Text(L("先说现象，再给修法：会先跑一遍体检，再对照当前源码找出最可能的原因，给出可以照着做的几步。"))
                 .font(.system(size: 10.5))
                 .foregroundColor(.white.opacity(0.42))
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(alignment: .leading, spacing: 6) {
-                ForEach([L("桌宠大小在哪调？"), L("怎么关掉自动更新？"),
-                         L("展开面板后鼠标移动会卡一下")], id: \.self) { q in
+                ForEach([L("展开面板后鼠标移动会卡一下"), L("岛收不起来，一直悬在顶上"),
+                         L("朗读没声音")], id: \.self) { q in
                     Button {
                         Task { send(q) }
                     } label: {
@@ -672,7 +674,7 @@ struct HelpPage: View {
                 .frame(height: 30)
                 .overlay(alignment: .leading) {
                     if center.draft.isEmpty {
-                        Text(L("比如：透明度在哪里改？"))
+                        Text(L("说说哪里不对劲，比如：点开设置就闪退"))
                             .font(.system(size: 12))
                             .foregroundColor(.white.opacity(0.25))
                             .padding(.leading, 12)

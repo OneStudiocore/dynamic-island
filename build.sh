@@ -12,6 +12,9 @@ mkdir -p "$APP_DIR/Contents/Resources"
 
 cp src/Info.plist "$APP_DIR/Contents/Info.plist"
 
+# Kokoro 朗读 worker：App 首次使用时会拷到 Application Support 里跑
+cp src/Services/tts_worker.py "$APP_DIR/Contents/Resources/tts_worker.py"
+
 # 二进制素材是可选的：仓库里没带壁纸和位图 logo 时，跳过拷贝也能编出可用 App
 if [ -f assets/preview-wallpaper.png ]; then
   cp assets/preview-wallpaper.png "$APP_DIR/Contents/Resources/preview-wallpaper.png"

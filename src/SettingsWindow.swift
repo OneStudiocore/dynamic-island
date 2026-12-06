@@ -98,7 +98,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .cloudAI: return L("云端 AI")
         case .enhance: return L("AI 增强")
         case .storage: return L("笔记与暂存")
-        case .help: return L("排查与帮助")
+        case .help: return L("排障")
         case .about: return L("检查更新")
         }
     }
@@ -148,6 +148,7 @@ struct SettingsView: View {
 
     @ObservedObject private var state = SettingsState.shared
     @ObservedObject private var hover = HoverState.shared
+    @FocusState private var searchFocused: Bool
 
     private var section: SettingsSection {
         get { state.section }
@@ -159,19 +160,101 @@ struct SettingsView: View {
     var body: some View {
         GeometryReader { g in
             HStack(spacing: 0) {
-                sidebar
-                Divider().overlay(Color.white.opacity(0.08))
-                ScrollView(.vertical, showsIndicators: false) {
-                    content
-                        .frame(width: max(0, g.size.width - sidebarWidth - 45), alignment: .topLeading)
-                        .padding(22)
-                }
+                    sidebar
+                        .zIndex(20)
+                    Divider().overlay(Color.white.opacity(0.08))
+                    ScrollViewReader { proxy in
+                        ScrollView(.vertical, showsIndicators: false) {
+                            content
+                                .frame(width: max(0, g.size.width - sidebarWidth - 45), alignment: .topLeading)
+                                .padding(22)
+                                .id("page")
+                        }
+                        .onReceive(search.$jump) { jump in
+                            guard let jump else { return }
+                            state.section = jump.section
+                            // 等新页面布局完再滚，早了找不到锚点
+                            // 换页后内容要重建，滚早了锚点还不存在；分几次对齐
+                            let target = jump.anchor == "page" ? "page" : jump.anchor
+                            for delay in [0.16, 0.55, 1.1, 1.8] {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                                    if delay > 0.9 {
+                                        proxy.scrollTo(target, anchor: .top)
+                                    } else {
+                                        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                                            proxy.scrollTo(target, anchor: .top)
+                                        }
+                                    }
+                                }
+                            }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                                if search.highlight == jump.anchor {
+                                    withAnimation(.easeOut(duration: 0.5)) { search.highlight = nil }
+                                }
+                            }
+                            search.jump = nil
+                        }
+                    }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .environment(\.hoverBox, g.frame(in: .global))
             .background(Tokens.S.sunken)
             .preferredColorScheme(.dark)
         }
+        .onAppear { search.probeModel() }
+    }
+
+    // MARK: 顶部设置搜索（千问 2.5 · 0.5B 兜底关键词）
+
+    @ObservedObject private var search = SettingsSearchCenter.shared
+
+    private var settingsSearchBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(.white.opacity(0.4))
+
+            TextField(L("搜设置"),
+                      text: Binding(get: { search.query },
+                                    set: { search.update($0) }))
+                .textFieldStyle(.plain)
+                .font(.system(size: 11.5))
+                .foregroundColor(.white.opacity(0.88))
+                .focused($searchFocused)
+
+            if search.thinking {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.7)
+                    .frame(width: 14, height: 14)
+            } else if !search.query.isEmpty {
+                Button {
+                    search.update("")
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundColor(.white.opacity(0.32))
+                }
+                .buttonStyle(.plain)
+            }
+
+            Image(systemName: "sparkle.magnifyingglass")
+                .font(.system(size: 9))
+                .foregroundColor(.white.opacity(search.modelReady ? 0.55 : 0.18))
+                .help(search.modelReady
+                      ? L("正在用本机 qwen2.5:0.5b 理解你的说法")
+                      : L("本机没连上千问 0.5B，先用关键词匹配"))
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 26)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color.white.opacity(0.06))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.06), lineWidth: 0.6)
+        )
     }
 
     private var sidebar: some View {
@@ -186,10 +269,106 @@ struct SettingsView: View {
             }
             .padding(.leading, 18)
             .padding(.top, 26)
-            .padding(.bottom, 16)
+            .padding(.bottom, 12)
 
-            ForEach(SettingsSection.allCases) { sec in
-                let key = "sec-" + sec.rawValue
+            // 搜索框：贴在「灵动岛」标题下面，宽度跟侧栏齐平
+            settingsSearchBar
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
+
+            if searching { searchResults } else { sectionList }
+
+            Spacer()
+
+            Button(action: onClose) {
+                Text(L("关闭"))
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.4))
+                    .padding(.horizontal, 4)
+            }
+            .buttonStyle(.plain)
+            .hoverBoost("sec-close", scale: 1.08, lift: 0, glow: 0.16)
+            .padding(18)
+        }
+        .frame(width: sidebarWidth)
+        .background(Color.white.opacity(0.02))
+    }
+
+    /// 输入框里有字：整个菜单列让位给搜索结果
+    private var searching: Bool {
+        !search.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var searchResults: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 5) {
+                Text(search.thinking ? L("千问在找…")
+                     : (search.approximate ? L("没直接命中 · 相近 \(search.hits.count) 项")
+                                           : L("找到 \(search.hits.count) 项")))
+                    .font(.system(size: 9))
+                    .foregroundColor(.white.opacity(0.3))
+                Spacer()
+                if search.usedModel {
+                    Text(L("千问 2.5 · 0.5B"))
+                        .font(.system(size: 8))
+                        .foregroundColor(Color(red: 0.6, green: 0.84, blue: 1).opacity(0.55))
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 4)
+
+            if search.hits.isEmpty {
+                Text(search.thinking ? L("等一下…") : L("没找到，换个说法试试"))
+                    .font(.system(size: 10))
+                    .foregroundColor(.white.opacity(0.32))
+                    .padding(.horizontal, 12)
+                    .padding(.top, 4)
+            }
+
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(search.hits) { e in
+                        let key = "srch-" + e.id
+                        let hot = hover.key == key
+                        Button { search.focus(e) } label: {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: e.section.symbol)
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .frame(width: 13, height: 13)
+                                    .foregroundColor(.white.opacity(hot ? 0.85 : 0.38))
+                                    .padding(.top, 1)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(e.title)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundColor(.white.opacity(0.9))
+                                        .lineLimit(1)
+                                    Text(e.section.title)
+                                        .font(.system(size: 8.5))
+                                        .foregroundColor(.white.opacity(0.3))
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 2)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: Tokens.R.chip)
+                                .fill(Color.white.opacity(hot ? 0.07 : 0)))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                        .hoverBoost(key, scale: 1, lift: 0, glow: 0)
+                        .padding(.horizontal, 8)
+                    }
+                }
+            }
+        }
+        .padding(.bottom, 4)
+    }
+
+    private var sectionList: some View {
+        ForEach(SettingsSection.allCases) { sec in
+            let key = "sec-" + sec.rawValue
                 let hot = hover.key == key
                 let on = state.section == sec
                 Button { state.section = sec } label: {
@@ -224,22 +403,7 @@ struct SettingsView: View {
                 .hoverBoost(key, scale: 1, lift: 0, glow: 0)
                 .animation(.spring(response: 0.24, dampingFraction: 0.66), value: hot)
                 .padding(.horizontal, 10)
-            }
-
-            Spacer()
-
-            Button(action: onClose) {
-                Text(L("关闭"))
-                    .font(.system(size: 11))
-                    .foregroundColor(.white.opacity(0.4))
-                    .padding(.horizontal, 4)
-            }
-            .buttonStyle(.plain)
-            .hoverBoost("sec-close", scale: 1.08, lift: 0, glow: 0.16)
-            .padding(18)
         }
-        .frame(width: sidebarWidth)
-        .background(Color.white.opacity(0.02))
     }
 
     @ViewBuilder
@@ -266,10 +430,12 @@ struct SettingsView: View {
 
 struct SettingsCard<Content: View>: View {
     var title: String?
+    /// 搜索命中后要滚到的锚点
+    var anchor: String?
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let card = VStack(alignment: .leading, spacing: 10) {
             if let title {
                 Text(title)
                     .font(.system(size: 10.5, weight: .semibold))
@@ -283,6 +449,12 @@ struct SettingsCard<Content: View>: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Color.white.opacity(0.035))
         )
+
+        if let anchor {
+            card.settingsAnchor(anchor)
+        } else {
+            card
+        }
     }
 }
 
@@ -393,23 +565,21 @@ struct TuningPage: View {
     @ObservedObject var model: IslandModel
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                accentCard
-                lightCard
-                motionCard
-                windowCard
-                clipPomoCard
-                soundUnitCard
-            }
-            .padding(16)
+        // 滚动交给设置窗外面那一层，锚点才滚得到
+        VStack(alignment: .leading, spacing: 12) {
+            accentCard
+            lightCard
+            motionCard
+            windowCard
+            clipPomoCard
+            soundUnitCard
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(16)
     }
 
     // MARK: 强调色
     private var accentCard: some View {
-        SettingsCard(title: L("强调色")) {
+        SettingsCard(title: L("强调色"), anchor: "t.accent") {
             HStack(spacing: 9) {
                 accentDot(index: 0, color: model.accent)
                 ForEach(Array(IslandModel.accentPresets.enumerated()), id: \.offset) { idx, color in
@@ -431,7 +601,7 @@ struct TuningPage: View {
 
     // MARK: 玻璃与光影
     private var lightCard: some View {
-        SettingsCard(title: L("玻璃与光影")) {
+        SettingsCard(title: L("玻璃与光影"), anchor: "t.glass") {
             VStack(spacing: 12) {
                 SliderRow(label: L("阴影强度"), value: model.shadowStrength, range: 0...1, format: "%.2f") {
                     model.shadowStrength = $0
@@ -451,7 +621,7 @@ struct TuningPage: View {
 
     // MARK: 动效与字号
     private var motionCard: some View {
-        SettingsCard(title: L("动效与字号")) {
+        SettingsCard(title: L("动效与字号"), anchor: "t.motion") {
             VStack(spacing: 12) {
                 SliderRow(label: L("动画速度"), value: model.animationSpeed, range: 0.5...1.5, format: "%.2f×") {
                     model.animationSpeed = $0
@@ -472,7 +642,7 @@ struct TuningPage: View {
 
     // MARK: 悬停与窗口
     private var windowCard: some View {
-        SettingsCard(title: L("悬停与窗口")) {
+        SettingsCard(title: L("悬停与窗口"), anchor: "t.window") {
             VStack(spacing: 12) {
                 ToggleRow(label: L("显示菜单栏图标"), isOn: model.showMenuBarIcon) {
                     model.showMenuBarIcon = $0
@@ -492,7 +662,7 @@ struct TuningPage: View {
 
     // MARK: 剪贴板与番茄钟
     private var clipPomoCard: some View {
-        SettingsCard(title: L("剪贴板与番茄钟")) {
+        SettingsCard(title: L("剪贴板与番茄钟"), anchor: "t.clip") {
             VStack(spacing: 12) {
                 SliderRow(label: L("剪贴板历史条数"),
                           value: Double(model.clipboardMaxCount), range: 3...20, format: "%.0f " + L("条")) {
@@ -515,7 +685,7 @@ struct TuningPage: View {
 
     // MARK: 提示音与单位
     private var soundUnitCard: some View {
-        SettingsCard(title: L("提示音与单位")) {
+        SettingsCard(title: L("提示音与单位"), anchor: "t.sound") {
             VStack(spacing: 12) {
                 ToggleRow(label: L("计时结束播放提示音"), isOn: model.timerSoundEnabled) {
                     model.timerSoundEnabled = $0
@@ -567,7 +737,7 @@ struct GeneralPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SettingsCard(title: L("启动")) {
+            SettingsCard(title: L("启动"), anchor: "g.start") {
                 ToggleRow(label: L("开机自动启动"),
                           hint: L("登录 Mac 时自动打开灵动岛，不用每次手动开"),
                           isOn: model.launchAtLogin) { on in
@@ -575,7 +745,7 @@ struct GeneralPage: View {
                 }
             }
 
-            SettingsCard(title: L("备份与恢复")) {
+            SettingsCard(title: L("备份与恢复"), anchor: "g.backup") {
                 HStack(spacing: 8) {
                     Button {
                         model.exportSettingsFile()
@@ -607,7 +777,7 @@ struct GeneralPage: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            SettingsCard(title: L("全局快捷键")) {
+            SettingsCard(title: L("全局快捷键"), anchor: "g.hotkey") {
                 ToggleRow(label: L("启用全局快捷键"),
                           hint: L("在任何 App 里按一下，都能唤起或收起灵动岛"),
                           isOn: model.hotKeyEnabled) { on in
@@ -644,7 +814,7 @@ struct GeneralPage: View {
                 .opacity(model.hotKeyEnabled ? 1 : 0.4)
             }
 
-            SettingsCard(title: L("专注模式")) {
+            SettingsCard(title: L("专注模式"), anchor: "g.focus") {
                 ToggleRow(label: L("全屏 App 时自动隐藏"),
                           hint: L("看视频、演示或全屏工作时，灵动岛自动淡出，不挡内容"),
                           isOn: model.hideOnFullScreen) { on in
@@ -679,7 +849,7 @@ struct GeneralPage: View {
                 .disabled(!model.dndScheduleEnabled)
             }
 
-            SettingsCard(title: L("提示 HUD")) {
+            SettingsCard(title: L("提示 HUD"), anchor: "g.hud") {
                 ToggleRow(label: L("音量提示"), hint: L("调整音量时在顶部弹出"),
                           isOn: model.showVolumeHUD) { on in
                     model.showVolumeHUD = on; model.saveSettings() }
@@ -695,7 +865,7 @@ struct GeneralPage: View {
                     model.hudDuration = v; model.saveSettings() }
             }
 
-            SettingsCard(title: L("实时活动")) {
+            SettingsCard(title: L("实时活动"), anchor: "g.live") {
                 ToggleRow(label: L("电源状态"),
                           hint: LiveActivityCenter.hasBattery
                               ? L("插上电源、充满、电量低于 20% 时在顶部提示")
@@ -714,7 +884,7 @@ struct GeneralPage: View {
                     model.liveMicOn = on; model.saveSettings() }
             }
 
-            SettingsCard(title: L("扩展")) {
+            SettingsCard(title: L("扩展"), anchor: "g.ext") {
                 ToggleRow(label: L("启用扩展"),
                           hint: L("本地 JS 小脚本，定时跑一次，能在岛上弹提示"),
                           isOn: model.extensionsOn) { on in
@@ -768,7 +938,7 @@ struct GeneralPage: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            SettingsCard(title: L("健康提醒")) {
+            SettingsCard(title: L("健康提醒"), anchor: "g.health") {
                 ToggleRow(label: L("喝水提醒"), hint: L("每隔一段时间提醒你喝水"),
                           isOn: model.waterReminderOn) { on in
                     model.setWaterReminder(on: on) }
@@ -787,7 +957,7 @@ struct GeneralPage: View {
                 .opacity(model.sedentaryReminderOn ? 1 : 0.4)
             }
 
-            SettingsCard(title: L("顶部形态")) {
+            SettingsCard(title: L("顶部形态"), anchor: "g.notch") {
                 ToggleRow(label: L("改为刘海"),
                           hint: L("打开：按刘海适配，内容向下多让一行半；关闭：按灵动岛适配，让一行"),
                           isOn: model.forceNotchMode) { on in
@@ -835,7 +1005,7 @@ struct AppearancePage: View {
         VStack(alignment: .leading, spacing: 14) {
             preview
 
-            SettingsCard(title: L("尺寸")) {
+            SettingsCard(title: L("尺寸"), anchor: "a.size") {
                 SliderRow(label: L("面板宽度"), hint: L("基准宽度，启动台 +156、AI +116 在此基础上加宽"),
                           value: model.panelWidth, range: 340...560, format: "%.0f pt") { v in
                     model.panelWidth = v
@@ -851,7 +1021,7 @@ struct AppearancePage: View {
                     model.cornerRadius = v
                     model.saveSettings()
                 }
-            SettingsCard(title: L("液态玻璃")) {
+            SettingsCard(title: L("液态玻璃"), anchor: "a.glass") {
                 SliderRow(label: L("玻璃浓度"), hint: L("官方 glassEffect 的 tint：越大越压暗、越像深色玻璃；越小越清透"),
                           value: model.glassStrength, range: 0.0...0.8, format: "%.2f") { v in
                     model.glassStrength = v
@@ -859,7 +1029,7 @@ struct AppearancePage: View {
                 }
             }
 
-            SettingsCard(title: L("收起态（非展开）")) {
+            SettingsCard(title: L("收起态（非展开）"), anchor: "a.collapsed") {
                 SliderRow(label: L("距屏幕顶部"), hint: L("小胶囊离屏幕上沿的距离"),
                           value: model.compactTopInset, range: 0...24, format: "%.0f pt") { v in
                     model.compactTopInset = v
@@ -917,7 +1087,7 @@ struct AppearancePage: View {
                 .buttonStyle(.plain)
             }
 
-            SettingsCard(title: L("形态")) {
+            SettingsCard(title: L("形态"), anchor: "a.form") {
                 SettingRow(label: L("贴顶悬浮"), hint: L("四角全圆，不做仿刘海")) { EmptyView() }
                 SettingRow(label: L("展开上半死黑"), hint: L("下半根据玻璃浓度渐变")) { EmptyView() }
             }
@@ -1045,7 +1215,7 @@ struct TabsPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SettingsCard(title: L("显示哪些页签")) {
+            SettingsCard(title: L("显示哪些页签"), anchor: "tabs.list") {
                 ForEach(IslandPanel.allCases) { p in
                     let key = "tabs-" + p.rawValue
                     let hot = hover.key == key
@@ -1096,7 +1266,7 @@ struct ToolbarPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SettingsCard(title: L("第一行保留几个页签")) {
+            SettingsCard(title: L("第一行保留几个页签"), anchor: "tb.count") {
                 Text(L("第一行是常用功能的页签，右边固定相机、设置与收起；更次要的功能都在主页小组件里。"))
                     .font(.system(size: 11))
                     .foregroundColor(.white.opacity(0.45))
@@ -1135,7 +1305,7 @@ struct ToolbarPage: View {
                     .foregroundColor(.white.opacity(0.35))
             }
 
-            SettingsCard(title: L("顶部元素")) {
+            SettingsCard(title: L("顶部元素"), anchor: "tb.date") {
                 ToggleRow(label: L("显示日期"),
                           hint: L("右对齐的小字日期，关掉后第一行只剩图标"),
                           isOn: model.showHeaderDate) { v in
@@ -1144,7 +1314,7 @@ struct ToolbarPage: View {
                 }
             }
 
-            SettingsCard(title: L("右侧固定项")) {
+            SettingsCard(title: L("右侧固定项"), anchor: "tb.pins") {
                 HStack(spacing: 10) {
                     Image(systemName: "gearshape")
                         .foregroundColor(.white.opacity(0.45))
@@ -1190,13 +1360,13 @@ struct WidgetsPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SettingsCard(title: L("主页组件")) {
+            SettingsCard(title: L("主页组件"), anchor: "w.grid") {
                 Text(L("主页固定展示：天气、番茄钟、快速笔记、CPU/内存/磁盘、四个常用 App 入口。"))
                     .font(.system(size: 11))
                     .foregroundColor(.white.opacity(0.45))
             }
 
-            SettingsCard(title: L("卡片里显示几条")) {
+            SettingsCard(title: L("卡片里显示几条"), anchor: "w.count") {
                 Text(L("卡片高度是固定的，条数调多会挤，1–4 条之间比较稳。"))
                     .font(.system(size: 11))
                     .foregroundColor(.white.opacity(0.45))
@@ -1206,7 +1376,7 @@ struct WidgetsPage: View {
                 countRow(L("文件暂存"), value: model.fileVisibleCount) { model.fileVisibleCount = $0 }
             }
 
-            SettingsCard(title: L("天气")) {
+            SettingsCard(title: L("天气"), anchor: "w.weather") {
                 HStack(spacing: 10) {
                     TextField(L("城市名（仅显示用）"), text: Binding(
                         get: { model.weatherCity }, set: { model.weatherCity = $0 }
@@ -1257,7 +1427,7 @@ struct AIPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SettingsCard(title: L("本机后端")) {
+            SettingsCard(title: L("本机后端"), anchor: "ai.backend") {
                 SettingRow(label: L("接口地址"), hint: L("Ollama 默认 http://127.0.0.1:11434")) {
                     TextField("http://127.0.0.1:11434", text: Binding(
                         get: { model.llamaEndpoint }, set: { model.llamaEndpoint = $0 }
@@ -1287,7 +1457,7 @@ struct AIPage: View {
 
             ANEAccelCard(model: model)
 
-            SettingsCard(title: L("生成参数")) {
+            SettingsCard(title: L("生成参数"), anchor: "ai.params") {
                 SliderRow(label: L("上下文长度 num_ctx"),
                           hint: L("太长会让思考型模型首字变慢"),
                           value: Double(model.aiNumCtx), range: 2048...16384, format: "%.0f") { v in
@@ -1302,7 +1472,7 @@ struct AIPage: View {
                 }
             }
 
-            SettingsCard(title: L("快捷指令")) {
+            SettingsCard(title: L("快捷指令"), anchor: "ai.quick") {
                 ToggleRow(label: L("在空白对话里显示"),
                           hint: L("对话为空时，AI 面板底部出现前三条指令，点一下直接发送"),
                           isOn: model.showQuickPrompts) { v in
@@ -1362,7 +1532,7 @@ struct ANEAccelCard: View {
     }
 
     var body: some View {
-        SettingsCard(title: L("神经网络引擎加速")) {
+        SettingsCard(title: L("神经网络引擎加速"), anchor: "ai.ane") {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(L("让本地模型改用 Apple 神经引擎跑"))
@@ -1646,10 +1816,9 @@ struct CloudAIPage: View {
     private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
                 // 聊天来源
-                SettingsCard(title: L("聊天用哪个")) {
+                SettingsCard(title: L("聊天用哪个"), anchor: "c.route") {
                     sourceRow(title: L("本地 llama（Ollama）"),
                               isSelected: !model.usingCloudChat) { model.setActiveCloud(nil) }
                     ForEach(model.cloudProviders) { p in
@@ -1662,7 +1831,7 @@ struct CloudAIPage: View {
 
                 // 模型下载进度：向导里点了下载，关掉向导也能在这里看百分比
                 if !pull.model.isEmpty {
-                    SettingsCard(title: L("模型下载")) {
+                    SettingsCard(title: L("模型下载"), anchor: "c.download") {
                         VStack(alignment: .leading, spacing: 7) {
                             HStack(spacing: 8) {
                                 Text(pull.model)
@@ -1700,7 +1869,7 @@ struct CloudAIPage: View {
                 }
 
                 // 一键添加预设
-                SettingsCard(title: L("添加服务商（主流厂商，一键添加）")) {
+                SettingsCard(title: L("添加服务商（主流厂商，一键添加）"), anchor: "c.provider") {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
                         ForEach(CloudPresets.all) { preset in
                             let added = model.cloudProviders.contains { $0.presetId == preset.id }
@@ -1778,10 +1947,8 @@ struct CloudAIPage: View {
                         CloudProviderCard(model: model, provider: p)
                     }
                 }
-            }
-            .padding(16)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(16)
     }
 
     private func sourceRow(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
@@ -2157,14 +2324,14 @@ struct StoragePage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SettingsCard(title: L("笔记")) {
+            SettingsCard(title: L("笔记"), anchor: "s.notes") {
                 SettingRow(label: "已保存 \(model.notes.count) 条", hint: L("存在 Application Support/DynamicIsland/notes.json")) {
                     Button(L("清空笔记")) { StashStore.shared.clearNotes(); model.notes = [] }
                         .font(.system(size: 11))
                 }
             }
 
-            SettingsCard(title: L("文件暂存")) {
+            SettingsCard(title: L("文件暂存"), anchor: "s.stash") {
                 SettingRow(label: "已暂存 \(model.stashedFiles.count) 项",
                            hint: L("拖到岛上的文件会被记住，随时拖出")) {
                     Button(L("清空暂存")) { model.clearStashed() }

@@ -46,6 +46,8 @@ final class WelcomeModel: ObservableObject {
     @Published var showDone = false
     /// 没装 Ollama 就点「继续」时的提示
     @Published var skipOllamaWarning = false
+    /// 条款页：勾了同意才能继续
+    @Published var termsAgreed = false
 }
 
 // MARK: - 浅色规范（沿用设置助理的语言：浅灰画布、白卡、细描边、蓝作为唯一选中色）
@@ -59,7 +61,7 @@ private enum WP {
     static let tertiary   = Color.black.opacity(0.34)
     static let hairline   = Color.black.opacity(0.075)
     static let blue       = Color(red: 0.0, green: 0.45, blue: 0.90)
-    static let totalSteps = 7
+    static let totalSteps = 10
 }
 
 // MARK: - 世界数据：国家和地区 / 语言（全部取自系统 Locale，名称按中文）
@@ -173,7 +175,10 @@ struct WelcomeView: View {
         case 3: pageHeader
         case 4: pagePet
         case 5: pageModel
-        default: pageKeys
+        case 6: pageComfy
+        case 7: pageHelpers
+        case 8: pageKeys
+        default: pageTerms
         }
     }
 
@@ -782,7 +787,478 @@ struct WelcomeView: View {
         .focusable(false)
     }
 
-    // MARK: - 7 快捷键
+    // MARK: - 7 出图（ComfyUI + 图像模型）
+
+    @ObservedObject private var comfy = ComfySetup.shared
+    @ObservedObject private var imodels = ImageModelStore.shared
+
+    private var pageComfy: some View {
+        pageShell(L("顺手把出图也装上")) {
+            VStack(spacing: 12) {
+                comfyCard
+
+                if comfy.canUseComfy {
+                    imageModelList
+                } else {
+                    Text(L("ComfyUI 就绪后，这里会列出可直接下载的图像模型；不装也不影响文字与朗读。"))
+                        .font(.system(size: 12))
+                        .foregroundColor(WP.body)
+                        .frame(width: 560, alignment: .leading)
+                        .padding(.horizontal, 2)
+                }
+            }
+        }
+        .onAppear { comfy.check() }
+    }
+
+    @ViewBuilder
+    private var comfyCard: some View {
+        switch comfy.phase {
+        case .checking:
+            plainCard(dot: WP.tertiary, title: L("正在检查本机的 ComfyUI"), subtitle: "")
+
+        case .found(let path, let running):
+            plainCard(dot: running ? Color(red: 0.20, green: 0.72, blue: 0.35) : Color(red: 0.95, green: 0.62, blue: 0.12),
+                      title: running ? L("ComfyUI 正在运行") : L("装了 ComfyUI，但没在跑"),
+                      subtitle: L("位置：") + path,
+                      trailing: running ? nil : AnyView(
+                        Button { comfy.startExisting() } label: {
+                            Text(L("启动"))
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundColor(WP.title)
+                                .padding(.horizontal, 18)
+                                .frame(height: 30)
+                                .background(Squircle(radius: 8).fill(Color.white))
+                                .overlay(Squircle(radius: 8).stroke(Color.black.opacity(0.14), lineWidth: 0.8))
+                        }
+                        .buttonStyle(SpringGlassStyle())
+                        .focusable(false)))
+
+        case .missing, .failed:
+            plainCard(dot: Color(red: 0.95, green: 0.62, blue: 0.12),
+                      title: L("未检测到 ComfyUI"),
+                      subtitle: comfyFailedText.isEmpty
+                        ? L("出图要靠它跑，会顺带把 Python 依赖装好")
+                        : comfyFailedText,
+                      trailing: AnyView(
+                        Button { comfy.install() } label: {
+                            Text(L("下载") + " · " + L("约 1.2 GB"))
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 18)
+                                .frame(height: 32)
+                                .background(Capsule().fill(WP.blue))
+                        }
+                        .buttonStyle(SpringGlassStyle())
+                        .focusable(false)))
+
+        case .preparing, .downloading, .unpacking, .deps, .launching, .done:
+            comfyProgressCard
+        }
+    }
+
+    private var comfyFailedText: String {
+        if case .failed(let why) = comfy.phase { return why }
+        return ""
+    }
+
+    private var comfyProgressCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 12) {
+                comfyBadge
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(comfyTitle)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(WP.title)
+                    Text(comfySubtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(WP.body)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Text("\(Int(comfy.progress * 100))%")
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .foregroundColor(WP.body)
+            }
+
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.black.opacity(0.09))
+                    Capsule().fill(WP.blue)
+                        .frame(width: max(2, g.size.width * CGFloat(comfy.progress)))
+                }
+            }
+            .frame(height: 5)
+            .animation(.linear(duration: 0.28), value: comfy.progress)
+            .padding(.top, 14)
+
+            HStack(spacing: 0) {
+                Text(comfy.etaText.isEmpty ? " " : comfy.etaText)
+                Spacer()
+                Text(comfy.speedText.isEmpty ? comfy.receivedText
+                        : comfy.receivedText + "  ·  " + comfy.speedText)
+            }
+            .font(.system(size: 11.5))
+            .foregroundColor(WP.tertiary)
+            .padding(.top, 8)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .frame(width: 560)
+        .background(Squircle(radius: 14).fill(WP.tile))
+        .overlay(Squircle(radius: 14).stroke(WP.hairline, lineWidth: 0.8))
+        .clipShape(Squircle(radius: 14))
+    }
+
+    private var comfyTitle: String {
+        switch comfy.phase {
+        case .preparing: return L("正在准备下载 ComfyUI")
+        case .downloading: return L("正在下载 ComfyUI")
+        case .unpacking: return L("正在解压 ComfyUI")
+        case .deps: return L("正在装 Python 依赖")
+        case .launching: return L("正在启动图像服务")
+        case .done: return L("ComfyUI 已就绪")
+        default: return "ComfyUI"
+        }
+    }
+
+    private var comfySubtitle: String {
+        switch comfy.phase {
+        case .preparing: return L("正在连接国内加速…")
+        case .downloading: return L("源码包，走 gh-proxy 加速")
+        case .unpacking: return L("展开到应用支持目录")
+        case .deps: return L("torch 与 ComfyUI 依赖，走清华 PyPI 镜像")
+        case .launching: return L("8188 端口，等它把模型列表读出来")
+        case .done:
+            if case .done(let p) = comfy.phase { return L("已安装到") + " " + p }
+            return ""
+        default: return ""
+        }
+    }
+
+    private var comfyBadge: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color(white: 0.94))
+            Image(systemName: "wand.and.stars")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundColor(Color.black.opacity(0.6))
+        }
+        .frame(width: 40, height: 40)
+    }
+
+    private func plainCard(dot: Color, title: String, subtitle: String, trailing: AnyView? = nil) -> some View {
+        HStack(spacing: 14) {
+            comfyBadge
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 7) {
+                    Circle().fill(dot).frame(width: 7, height: 7)
+                    Text(title)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(WP.title)
+                }
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundColor(WP.body)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            Spacer(minLength: 8)
+            if let trailing { trailing }
+        }
+        .padding(.horizontal, 16)
+        .frame(width: 560, height: 74)
+        .background(Squircle(radius: 14).fill(WP.tile))
+        .overlay(Squircle(radius: 14).stroke(WP.hairline, lineWidth: 0.8))
+        .clipShape(Squircle(radius: 14))
+    }
+
+    private var imageModelList: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Text(L("可下载的图像模型"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(WP.tertiary)
+                Spacer(minLength: 8)
+                Text(L("全部走国内镜像"))
+                    .font(.system(size: 11.5))
+                    .foregroundColor(WP.tertiary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 6)
+
+            ForEach(Array(ImageModelStore.catalog.enumerated()), id: \.element.id) { idx, item in
+                imageModelRow(item)
+                if idx < ImageModelStore.catalog.count - 1 {
+                    Rectangle().fill(WP.hairline).frame(height: 0.7).padding(.leading, 16)
+                }
+            }
+        }
+        .padding(.bottom, 6)
+        .frame(width: 560)
+        .background(Squircle(radius: 14).fill(WP.tile))
+        .overlay(Squircle(radius: 14).stroke(WP.hairline, lineWidth: 0.8))
+        .clipShape(Squircle(radius: 14))
+    }
+
+    @ViewBuilder
+    private func imageModelRow(_ item: ImageModelStore.Item) -> some View {
+        let st = imodels.state(item.id)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(WP.title)
+                Text(item.subtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(WP.body)
+                    .lineLimit(1)
+                Text(item.mirror)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundColor(WP.tertiary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+
+            switch st {
+            case .done:
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundColor(Color(red: 0.20, green: 0.72, blue: 0.35))
+                    Text(L("已就绪"))
+                        .font(.system(size: 11.5))
+                        .foregroundColor(WP.body)
+                }
+            case .working(let p, let eta, let speed, _):
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text("\(Int(p * 100))%")
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        .foregroundColor(WP.body)
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.black.opacity(0.09))
+                            Capsule().fill(WP.blue)
+                                .frame(width: max(2, g.size.width * CGFloat(p)))
+                        }
+                    }
+                    .frame(width: 108, height: 4)
+                    Text([eta, speed].filter { !$0.isEmpty }.joined(separator: "  ·  "))
+                        .font(.system(size: 10))
+                        .foregroundColor(WP.tertiary)
+                        .lineLimit(1)
+                }
+            case .failed(let why):
+                Button { imodels.download(item.id) } label: {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(L("重试"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(WP.blue)
+                        Text(why)
+                            .font(.system(size: 10))
+                            .foregroundColor(WP.tertiary)
+                            .lineLimit(1)
+                    }
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+            case .idle:
+                Button { imodels.download(item.id) } label: {
+                    HStack(spacing: 5) {
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text(L("下载"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(WP.blue)
+                            Text(ComfySetup.sizeText(item.bytes))
+                                .font(.system(size: 10))
+                                .foregroundColor(WP.tertiary)
+                        }
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(WP.blue)
+                    }
+                }
+                .buttonStyle(PressScaleStyle())
+                .focusable(false)
+                .disabled(comfy.isBusy)
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 66)
+    }
+
+    private var ollamaReady: Bool {
+        switch installer.phase {
+        case .found, .done: return true
+        default: return false
+        }
+    }
+
+    // MARK: - 8 两只轻量助手
+
+    private var pageHelpers: some View {
+        pageShell(L("再装上两只小助手")) {
+            VStack(spacing: 12) {
+                helperRow(name: "deepseek-r1:1.5b",
+                          title: "DeepSeek-R1 1.5B",
+                          note: L("排障时对着源码找原因、给修法"),
+                          size: L("约 1.1 GB"))
+                helperRow(name: "qwen2.5:0.5b",
+                          title: "Qwen2.5 0.5B",
+                          note: L("设置里搜东西、听懂你的说法"),
+                          size: L("约 400 MB"))
+
+                Text(L("都装在 Ollama 里，只占一点内存；不装也能用，只是搜设置和排障会笨一些。"))
+                    .font(.system(size: 12))
+                    .foregroundColor(WP.body)
+                    .frame(width: 560, alignment: .leading)
+                    .padding(.horizontal, 2)
+            }
+        }
+    }
+
+    private func helperRow(name: String, title: String, note: String, size: String) -> some View {
+        let installed = !ComfySetup.simulatingEmpty && island.llamaModels.contains(name)
+        let running = pull.isRunning && pull.model == name
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(WP.title)
+                Text(note)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(WP.body)
+                Text(name)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundColor(WP.tertiary)
+            }
+            Spacer(minLength: 8)
+
+            if running {
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text("\(Int(pull.progress * 100))%")
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        .foregroundColor(WP.body)
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.black.opacity(0.09))
+                            Capsule().fill(WP.blue)
+                                .frame(width: max(2, g.size.width * CGFloat(pull.progress)))
+                        }
+                    }
+                    .frame(width: 108, height: 4)
+                    Text([pull.etaText, pull.speedText].filter { !$0.isEmpty }.joined(separator: "  ·  "))
+                        .font(.system(size: 10))
+                        .foregroundColor(WP.tertiary)
+                        .lineLimit(1)
+                }
+            } else if installed {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundColor(Color(red: 0.20, green: 0.72, blue: 0.35))
+                    Text(L("已就绪"))
+                        .font(.system(size: 11.5))
+                        .foregroundColor(WP.body)
+                }
+            } else {
+                Button { pull.pull(name) } label: {
+                    HStack(spacing: 5) {
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text(L("下载"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(WP.blue)
+                            Text(size)
+                                .font(.system(size: 10))
+                                .foregroundColor(WP.tertiary)
+                        }
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(WP.blue)
+                    }
+                }
+                .buttonStyle(PressScaleStyle())
+                .focusable(false)
+                .disabled(pull.isRunning || !ollamaReady)
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(width: 560, height: 72)
+        .background(Squircle(radius: 14).fill(WP.tile))
+        .overlay(Squircle(radius: 14).stroke(WP.hairline, lineWidth: 0.8))
+        .clipShape(Squircle(radius: 14))
+    }
+
+    // MARK: - 10 使用声明与许可条款
+
+    private var pageTerms: some View {
+        pageShell(L("使用声明与许可条款")) {
+            VStack(spacing: 12) {
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(Array(Self.terms.enumerated()), id: \.offset) { _, section in
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(section.title)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundColor(WP.title)
+                                Text(section.body)
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(WP.body)
+                                    .lineSpacing(2.5)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .padding(16)
+                }
+                .frame(width: 560, height: 268)
+                .background(Squircle(radius: 14).fill(WP.tile))
+                .overlay(Squircle(radius: 14).stroke(WP.hairline, lineWidth: 0.8))
+                .clipShape(Squircle(radius: 14))
+
+                Button {
+                    model.termsAgreed.toggle()
+                } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: model.termsAgreed ? "checkmark.square.fill" : "square")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(model.termsAgreed ? WP.blue : WP.tertiary)
+                        Text(L("我已阅读并同意以上声明与条款"))
+                            .font(.system(size: 12.5))
+                            .foregroundColor(WP.title)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 4)
+                    .frame(width: 560)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+            }
+        }
+    }
+
+    /// 条款正文：段落写得实一点，别拿一句「本软件仅供参考」糊过去
+    static let terms: [(title: String, body: String)] = [
+        ("一、关于这份软件", "灵动岛是开源的 macOS 菜单栏/刘海增强工具，以 MIT 许可证发布。源码在 GitHub 上公开，你可以自由查看、修改、再分发；再分发时请保留原版权声明与许可证文本，并且不要暗示开发者为你改过的版本背书。"),
+        ("二、本地优先，数据在你手里", "默认情况下，文字对话、朗读（Kokoro-82M）、出图（ComfyUI）都在你的 Mac 本地完成，不会上传到任何服务器。只有当你主动选择云端 AI（如 DeepSeek、Kimi、通义等）时，这段对话才会发送给你自己配置的那家服务商，并按他们的隐私政策处理。我们不设账号、不做行为统计、不上报使用数据。"),
+        ("三、系统权限", "为了实现屏幕感知、语音听写、朗读、快捷键、待办提醒等功能，软件可能申请屏幕录制、麦克风、辅助功能、通知与文件访问权限。所有权限都可以在「系统设置 → 隐私与安全性」里随时撤销，撤销后相应功能会停用，其余功能不受影响。"),
+        ("四、第三方组件与模型", "软件内使用或调用了若干开源组件与模型：ComfyUI（GPL-3.0）、Ollama（MIT）、Kokoro-82M（Apache-2.0）、FLUX / Qwen-Image / Mage-Flow 等图像模型及其文本编码器、VAE（各模型自带许可，多数为非商业或需遵守额外条款）。向导里的下载链接指向第三方镜像（hf-mirror.com、ModelScope、gh-proxy），仅作加速，不改变原作者的许可。用于商业用途前，请自行核对该模型的许可证。"),
+        ("五、免责声明", "本软件按「现状」提供，不附带任何明示或默示担保，包括但不限于适销性、特定用途适用性与不侵权担保。AI 生成的内容可能不准确、过时或带有偏见，不构成医疗、法律、财务或安全方面的专业建议；涉及重要决定请咨询有资质的专业人士。因使用本软件导致的模型文件损坏、磁盘空间占用、系统卡顿、数据丢失、设备损坏或第三方索赔，开发者不承担责任。请自行做好备份。"),
+        ("六、使用限制", "你不得利用本软件从事违法活动，包括但不限于：制作或传播违法信息；侵犯他人著作权、商标权、肖像权与隐私；伪造他人身份或制作误导性的深度伪造内容；生成涉及未成年人的色情或不当内容；骚扰、诈骗、跟踪他人；绕过他人系统的安全机制；将软件用于任何违反当地法律与平台规则的用途。"),
+        ("七、你对生成内容负责", "你输入的提示词、参考图与最终生成结果由你负责。公开发布 AI 生成内容时，请遵守发布平台规则与所在地法律，必要时标注「AI 生成」。若内容涉及真实人物、品牌或受版权保护的作品，请先取得授权。"),
+        ("八、隐私与日志", "崩溃日志、运行日志只保存在本机（/tmp 与应用支持目录），不会自动上传；你可以在「排障」页手动复制或删除。卸载 App 并删除 ~/Library/Application Support/DynamicIsland 即可清除全部本地数据。"),
+        ("九、未成年人与监护", "未满 18 周岁的使用者应在监护人知情并同意的前提下使用；监护人对其使用行为与生成内容负责。软件不会主动收集年龄信息，也无法识别使用者年龄。"),
+        ("十、责任限制", "在法律允许的最大范围内，开发者对任何间接、附带、特殊或惩罚性损害（包括利润损失、数据丢失、业务中断）不承担责任；就本软件产生的全部责任，累计不超过你为它实际支付的金额（本软件免费，即为 0 元）。"),
+        ("十一、条款更新与终止", "条款会随版本更新而调整，更新后会在新版本的向导与本页展示。你若不同意更新后的条款，可以停止使用并卸载软件。开发者保留随时停止维护、调整功能或下架项目的权利。"),
+        ("十二、适用法律与争议解决", "本条款适用中华人民共和国法律（不含港澳台地区法律）。因本软件产生的争议，双方应先友好协商；协商不成的，提交开发者所在地有管辖权的人民法院解决。"),
+        ("十三、联系我们", "问题、漏洞与建议请提到 GitHub 仓库的 Issues（OneStudiocore/dynamic-island）。涉及安全问题的，请先在 Issue 里说明「安全」并避免公开可利用细节。")
+    ]
+
+    // MARK: - 9 快捷键
 
     private var pageKeys: some View {
         pageShell("记住这一个键") {
@@ -1035,7 +1511,7 @@ struct WelcomeView: View {
             Spacer()
 
             Button(action: advance) {
-                Text(L("继续"))
+                Text(model.page == 9 ? L("同意并继续") : L("继续"))
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(.white)
                     .padding(.horizontal, 27)
@@ -1053,6 +1529,8 @@ struct WelcomeView: View {
             }
             .buttonStyle(SpringGlassStyle())
             .focusable(false)
+            .disabled(model.page == 9 && !model.termsAgreed)
+            .opacity(model.page == 9 && !model.termsAgreed ? 0.45 : 1)
             .padding(.leading, 10)
         }
     }
@@ -1072,6 +1550,8 @@ struct WelcomeView: View {
     }
 
     private func advance() {
+        // 条款页：没勾同意就不往下走
+        if model.page == 9, !model.termsAgreed { return }
         // 模型页：没装 Ollama（也没在下载）就点继续，先提示 AI 会受限
         if model.page == 5, !isBusy {
             switch installer.phase {

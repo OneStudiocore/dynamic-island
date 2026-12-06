@@ -8,6 +8,7 @@ struct EnhancePage: View {
     @ObservedObject private var hub = MCPHub.shared
     @ObservedObject private var memory = MemoryStore.shared
     @ObservedObject private var speech = SpeechService.shared
+    @ObservedObject private var kokoro = KokoroService.shared
 
 
     private let accent = Color(red: 0.36, green: 0.66, blue: 1.0)
@@ -144,12 +145,56 @@ struct EnhancePage: View {
     // MARK: 语音
 
     private var speechCard: some View {
-        SettingsCard(title: "语音播报") {
+        SettingsCard(title: "语音播报", anchor: "ai.voice") {
             ToggleRow(label: "回复自动朗读",
-                      hint: "回复完直接用系统嗓音念出来；聊天栏右上角也有个喇叭可以随时点",
+                      hint: "回复完直接念出来；聊天栏右上角也有个喇叭可以随时点",
                       isOn: model.autoSpeak) { model.autoSpeak = $0 }
 
-            SettingRow(label: "嗓音") {
+            ToggleRow(label: "用 Kokoro-82M 朗读",
+                      hint: "内置的本机朗读引擎，声音比系统嗓音自然；没装好时会自动退回系统嗓音",
+                      isOn: kokoro.enabled) { on in
+                kokoro.enabled = on
+                if on { kokoro.prepareIfNeeded() }
+            }
+
+            if kokoro.enabled {
+                kokoroStatus
+                if kokoro.isReady {
+                    SettingRow(label: "声线") {
+                        Picker("", selection: Binding(get: { kokoro.voice },
+                                                      set: { kokoro.voice = $0 })) {
+                            ForEach(KokoroService.voices, id: \.id) { v in
+                                Text(v.name).tag(v.id)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(maxWidth: 200)
+                    }
+                    HStack(spacing: 10) {
+                        Text("语速")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(.white.opacity(0.85))
+                        Slider(value: Binding(get: { kokoro.speed },
+                                              set: { kokoro.speed = $0 }),
+                               in: 0.7...1.3)
+                            .tint(accent)
+                        Text(String(format: "%.2f×", kokoro.speed))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundColor(.white.opacity(0.4))
+                            .frame(width: 42, alignment: .trailing)
+                        ExtensionButton(title: kokoro.playing ? "停" : "试听") {
+                            if kokoro.playing {
+                                kokoro.stop()
+                            } else {
+                                _ = kokoro.speak("你好，我是灵动岛。以后我可以用 Kokoro 把回答念给你听。")
+                            }
+                        }
+                    }
+                }
+            }
+
+            SettingRow(label: "系统嗓音") {
                 Picker("", selection: Binding(get: { speech.voiceID },
                                               set: { speech.voiceID = $0 })) {
                     Text("自动选").tag("")
@@ -183,6 +228,40 @@ struct EnhancePage: View {
                 }
             }
         }
+    }
+
+    /// Kokoro 的安装状态：就绪显示绿点 + 体积，缺文件给一个安装按钮，安装中显示进度
+    private var kokoroStatus: some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(kokoro.isReady ? Color(red: 0.35, green: 0.85, blue: 0.55)
+                                     : (kokoro.phase == .failed ? Color(red: 1.0, green: 0.45, blue: 0.42)
+                                                                : Color(red: 0.95, green: 0.7, blue: 0.2)))
+                .frame(width: 6, height: 6)
+            Text(kokoro.isReady ? L("Kokoro-82M · 已就绪（310 MB 模型，本机推理）")
+                                : (kokoro.status.isEmpty ? L("还没内置 Kokoro-82M") : kokoro.status))
+                .font(.system(size: 11))
+                .foregroundColor(.white.opacity(0.6))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 6)
+            if kokoro.isBusy {
+                ProgressView().controlSize(.mini).scaleEffect(0.7)
+                Text("\(Int(kokoro.progress * 100))%")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.4))
+            } else if !kokoro.isReady {
+                ExtensionButton(title: kokoro.phase == .failed ? "重试" : "一键内置") {
+                    kokoro.install()
+                }
+            }
+            if !kokoro.detail.isEmpty, !kokoro.isReady {
+                Text(kokoro.detail)
+                    .font(.system(size: 9.5))
+                    .foregroundColor(.white.opacity(0.28))
+                    .lineLimit(1)
+            }
+        }
+        .padding(.vertical, 2)
     }
 
     // MARK: 记忆
