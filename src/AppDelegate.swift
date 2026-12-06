@@ -41,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 「检查更新」页里打开的自动更新：启动后静默查一次，有新版本就停在检查更新页
         if !ProcessInfo.processInfo.arguments.contains(where: { $0.hasPrefix("--demo") }) {
+            startBackgroundServices()
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
                 guard let self else { return }
                 Task { @MainActor in
@@ -397,6 +398,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.showModelPicker = true
         }
 
+        // 自检用：把「AI 增强」四项跑一遍，结果写 stderr 后退出（不需要点界面）
+        if CommandLine.arguments.contains("--selftest-enhance") {
+            Task { @MainActor in
+                var report: [String] = []
+                MCPHub.shared.enabled = true
+                MCPHub.shared.reload()
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                report.append("MCP 服务：\(MCPHub.shared.statuses.map { "\($0.id)=\($0.running ? "\($0.toolCount)工具" : ($0.error ?? "停"))" }.joined(separator: ", "))")
+                report.append("MCP 工具：\(MCPHub.shared.tools.map(\.id).joined(separator: ", "))")
+                if let first = MCPHub.shared.tools.first {
+                    let out = (try? await MCPHub.shared.callTool(id: first.id, argumentsJSON: "{}")) ?? "调用失败"
+                    report.append("调用 \(first.id) → \(out.replacingOccurrences(of: "\n", with: " | "))")
+                }
+                if MCPHub.shared.tools.contains(where: { $0.id == "demo/shell" }) {
+                    let out = (try? await MCPHub.shared.callTool(id: "demo/shell",
+                                                                argumentsJSON: "{\"command\":\"date +%H:%M\"}")) ?? "调用失败"
+                    report.append("调用 demo/shell → \(out)")
+                }
+
+                ScreenContext.capture(includeOCR: true) { snap in
+                    report.append("屏幕：\(snap.appName) / \(snap.windowTitle) / 选中 \(snap.selectedText.count) 字 / OCR \(snap.ocrText.count) 字 / 有图 \(snap.image != nil)")
+                    let hits = MemoryStore.shared.search("灵动岛 液态玻璃 控制台")
+                    report.append("记忆：\(MemoryStore.shared.summary)，命中 \(hits.count) 条")
+                    if let h = hits.first {
+                        report.append("最相关一条：\(h.doc.text.replacingOccurrences(of: "\n", with: " | ").prefix(60))")
+                    }
+                    SpeechService.shared.speak("自检：语音播报可用。")
+                    report.append("语音：voices=\(SpeechService.shared.voices.count)，speaking=\(SpeechService.shared.speaking)")
+                    FileHandle.standardError.write(Data(("\n[SELFTEST]\n" + report.joined(separator: "\n") + "\n").utf8))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                        SpeechService.shared.stop()
+                        NSApp.terminate(nil)
+                    }
+                }
+            }
+        }
+
         // 自检用：启动即拉取某个模型，核对底部进度条
         if let pullArg = CommandLine.arguments.first(where: { $0.hasPrefix("--pull-model=") }) {
             let name = String(pullArg.dropFirst("--pull-model=".count))
@@ -502,6 +540,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     // MARK: 全屏检测（专注模式）
+
+    /// 启动后拉起后台能力：MCP 子进程 + 历史记忆索引。
+    /// 都放到主线程下一拍再做，别跟首帧抢时间。
+    private func startBackgroundServices() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self else { return }
+            if MCPHub.shared.enabled { MCPHub.shared.reload() }
+
+            guard MemoryStore.shared.enabled else { return }
+            let sessions = self.model.chatSessions.map { Self.qaPairs(from: $0.turns) }
+            let notes = self.model.notes.map { (id: $0.id.uuidString, text: $0.text) }
+            MemoryStore.shared.backfill(sessions: sessions, notes: notes)
+        }
+    }
+
+    private static func qaPairs(from turns: [IslandModel.ChatTurn]) -> [(q: String, a: String)] {
+        var out: [(q: String, a: String)] = []
+        var i = 0
+        while i + 1 < turns.count {
+            if turns[i].role == "user", turns[i + 1].role == "assistant" {
+                out.append((turns[i].text, turns[i + 1].text))
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        return out
+    }
 
     private func startFullScreenDetection() {
         // 1 秒一次，按真实间隔而不是帧数：鼠标静止时主时钟降到 8Hz，

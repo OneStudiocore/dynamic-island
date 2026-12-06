@@ -530,6 +530,19 @@ final class IslandModel: ObservableObject {
     @Published var llamaConnected = false
     @Published var llamaError: String?
     @Published var chatTurns: [ChatTurn] = []
+
+    // MARK: 屏幕感知 / 语音 / 记忆
+
+    /// 这次提问挂上的屏幕上下文（发完即清）
+    @Published var screenContextBlock: String?
+    @Published var screenSnapshot: ScreenSnapshot?
+    @Published var screenCapturing = false
+    /// 这轮回复参考了几条旧记忆，用来在气泡旁提示
+    @Published var memoryHits = 0
+    /// 回复自动朗读
+    @Published var autoSpeak: Bool = UserDefaults.standard.bool(forKey: "speech.auto") {
+        didSet { UserDefaults.standard.set(autoSpeak, forKey: "speech.auto") }
+    }
     /// 当前会话的呈现方式：默认「对话」，切过去是原始「轨迹」。
     @Published var chatShowsTrajectory = false
     /// 所有留档对话；chatTurns 始终是当前正在看的那一段。
@@ -2733,7 +2746,11 @@ final class IslandModel: ObservableObject {
 
         // 只发图不打字时给一句默认问法，避免空 prompt
         let prompt = text.isEmpty ? "看看这张图，你看到什么？" : text
-        plainChat(prompt: prompt, images: images)
+        if MCPHub.shared.hasTools, MCPHub.shared.autoCall {
+            chatWithTools(prompt: prompt, images: images)
+        } else {
+            plainChat(prompt: prompt, images: images)
+        }
     }
 
     /// 普通聊天：云端优先，否则打本机模型。带图且还没查过能力时，先问一遍 Ollama 再发
@@ -2752,23 +2769,36 @@ final class IslandModel: ObservableObject {
         if let cloud = activeCloudProvider {
             guard !cloud.apiKey.isEmpty else { chatDraft = prompt; llamaError = "先填 API Key"; return }
             guard !cloud.model.isEmpty else { chatDraft = prompt; llamaError = "先选或填一个模型"; return }
-            runChat(text: prompt, images: images, alreadyAppended: alreadyAppended) { history in
-                try await CloudChatService.chat(
-                    provider: cloud, messages: history, temperature: self.aiTemperature,
-                    onDelta: { delta in
-                        guard let idx = self.chatTurns.indices.last else { return }
-                        self.chatTurns[idx].text += delta
-                    })
+        } else {
+            guard LlamaService.baseURL(llamaEndpoint) != nil else { return }
+            let chosen = llamaModel.isEmpty ? (llamaModels.first ?? "") : llamaModel
+            guard !chosen.isEmpty else {
+                llamaError = "先选一个模型"
+                return
             }
+        }
+        screenCleanupAfterSend()
+        runChat(text: prompt, images: images, alreadyAppended: alreadyAppended) { [weak self] history in
+            guard let self else { return }
+            try await self.streamIntoLastTurn(history: history, images: images)
+        }
+    }
+
+    /// 把一轮回复流进最后那条 assistant 气泡。
+    /// 云端和本地共用一条出口，MCP 工具循环和普通聊天都走它。
+    private func streamIntoLastTurn(history: [ChatMessage], images: [String]) async throws {
+        if let cloud = activeCloudProvider {
+            try await CloudChatService.chat(
+                provider: cloud, messages: history, temperature: aiTemperature,
+                onDelta: { [weak self] delta in
+                    guard let self, let idx = self.chatTurns.indices.last else { return }
+                    self.chatTurns[idx].text += delta
+                })
             return
         }
 
         guard let base = LlamaService.baseURL(llamaEndpoint) else { return }
         var chosen = llamaModel.isEmpty ? (llamaModels.first ?? "") : llamaModel
-        guard !chosen.isEmpty else {
-            llamaError = "先选一个模型"
-            return
-        }
         // 带图但当前模型看不了图时，自动换成列表里的视觉模型，别让模型瞎编
         if !images.isEmpty, !canSeeImages(chosen) {
             if let vision = pickVisionModel(excluding: chosen) {
@@ -2778,25 +2808,144 @@ final class IslandModel: ObservableObject {
                 visionNotice = "当前的模型没有视觉投影层（缺 mmproj），装一个带 vision 的模型就能识图"
             }
         }
-        runChat(text: prompt, images: images, alreadyAppended: alreadyAppended) { history in
-            try await LlamaService.chat(
-                baseURL: base, model: chosen, messages: history,
-                numCtx: self.aiNumCtx, temperature: self.aiTemperature,
-                onDelta: { delta in
-                    guard let idx = self.chatTurns.indices.last else { return }
-                    self.chatTurns[idx].text += delta
-                },
-                onMetrics: { promptTokens, evalTokens in
-                    self.measuredContextTokens = Double(promptTokens + evalTokens)
-                },
-                onThinking: { thought in
-                    guard let idx = self.chatTurns.indices.last else { return }
-                    if self.chatTurns[idx].text.isEmpty {
-                        self.chatTurns[idx].thought += thought
-                    }
-                })
+        try await LlamaService.chat(
+            baseURL: base, model: chosen, messages: history,
+            numCtx: aiNumCtx, temperature: aiTemperature,
+            onDelta: { [weak self] delta in
+                guard let self, let idx = self.chatTurns.indices.last else { return }
+                self.chatTurns[idx].text += delta
+            },
+            onMetrics: { [weak self] promptTokens, evalTokens in
+                self?.measuredContextTokens = Double(promptTokens + evalTokens)
+            },
+            onThinking: { [weak self] thought in
+                guard let self, let idx = self.chatTurns.indices.last else { return }
+                if self.chatTurns[idx].text.isEmpty {
+                    self.chatTurns[idx].thought += thought
+                }
+            })
+    }
+
+    // MARK: 屏幕上下文
+
+    /// 抓一份当前前台窗口的上下文，挂到这次提问上
+    func attachScreenContext() {
+        screenCapturing = true
+        ScreenContext.capture(includeOCR: true) { [weak self] snap in
+            guard let self else { return }
+            self.screenCapturing = false
+            guard !snap.isEmpty else {
+                self.visionNotice = "没读到东西：请给「灵动岛」开辅助功能 / 屏幕录制权限"
+                return
+            }
+            self.screenSnapshot = snap
+            self.screenContextBlock = snap.promptBlock()
+            self.visionNotice = "已把「\(snap.appName)」的屏幕内容捎上"
         }
     }
+
+    func clearScreenContext() {
+        screenSnapshot = nil
+        screenContextBlock = nil
+    }
+
+    /// 发完这条就把屏幕上下文撤掉，别让它污染后面几轮
+    private func screenCleanupAfterSend() {
+        if screenContextBlock != nil {
+            screenSnapshot = nil
+            screenContextBlock = nil
+        }
+    }
+
+    // MARK: 语音播报
+
+    func speak(_ text: String) {
+        SpeechService.shared.speak(text)
+    }
+
+    func speakLastAnswer() {
+        guard let answer = chatTurns.last(where: { $0.role == "assistant" })?.text, !answer.isEmpty else { return }
+        SpeechService.shared.toggle(answer)
+    }
+
+    // MARK: MCP 工具循环
+
+    /// 带工具的一轮对话：模型说要调工具 → 真去调 → 结果回填 → 再让它收尾，最多三轮。
+    func chatWithTools(prompt: String, images: [String]) {
+        chatDraft = ""
+        pendingImages.removeAll()
+        showAttachMenu = false
+        followUps.removeAll()
+        followUpsLoading = false
+        pinned = true
+        chatTurns.append(.init(role: "user", text: prompt, images: images))
+        chatTurns.append(.init(role: "assistant", text: ""))
+        chatBusy = true
+        chatCanRetry = false
+        lastFailed = nil
+        screenCleanupAfterSend()
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            var extra: [ChatMessage] = []
+            var failure: String?
+
+            for round in 0..<3 {
+                let history = self.buildHistory(extra: extra)
+                do {
+                    try await self.streamIntoLastTurn(history: history, images: images)
+                } catch {
+                    let cancelled = Task.isCancelled || (error as? URLError)?.code == .cancelled
+                    if !cancelled { failure = "（生成失败：\(error.localizedDescription)）" }
+                    else { failure = "（已停止生成）" }
+                    break
+                }
+
+                let answer = self.chatTurns.last?.text ?? ""
+                guard round < 2, let call = MCPToolSyntax.parse(answer) else { break }
+
+                // 先把调用状态显出来，别让界面空着
+                if let idx = self.chatTurns.indices.last {
+                    self.chatTurns[idx].text = "正在用 \(call.tool)…"
+                }
+
+                let result: String
+                do {
+                    result = try await MCPHub.shared.callTool(id: call.tool, argumentsJSON: call.argsJSON)
+                } catch {
+                    result = "工具调用失败：\(error.localizedDescription)"
+                }
+
+                extra.append(ChatMessage("assistant", MCPToolSyntax.strip(answer)))
+                extra.append(ChatMessage("user", """
+                【工具 \(call.tool) 的返回】
+                \(String(result.prefix(4000)))
+
+                请基于这个结果继续回答；还需要别的工具就再调一个，不用了就给出最终答案，不要再重复上面的工具块。
+                """))
+
+                if let idx = self.chatTurns.indices.last { self.chatTurns[idx].text = "" }
+            }
+
+            if let idx = self.chatTurns.indices.last {
+                self.chatTurns[idx].text = MCPToolSyntax.strip(self.chatTurns[idx].text)
+                if self.chatTurns[idx].text.isEmpty, let failure { self.chatTurns[idx].text = failure }
+                self.chatTurns[idx].failed = (failure != nil)
+            }
+            if failure == nil { self.llamaConnected = true }
+            self.chatBusy = false
+            self.chatTask = nil
+            self.persistChatSoon()
+
+            let answer = self.chatTurns.last?.text ?? ""
+            if failure == nil, !answer.isEmpty {
+                MemoryStore.shared.remember(question: prompt, answer: answer)
+                if self.autoSpeak { SpeechService.shared.speak(answer) }
+            }
+        }
+        chatTask = task
+    }
+
 
     // MARK: 电脑操控
 
@@ -3160,6 +3309,13 @@ final class IslandModel: ObservableObject {
             self.chatTask = nil
             self.persistChatSoon()
 
+            // 记忆入库 + 需要时朗读
+            let spoken = self.chatTurns.last?.text ?? ""
+            if failure == nil, !spoken.isEmpty {
+                MemoryStore.shared.remember(question: text, answer: spoken)
+                if self.autoSpeak { SpeechService.shared.speak(spoken) }
+            }
+
             // 回复落地后再生成追问，失败静默
             let answer = self.chatTurns.last?.text ?? ""
             if failure == nil, !answer.isEmpty, !answer.hasPrefix("（") {
@@ -3334,8 +3490,29 @@ final class IslandModel: ObservableObject {
     }
 
     /// 组历史：system 里带灵动岛实时数据；只有最新一轮保留图片，旧的用占位文字省 token
-    private func buildHistory() -> [ChatMessage] {
-        var out: [ChatMessage] = [ChatMessage("system", islandContextSystem())]
+    private func buildHistory(extra: [ChatMessage] = []) -> [ChatMessage] {
+        var system = islandContextSystem()
+
+        // 屏幕上下文：这一次提问临时挂上的，发完就撤
+        if let block = screenContextBlock, !block.isEmpty {
+            system += "\n\n" + block
+        }
+
+        // 长期记忆：按这条问题去翻旧账
+        let question = chatTurns.dropLast().last { $0.role == "user" }?.text ?? ""
+        if MemoryStore.shared.enabled, !question.isEmpty {
+            let block = MemoryStore.shared.contextBlock(for: question)
+            memoryHits = block.isEmpty ? 0 : block.components(separatedBy: "\n").filter { $0.hasPrefix("· ") }.count
+            if !block.isEmpty { system += "\n\n" + block }
+        }
+
+        // 外部工具清单
+        if MCPHub.shared.autoCall, MCPHub.shared.hasTools {
+            let block = MCPHub.shared.promptBlock()
+            if !block.isEmpty { system += "\n\n" + block }
+        }
+
+        var out: [ChatMessage] = [ChatMessage("system", system)]
         let turns = Array(chatTurns.dropLast().suffix(aiHistoryTurns))
         for (i, t) in turns.enumerated() {
             var msg = ChatMessage(t.role, t.text.isEmpty ? "…" : t.text)
@@ -3348,6 +3525,7 @@ final class IslandModel: ObservableObject {
             }
             out.append(msg)
         }
+        out.append(contentsOf: extra)
         return out
     }
 
@@ -4119,6 +4297,9 @@ final class IslandModel: ObservableObject {
         guard StashStore.shared.addNote(noteDraft) else { return }
         noteDraft = ""
         notes = StashStore.shared.notes
+        if let last = notes.first, MemoryStore.shared.enabled {
+            MemoryStore.shared.rememberNote(last.text, id: last.id.uuidString)
+        }
     }
 
     func clearNotes() {

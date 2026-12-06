@@ -684,6 +684,7 @@ struct LlamaPanel: View {
     /// 听写服务单独观察一下：它的录音/电平变化不经过 IslandModel
     @ObservedObject var dictation: DictationService
     @ObservedObject private var hover = HoverState.shared
+    @ObservedObject private var speech = SpeechService.shared
     @StateObject private var railState = AirSidebarState()
 
     private var s: CGFloat { model.screenScale }
@@ -2935,6 +2936,12 @@ struct LlamaPanel: View {
         model.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// 最后一条回复的正文（朗读按钮用；思考中/失败的空气泡不算）
+    private var lastAnswerText: String {
+        guard let last = model.chatTurns.last, last.role == "assistant", !last.failed else { return "" }
+        return last.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var inputPlaceholder: String {
         if dictation.recording || model.spaceDictating { return L("正在听写… 松开空格结束") }
         if let message = dictation.message, !message.isEmpty { return message }
@@ -2986,6 +2993,27 @@ struct LlamaPanel: View {
                 .accessibilityLabel(L("发图片给 AI"))
             }
 
+            // 屏幕感知：抓一眼当前窗口（App、标题、选中文字、OCR）
+            if !model.codingMode && !model.imageMode {
+                Button {
+                    if model.screenContextBlock == nil {
+                        model.attachScreenContext()
+                    } else {
+                        model.clearScreenContext()
+                    }
+                } label: {
+                    Image(systemName: model.screenContextBlock == nil ? "viewfinder" : "viewfinder.circle.fill")
+                        .font(.system(size: 11 * s, weight: .semibold))
+                        .foregroundColor(model.screenContextBlock == nil ? .white.opacity(0.45) : model.effectiveAccent)
+                        .frame(width: 20 * s, height: 24 * s)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .hoverBoost("chat-screen", scale: 1.10, lift: 0, glow: 0.2)
+                .help(L("带上当前屏幕的上下文"))
+                .accessibilityLabel(L("屏幕上下文"))
+            }
+
             TextField("", text: draftBinding)
                 .textFieldStyle(.plain)
                 .font(.system(size: 11.5 * s))
@@ -3007,6 +3035,24 @@ struct LlamaPanel: View {
                 .onSubmit {
                     if model.imageMode { model.sendImagePrompt() } else { model.sendChat() }
                 }
+
+            // 朗读：只在有可念的回复时出现，不占常驻位置
+            if !model.imageMode && !model.codingMode && !model.chatBusy,
+               speech.speaking || !lastAnswerText.isEmpty {
+                Button {
+                    model.speakLastAnswer()
+                } label: {
+                    Image(systemName: speech.speaking ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.system(size: 10.5 * s, weight: .semibold))
+                        .foregroundColor(speech.speaking ? model.effectiveAccent : .white.opacity(0.4))
+                        .frame(width: 18 * s, height: 24 * s)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .hoverBoost("chat-speak", scale: 1.10, lift: 0, glow: 0.2)
+                .help(speech.speaking ? L("停止朗读") : L("朗读这条回复"))
+                .accessibilityLabel(L("朗读"))
+            }
 
             // 强度面板不再用 NSPopover：那是另一个窗口，鼠标一进它就等于出了岛，
             // 滑到右端 Max 时会直接触发收起。改成岛内浮层，见 reasoningOverlay
