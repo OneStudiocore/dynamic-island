@@ -112,6 +112,9 @@ final class TaskEngine: ObservableObject {
     var requestKeyboard: (() -> Void)?
 
     private var timer: Timer?
+    /// 上次解析 inbox.json 时的文件指纹，用来跳过无变化的轮询
+    private var inboxStamp: Date?
+    private var inboxSize: Int = -1
     private var grants: [String: Grant] = [:]
     private var callBudget: [String: Int] = [:]     // grantID -> 已用次数
     private var lastFireAt: [String: Date] = [:]
@@ -134,9 +137,13 @@ final class TaskEngine: ObservableObject {
 
     private func startTimer() {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
             DispatchQueue.main.async { self?.tick() }
         }
+        // 允许系统合并这几拍：任务调度本来就不需要毫秒级准点，别为它把 CPU 叫醒
+        t.tolerance = 1.5
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
     }
 
     private func tick() {
@@ -364,6 +371,15 @@ final class TaskEngine: ObservableObject {
     }
 
     func reloadInbox() {
+        // 先看文件的修改时间和大小：没变就别解析 JSON（5 秒一次轮询，绝大多数时候是白读）
+        let url = AskInbox.fileURL
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let stamp = attrs?[.modificationDate] as? Date
+        let size = (attrs?[.size] as? NSNumber)?.intValue ?? -1
+        if stamp == inboxStamp, size == inboxSize { return }
+        inboxStamp = stamp
+        inboxSize = size
+
         let fresh = AskInbox.load()
         if fresh.map({ "\($0.id)\($0.status.rawValue)\($0.answer ?? "")" })
             != asks.map({ "\($0.id)\($0.status.rawValue)\($0.answer ?? "")" }) {
@@ -639,8 +655,13 @@ enum Runner {
 
         case "open_app":
             guard let name = step.arg, !name.isEmpty else { throw RunnerError.unsupported("open_app") }
-            let ok = NSWorkspace.shared.launchApplication(name)
-            return ok ? "已打开 \(name)" : "打不开 \(name)"
+            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: name)
+                ?? URL(fileURLWithPath: "/Applications/\(name).app")
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                throw RunnerError.unsupported("找不到应用 \(name)")
+            }
+            NSWorkspace.shared.openApplication(at: url, configuration: .init())
+            return "已打开 \(name)"
 
         default:
             throw RunnerError.unsupported(step.tool)

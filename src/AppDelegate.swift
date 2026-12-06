@@ -16,6 +16,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let window = IslandWindow(contentRect: .zero)
         let host = IslandHostingView(rootView: IslandRootView(model: model))
         host.hitRectProvider = { [weak model] in model?.hitRect ?? .zero }
+        host.overlayOpenProvider = { [weak model] in
+            guard let model else { return false }
+            return model.showModelPicker || model.imageMenu != nil || model.showReasoningPanel
+                || model.codingModelMenu || model.codingKeyEditor
+        }
         host.lockRectProvider = { [weak model] in model?.lockRect ?? .zero }
         host.hoverInsideProvider = { [weak model] point in
             model?.isHoverPointInside(point) ?? false
@@ -69,7 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 录屏演示：全屏视频的独立 Space 里也把岛重新提到最前，避免录不到
         if ProcessInfo.processInfo.environment["ISLAND_LIVE_DEMO"] == "battery" {
             Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-                self?.islandWindow?.orderFrontRegardless()
+                MainActor.assumeIsolated { self?.islandWindow?.orderFrontRegardless() }
             }
         }
         // 自检：带 ISLAND_TASKS_AUTO_RUN=1 启动就把第一条任务立即跑一次
@@ -165,13 +170,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if UserDefaults.standard.bool(forKey: "demo.followClick") {
             var ticks = 0
             Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] timer in
-                ticks += 1
-                guard let self else { timer.invalidate(); return }
-                if let first = self.model.followUps.first, !self.model.chatBusy {
-                    timer.invalidate()
-                    self.model.sendFollowUp(first)
-                } else if ticks > 90 {
-                    timer.invalidate()
+                MainActor.assumeIsolated {
+                    ticks += 1
+                    guard let self else { timer.invalidate(); return }
+                    if let first = self.model.followUps.first, !self.model.chatBusy {
+                        timer.invalidate()
+                        self.model.sendFollowUp(first)
+                    } else if ticks > 90 {
+                        timer.invalidate()
+                    }
                 }
             }
         }
@@ -497,8 +504,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: 全屏检测（专注模式）
 
     private func startFullScreenDetection() {
-        // 1 秒一次：同样并进主时钟（20Hz × 20 = 1s）
-        PointerClock.shared.addEvery(frames: 20) { [weak self] in
+        // 1 秒一次，按真实间隔而不是帧数：鼠标静止时主时钟降到 8Hz，
+        // 按帧数的订阅会被推迟到 2.5 秒一拍，全屏进入/退出反应就慢了。
+        PointerClock.shared.addEvery(seconds: 1.0) { [weak self] in
             MainActor.assumeIsolated { self?.checkFullScreen() }
         }
         checkFullScreen()
@@ -882,6 +890,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// 指针提前多远就解除窗口穿透（pt）
+    private let pointerArrivalSlack: CGFloat = 10
+
     private func pollCursor(_ p: CGPoint, moved: Bool) {
         guard let window = islandWindow else { return }
         let rect = model.hitRect
@@ -898,7 +909,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                     y: window.frame.maxY - rect.minY - rect.height,
                                     width: rect.width,
                                     height: rect.height)
-        let inside = islandInScreen.contains(p)
+        // 手快速进岛按下时，那一帧窗口可能还是穿透态，点击就漏给了桌面。
+        // 所以指针一进「岛边外扩 10pt」就提前解除穿透，不用等真正压到边上。
+        let inside = islandInScreen.insetBy(dx: -pointerArrivalSlack, dy: -pointerArrivalSlack).contains(p)
 
         if inside != lastInside {
             lastInside = inside

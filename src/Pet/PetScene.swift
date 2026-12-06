@@ -447,7 +447,7 @@ struct PetCanvas: View {
         // 头部幅度小、手臂稍大；裙边重叠保证旋转十几度也不会露缝。
         let sorted = asset.parts.sorted { $0.z < $1.z }
         for part in sorted {
-            guard var img = store.image(part.file) else { continue }
+            guard let img = store.image(part.file) else { continue }
             let r = CGRect(x: petRect.minX + part.rect.minX * petW,
                            y: petRect.minY + part.rect.minY * petH,
                            width: part.rect.width * petW,

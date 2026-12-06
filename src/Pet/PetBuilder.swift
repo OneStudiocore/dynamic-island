@@ -319,7 +319,7 @@ enum PetBuilder {
         var image: CGImage?
         var copy = bytes
         let space = CGColorSpaceCreateDeviceRGB()
-        _ = copy.withUnsafeMutableBytes { raw in
+        copy.withUnsafeMutableBytes { raw in
             guard let ctx = CGContext(data: raw.baseAddress, width: width, height: height,
                                       bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
@@ -447,7 +447,7 @@ enum PetBuilder {
                         let dx = bx - ax, dy = by - ay
                         let len2 = dx*dx + dy*dy
                         let t = max(0, min(1, len2 > 0 ? ((pxx-ax)*dx + (py-ay)*dy) / len2 : 0))
-                        let qx = ax + dx*t, qy = ay + dy*t
+                        let qx = ax + dx*t
                         let d = (pxx-qx)*(pxx-qx) + (py-ay - dy*t)*(py-ay - dy*t)
                         if d < dmin { dmin = d }
                     }
@@ -560,7 +560,7 @@ enum PetBuilder {
         }
         var image: CGImage?
         let space = CGColorSpaceCreateDeviceRGB()
-        _ = out.withUnsafeMutableBytes { raw in
+        out.withUnsafeMutableBytes { raw in
             guard let ctx = CGContext(data: raw.baseAddress, width: box.w, height: box.h,
                                       bitsPerComponent: 8, bytesPerRow: box.w * 4, space: space,
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }

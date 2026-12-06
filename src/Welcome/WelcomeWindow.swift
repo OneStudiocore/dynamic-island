@@ -299,11 +299,11 @@ struct WelcomeView: View {
         pageShell("什么时候让它出现") {
             VStack(spacing: 0) {
                 switchRow(L("在顶栏显示日期"),
-                          isOn: Binding(get: { island.showHeaderDate ?? false },
+                          isOn: Binding(get: { island.showHeaderDate },
                                         set: { island.showHeaderDate = $0 }))
                 Rectangle().fill(WP.hairline).frame(height: 0.7).padding(.horizontal, 18)
                 switchRow(L("全屏应用时自动隐藏"),
-                          isOn: Binding(get: { island.hideOnFullScreen ?? true },
+                          isOn: Binding(get: { island.hideOnFullScreen },
                                         set: { island.hideOnFullScreen = $0 }))
             }
             .frame(width: 560)
@@ -800,7 +800,7 @@ struct WelcomeView: View {
                 }
 
                 switchRow(L("启用全局快捷键"),
-                          isOn: Binding(get: { island.hotKeyEnabled ?? true },
+                          isOn: Binding(get: { island.hotKeyEnabled },
                                         set: { island.hotKeyEnabled = $0 }))
                     .frame(width: 560)
                     .background(Squircle(radius: 14).fill(WP.tile))

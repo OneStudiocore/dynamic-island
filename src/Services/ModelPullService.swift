@@ -58,7 +58,7 @@ final class ModelPullService: ObservableObject {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        var sessionCfg = URLSessionConfiguration.default
+        let sessionCfg = URLSessionConfiguration.default
         sessionCfg.timeoutIntervalForRequest = 30
         sessionCfg.timeoutIntervalForResource = 3600 * 6
         let session = URLSession(configuration: sessionCfg)

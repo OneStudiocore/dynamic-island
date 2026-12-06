@@ -114,9 +114,12 @@ enum PanelMetrics {
     // 外壳（ExpandedViews.content 里写死的那些数）
     static let topPad: CGFloat = 12
     static let bottomPad: CGFloat = 16
-    /// 主页排得更满，上下各收 4pt，去掉底部那层明显空带
-    static let homeTopPad: CGFloat = 6
-    static let homeBottomPad: CGFloat = 2
+    /// 主页只把「底部」收干净；顶部必须和其他面板一样，
+    /// 否则顶栏切页时整条菜单会上下跳 6pt（主页 6、别的页 12）。
+    static let homeTopPad: CGFloat = 12
+    /// 底部留 8pt：第二排卡片的下沿以前正好贴在岛的圆角上，
+    /// 「还有 3 项」这种末行会被圆角削掉半个字，看起来像被裁了。
+    static let homeBottomPad: CGFloat = 8
     static let header: CGFloat = 24
     static let divider: CGFloat = 0.8
     static let gap: CGFloat = 6
@@ -566,6 +569,13 @@ final class IslandModel: ObservableObject {
     @Published var codingThoughtStartedAt = Date()
     /// 模型当前这段思考是否已经返回；用于及时显示“思考完成”，不等整个任务结束
     @Published var codingThoughtDone = false
+    /// 右侧上卡片的三页：0 文件 / 1 Git / 2 端口
+    @Published var codingRightTab: Int =
+        UserDefaults.standard.integer(forKey: "coding.rightTab") {
+        didSet { UserDefaults.standard.set(codingRightTab, forKey: "coding.rightTab") }
+    }
+    @Published var codingCommitDraft = ""
+    @Published var codingCommitEditing = false
     /// 右侧项目文件树与改动
     @Published var codingProjectFiles: [CodingProjectFile] = []
     @Published var codingChangedFiles: Set<String> = []
@@ -1027,6 +1037,8 @@ final class IslandModel: ObservableObject {
 
     /// 下拉列表的实际内容高度：短列表按内容收高，长列表才滚动
     @Published var pickerContentHeight: CGFloat = 0
+    /// 模型按钮在面板坐标系里的位置：下拉要正对着它、从它正下方展开
+    @Published var pickerAnchor: CGRect = .zero
 
     /// 下拉是不是我们自己钉住的（不是用户点锁或同步钉住），关掉时只还原这一层
     private var pickerPinnedByUs = false
@@ -1337,6 +1349,12 @@ final class IslandModel: ObservableObject {
         return chars / 1.5
     }
 
+    /// 控制台上下文占用：按已跑的编码会话字符数估（中文约 1.5 字/token）
+    var codingContextTokens: Double {
+        let chars = codingTurns.reduce(0.0) { $0 + Double($1.text.count) }
+        return chars / 1.5
+    }
+
     var effectiveAccent: Color {
         if customAccent == 0 { return accent }
         return Self.accentPresets[min(max(customAccent - 1, 0), Self.accentPresets.count - 1)]
@@ -1440,6 +1458,10 @@ final class IslandModel: ObservableObject {
     /// 形变过渡进行中：此时关掉液态玻璃与阴影，避免每帧重新栅格化掉帧
     @Published private(set) var morphing = false
     private var morphWork: DispatchWorkItem?
+
+    /// 正在逐字吐东西（AI 回答 / 控制台思考 / 代码流）：
+    /// 玻璃层的交互高光这时会每帧重算，直接关掉，等停下再恢复。
+    var streamingHot: Bool { chatBusy || codingRunActive || !codingThoughtDone }
 
     func beginMorph(_ seconds: Double = 0.95) {
         morphWork?.cancel()
@@ -1813,7 +1835,7 @@ final class IslandModel: ObservableObject {
                 }
                 llamaConnected = true
                 llamaError = nil
-                Task { @MainActor [weak self] in await self?.ensureVisionCaps() }
+                await ensureVisionCaps()
             } catch {
                 llamaConnected = false
                 llamaError = "连不上 \(llamaEndpoint)"
@@ -2020,6 +2042,8 @@ final class IslandModel: ObservableObject {
         codingLastRunOutput = ""
         codingRunActive = false
         codingProjectFiles = []
+        ProjectToolkit.shared.refresh(workspace: target)
+        ProjectToolkit.shared.refreshGit()
         codingSetup = false
         codingSetupError = nil
         // 先把面板长开，文件树在后台扫；之前同步递归扫描会把主线程按住，
@@ -4298,9 +4322,9 @@ final class IslandModel: ObservableObject {
     func refreshExternalSessions() {
         guard !externalSessionsLoading else { return }
         externalSessionsLoading = true
-        Task.detached(priority: .utility) { [weak self] in
+        Task.detached(priority: .utility) {
             let list = ExternalSessions.scan()
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 self?.externalSessions = list
                 self?.externalSessionsLoading = false
             }

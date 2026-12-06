@@ -270,14 +270,15 @@ final class OllamaInstaller: ObservableObject {
                     last = now; lastT = t
                 }
                 let frac = total > 0 ? min(0.99, Double(now) / Double(total)) : 0
-                var eta = -1.0
-                if speed > 50_000, total > 0 { eta = Double(total - now) / speed }
+                let eta: Double = (speed > 50_000 && total > 0) ? Double(total - now) / speed : -1.0
+                // 先把要显示的值算成局部常量，再跨线程交给主线程，避免捕获可变变量
+                let shownSpeed = speed
                 Task { @MainActor in
                     self?.progress = frac
                     self?.receivedText = Self.sizeText(now) + " / " + Self.sizeText(total)
                     if eta > 0 {
                         self?.etaText = L("剩余约") + " " + Self.durationText(eta)
-                        self?.speedText = Self.sizeText(Int64(speed)) + "/s"
+                        self?.speedText = Self.sizeText(Int64(shownSpeed)) + "/s"
                     }
                 }
             }
@@ -303,7 +304,7 @@ final class OllamaInstaller: ObservableObject {
         }
     }
 
-    static func directoryBytes(_ url: URL) -> Int64 {
+    nonisolated static func directoryBytes(_ url: URL) -> Int64 {
         guard let e = FileManager.default.enumerator(at: url,
                                                      includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
                                                      options: [], errorHandler: nil) else { return 0 }

@@ -127,7 +127,7 @@ struct HoverBoost: ViewModifier {
                                    width: raw.width, height: raw.height)
                     Color.clear
                         .onAppear { HoverState.shared.register(key, local: r, box: box) }
-                        .onChange(of: r) { new in HoverState.shared.register(key, local: new, box: box) }
+                        .onChange(of: r) { _, new in HoverState.shared.register(key, local: new, box: box) }
                 }
             )
             .background(HoverProbe(key: key).allowsHitTesting(false))

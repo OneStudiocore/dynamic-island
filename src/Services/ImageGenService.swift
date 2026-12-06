@@ -569,7 +569,7 @@ final class ImageGenService {
             "resolution": 1024,
             "vae": ["4", 0]
         ]
-        if let image { encode["images.image_1"] = ["14", 0] }
+        if image != nil { encode["images.image_1"] = ["14", 0] }
 
         var wf: [String: Any] = [
             "1": [
@@ -641,7 +641,7 @@ final class ImageGenService {
             "height": image == nil ? job.height : 0,
             "batch_size": 1
         ]
-        if let image { encode["images.image_1"] = ["8", 0] }
+        if image != nil { encode["images.image_1"] = ["8", 0] }
 
         var wf: [String: Any] = [
             "1": [

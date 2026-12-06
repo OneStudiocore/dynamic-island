@@ -244,7 +244,7 @@ enum ComputerControl {
                                          intent: (item["intent"] as? String) ?? action.title))
             }
         }
-        return ControlVerdict(isControl: control ?? false,
+        return ControlVerdict(isControl: control,
                               confidence: confidence,
                               reason: reason,
                               steps: steps,

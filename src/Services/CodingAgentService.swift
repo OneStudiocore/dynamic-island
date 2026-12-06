@@ -699,7 +699,6 @@ final class CodingAgentService: ObservableObject {
         var streamedSay = ""
         var streamedSummary = ""
         var streamedCode = ""
-        var streamedCodePath = ""
         var announcedCodePath = false
 
         func emit(_ field: String, into current: inout String) {
@@ -741,7 +740,6 @@ final class CodingAgentService: ObservableObject {
                 }
                 if !path.isEmpty, !code.isEmpty, code.count > streamedCode.count + 8 {
                     streamedCode = code
-                    streamedCodePath = path
                     onEvent(.codeDraft(path, code))
                 }
             }

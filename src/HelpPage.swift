@@ -19,7 +19,7 @@ final class HelpCenter: ObservableObject {
         var showChecks = false    // 这条回复后面附体检结果与动作
     }
 
-    static let modelName = "deepseek-r1:1.5b"
+    nonisolated static let modelName = "deepseek-r1:1.5b"
 
     @Published var messages: [Bubble] = []
     @Published var busy = false
@@ -639,7 +639,7 @@ struct HelpPage: View {
                 ForEach([L("桌宠大小在哪调？"), L("怎么关掉自动更新？"),
                          L("展开面板后鼠标移动会卡一下")], id: \.self) { q in
                     Button {
-                        Task { await send(q) }
+                        Task { send(q) }
                     } label: {
                         HStack(spacing: 5) {
                             Text(q)
@@ -711,7 +711,7 @@ struct HelpPage: View {
         let text = center.draft
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         center.draft = ""
-        Task { await send(text) }
+        Task { send(text) }
     }
 
     private func send(_ text: String) {

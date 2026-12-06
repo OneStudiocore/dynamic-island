@@ -93,7 +93,8 @@ private struct CodingSpinner: View {
     let running: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+        // 待命时降到 10fps：转的是 8pt 的小圈，肉眼看不出差别，但省下三分之二的刷新
+        TimelineView(.animation(minimumInterval: running ? 1.0 / 30.0 : 1.0 / 10.0)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
             let period = running ? 0.72 : 1.9
             let phase = t.truncatingRemainder(dividingBy: period) / period
@@ -136,10 +137,16 @@ private struct CodingTypingText: View {
     var startsFromBeginning: Bool = false
     /// 主对话逐字时不再额外拼一个呼吸点，少一次文字重排。
     var showsPulse: Bool = true
+    /// 思考区：模型吐多少显示多少，不再按墙钟慢放追赶。
+    /// 慢放会让文字永远落后于真实输出，停下来时才瞬间补齐（就是"点到暂停一下全出来"）。
+    var instant: Bool = false
 
     @StateObject private var state = CodingTypingState()
 
     private var bodyText: (String, String) {
+        if instant {
+            return (text, showsPulse ? " ●" : "")
+        }
         let typing = state.shown < text.count
         let visible = String(text.prefix(state.shown))
         return (visible, typing && showsPulse ? " ●" : "")
@@ -147,27 +154,32 @@ private struct CodingTypingText: View {
 
     var body: some View {
         let parts = bodyText
-        (Text(parts.0).font(font).foregroundColor(color)
-         + Text(parts.1).font(.system(size: 5.2 * s)).foregroundColor(color.opacity(state.pulse)))
+        // 两段合成一次 Text 插值：正文 + 呼吸圆点，避免用已被弃用的 `+` 拼接
+        Text(verbatim: parts.0 + parts.1)
+            .font(font).foregroundColor(color)
             .lineSpacing(lineSpacing)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .task(id: text) {
+                if instant { return }
                 let total = text.count
                 guard total > 0 else { state.shown = 0; return }
                 if startsFromBeginning {
                     // 不设“一次最多几行/几个字”的硬限制，只保证每个字都有出现过程。
+                    // 每次刷新都回重排整段文字，长回复就 2~3 个字一跳：
+                    // 观感速度不变（仍是 12ms/字），但重排次数少一半以上。
                     state.shown = 0
                     var index = 0
+                    let step = total > 600 ? 3 : (total > 260 ? 2 : 1)
                     state.pulse = 0.7
                     while !Task.isCancelled, index < total {
-                        index += 1
+                        index = min(total, index + step)
                         state.shown = index
                         if showsPulse {
                             state.pulse = 0.45 + 0.55 * (0.5 + 0.5 * sin(Date().timeIntervalSinceReferenceDate * 4.2))
                         }
                         if index >= total { break }
-                        try? await Task.sleep(nanoseconds: 12_000_000)
+                        try? await Task.sleep(nanoseconds: UInt64(step) * 12_000_000)
                     }
                 } else {
                     // 左栏思考可能分多次追加：按已有进度续写，避免每次追加都从头重打。
@@ -187,18 +199,53 @@ private struct CodingTypingText: View {
     }
 }
 
-/// 主对话代码卡：行号按时间逐行出现，写完前末尾保留呼吸点。
-private final class CodingCodeState: ObservableObject {
-    @Published var visible = 0
+/// 用户翻上去看历史时，右下角浮出的「回到最新」：一句话就能回来，不用自己找底。
+private struct JumpToLatest: View {
+    let s: CGFloat
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 3 * s) {
+                Image(systemName: "arrow.down")
+                    .font(.system(size: 7.2 * s, weight: .bold))
+                Text("最新")
+                    .font(.system(size: 7.8 * s, weight: .semibold))
+            }
+            .foregroundColor(.white.opacity(0.8))
+            .padding(.horizontal, 7 * s)
+            .padding(.vertical, 4 * s)
+            .background(
+                Capsule().fill(Color.black.opacity(0.6))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+            )
+        }
+        .buttonStyle(.plain)
+        .help("回到最新一行")
+    }
 }
 
+/// 复制反馈：@State 在这个工程里不可用（swiftc 直编拿不到宏插件），沿用 @StateObject 这条路。
+private final class CopyFlash: ObservableObject {
+    @Published var done = false
+    private var work: DispatchWorkItem?
+
+    func flash() {
+        done = true
+        work?.cancel()
+        let w = DispatchWorkItem { [weak self] in withAnimation(.easeOut(duration: 0.2)) { self?.done = false } }
+        work = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.3, execute: w)
+    }
+}
+
+/// 主对话代码卡：模型吐多少行就显示多少行，不再逐行假写。
 private struct CodingCodeCard: View {
     let block: CodingCodeBlock
     let s: CGFloat
     let live: Bool
     let startedAt: Date
-
-    @StateObject private var reveal = CodingCodeState()
+    @StateObject private var flash = CopyFlash()
 
     private var tint: Color {
         block.action == "修改"
@@ -206,32 +253,13 @@ private struct CodingCodeCard: View {
             : Color(red: 0.45, green: 0.82, blue: 1.0)
     }
 
-    private var allLines: [String] {
-        block.after.components(separatedBy: .newlines)
-    }
-
-    private var shownLines: [String] {
-        Array(allLines.prefix(400))
+    /// 只显示前 400 行
+    private var shown: [String] {
+        Array(block.after.components(separatedBy: .newlines).prefix(400))
     }
 
     var body: some View {
-        let shown = shownLines
-        let total = shown.count
-        let visible = min(total, reveal.visible)
-        card(shown: shown, visible: visible)
-            .task(id: block) {
-                guard total > 0 else { reveal.visible = 0; return }
-                // 从第 0 行开始逐行写出来；不按墙钟追赶，避免界面卡一下后整块代码突然出现。
-                // 不设“最多三行”之类的上限，只是让每一行都有出现过程。
-                reveal.visible = 0
-                var line = 0
-                while !Task.isCancelled, line < total {
-                    line += 1
-                    reveal.visible = line
-                    if line >= total { break }
-                    try? await Task.sleep(nanoseconds: 90_000_000)
-                }
-            }
+        card(shown: shown)
         .background(
             RoundedRectangle(cornerRadius: 8 * s, style: .continuous)
                 .fill(Color(red: 0.045, green: 0.05, blue: 0.065))
@@ -249,8 +277,12 @@ private struct CodingCodeCard: View {
         .padding(.vertical, 2 * s)
     }
 
-    private func card(shown: [String], visible: Int) -> some View {
-        let revealing = visible < shown.count
+    private func card(shown: [String]) -> some View {
+        let writing = live && !shown.isEmpty
+        let totalLines = max(shown.count, block.lineCount)
+        // 代码区高度按已经收到的行数给，流式追加时只往下长，不会先缩再弹
+        let lineH = 9.6 * s
+        let reservedHeight = min(252 * s, max(3, CGFloat(min(totalLines, 400))) * lineH + 14 * s)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 4.5 * s) {
                 Image(systemName: block.action == "修改" ? "pencil.line" : "doc.badge.plus")
@@ -268,10 +300,33 @@ private struct CodingCodeCard: View {
                     .padding(.vertical, 1.3 * s)
                     .background(Capsule().fill(tint.opacity(0.12)))
                 Spacer(minLength: 2 * s)
-                Text(revealing ? "\(min(visible, shown.count))/\(block.lineCount) 行" : "\(block.lineCount) 行")
+                Text("\(totalLines) 行")
                     .font(.system(size: 6.6 * s, design: .monospaced))
                     .foregroundColor(.white.opacity(0.28))
-                if revealing {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(block.after, forType: .string)
+                    flash.flash()
+                } label: {
+                    HStack(spacing: 2.4 * s) {
+                        Image(systemName: flash.done ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 6.6 * s, weight: .semibold))
+                        if flash.done {
+                            Text("已复制")
+                                .font(.system(size: 6.6 * s, weight: .semibold))
+                                .transition(.opacity)
+                        }
+                    }
+                    .foregroundColor(flash.done ? Color(red: 0.42, green: 0.84, blue: 0.58)
+                                     : .white.opacity(0.42))
+                    .padding(.horizontal, 4.5 * s)
+                    .padding(.vertical, 1.6 * s)
+                    .background(Capsule().fill(Color.white.opacity(0.05)))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("复制这份代码")
+                if writing {
                     Circle()
                         .fill(tint.opacity(0.75))
                         .frame(width: 3.2 * s, height: 3.2 * s)
@@ -286,9 +341,9 @@ private struct CodingCodeCard: View {
 
             Rectangle().fill(tint.opacity(0.16)).frame(height: 0.6 * s)
 
-            ScrollView(.vertical) {
+            ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(shown.prefix(max(0, visible)).enumerated()), id: \.offset) { pair in
+                    ForEach(Array(shown.enumerated()), id: \.offset) { pair in
                         HStack(alignment: .top, spacing: 6 * s) {
                             Text(String(format: "%03d", pair.offset + 1))
                                 .font(.system(size: 6.4 * s, weight: .medium, design: .monospaced))
@@ -302,7 +357,7 @@ private struct CodingCodeCard: View {
                         }
                         .padding(.vertical, 0.8 * s)
                     }
-                    if revealing {
+                    if writing {
                         HStack(spacing: 4 * s) {
                             Circle()
                                 .fill(tint.opacity(0.7))
@@ -313,17 +368,19 @@ private struct CodingCodeCard: View {
                         }
                         .padding(.vertical, 4 * s)
                     }
-                    if !revealing, allLines.count > shown.count {
+                    if block.after.components(separatedBy: .newlines).count > shown.count {
                         Text("只显示前 400 行；完整文件已经写入磁盘。")
                             .font(.system(size: 7 * s))
                             .foregroundColor(.white.opacity(0.3))
                             .padding(.vertical, 4 * s)
                     }
+                    Color.clear.frame(height: 1)
+                        .background(ScrollStickyBottom(enabled: writing))
                 }
                 .padding(.horizontal, 7 * s)
                 .padding(.vertical, 5 * s)
             }
-            .frame(maxHeight: 252 * s)
+            .frame(height: reservedHeight)
         }
     }
 
@@ -455,7 +512,10 @@ private struct CodingCodeCard: View {
 
 struct CodingConsoleView: View {
     @ObservedObject var model: IslandModel
+    @ObservedObject private var tools = ProjectToolkit.shared
     @FocusState private var inputFocused: Bool
+    /// 思考/写代码时自动贴着底部滚；滚动条只在用户自己滚时才露
+    @StateObject private var scrollUI = ConsoleScrollState()
     private var s: CGFloat { model.screenScale }
 
     private var draft: Binding<String> {
@@ -486,6 +546,7 @@ struct CodingConsoleView: View {
 
             if model.codingModelMenu { modelMenu }
             if model.codingKeyEditor { keyEditor }
+            if model.showReasoningPanel { reasoningOverlay }
         }
         .onAppear { grabKeyboard(after: 0.35) }
         .onChange(of: model.chatBusy) { _, busy in
@@ -493,10 +554,57 @@ struct CodingConsoleView: View {
         }
     }
 
+    /// 控制台自己的推理强度浮层：贴在输入胶囊上方、靠中间栏右缘，和 AI 面板同一套组件
+    private var reasoningOverlay: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(IslandModel.menuSpring) { model.showReasoningPanel = false }
+                }
+
+            ReasoningPanel(model: model, scale: s)
+                .islandCard(scale: s)
+                // 卡片水平居中在圆球正上方：球心距整窗右缘 = 右栏 246 + 间距 7 + 半个球 17
+                .padding(.trailing, (246 + 7 + 17 - 108) * s)
+                .padding(.bottom, (34 + 1) * s)
+                .transition(.asymmetric(
+                    insertion: .scale(scale: 0.94, anchor: .bottomTrailing)
+                        .combined(with: .opacity)
+                        .combined(with: .offset(y: 5 * s)),
+                    removal: .scale(scale: 0.98, anchor: .bottomTrailing).combined(with: .opacity)
+                ))
+        }
+        .zIndex(5)
+    }
+
+    /// 输入胶囊右边单独分出去一颗球：外弧 = 上下文占用、正中 = 百分比、底部四点 = 推理强度
+    private var reasoningOrb: some View {
+        Button {
+            withAnimation(IslandModel.menuSpring) { model.showReasoningPanel.toggle() }
+        } label: {
+            ContextOrb(usedTokens: model.codingContextTokens,
+                       limitTokens: Double(model.aiNumCtx),
+                       level: model.reasoningIndex,
+                       busy: model.chatBusy,
+                       scale: s * 0.86)
+                .frame(width: 34 * s, height: 34 * s)
+                .background(Circle().fill(Color.black))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help("上下文 \(Int((model.codingContextTokens / max(1, Double(model.aiNumCtx)) * 100).rounded()))% · 推理强度 \(IslandModel.reasoningNames[min(model.reasoningIndex, 4)])")
+        .accessibilityLabel(L("推理强度") + " · " + IslandModel.reasoningNames[min(model.reasoningIndex, 4)])
+    }
+
     private var conversationColumn: some View {
         VStack(spacing: 0) {
             log
-            inputBar
+            HStack(alignment: .center, spacing: 7 * s) {
+                inputBar
+                reasoningOrb
+            }
+            .padding(.top, 6 * s)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -570,14 +678,16 @@ struct CodingConsoleView: View {
             }
             .padding(.bottom, 5 * s)
 
-            ScrollView {
+            ScrollView(.vertical, showsIndicators: false) {
                 CodingTypingText(text: thoughtText,
                                  startedAt: model.codingThoughtStartedAt,
                                  s: s,
                                  font: .system(size: 7.9 * s),
                                  color: .white.opacity(0.55),
                                  lineSpacing: 2 * s,
-                                 live: false)
+                                 live: false,
+                                 showsPulse: false,
+                                 instant: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(7 * s)
                     .background(
@@ -591,9 +701,28 @@ struct CodingConsoleView: View {
                             .padding(.vertical, 6 * s)
                             .padding(.leading, 0.8 * s)
                     }
+                Color.clear.frame(height: 1).id("thought-bottom")
+            }
+            .scrollEdgeProbe(column: "thought", state: scrollUI)
+            .overlay(alignment: .trailing) {
+                ScrollMiniBar(state: scrollUI, column: "thought", s: s)
+                    .padding(.vertical, 6 * s)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if scrollUI.thoughtAway {
+                    JumpToLatest(s: s) { scrollUI.jumpToLatest("thought") }
+                        .padding(.trailing, 8 * s)
+                        .padding(.bottom, 8 * s)
+                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                }
+            }
+            .animation(.easeOut(duration: 0.18), value: scrollUI.thoughtAway)
+            .onChange(of: model.codingThought) { _, _ in
+                guard scrollUI.thoughtFollows else { return }
+                scrollUI.stickBottom("thought")
+                DispatchQueue.main.async { scrollUI.stickBottom("thought") }
             }
             .frame(height: 300 * s)
-            .animation(.easeOut(duration: 0.2), value: model.codingThought)
 
             if !model.codingThought.isEmpty && model.codingThoughtDone {
                 let interrupted = model.codingStatus == "出错了" || model.codingStatus == "已停止"
@@ -787,46 +916,353 @@ struct CodingConsoleView: View {
         }
     }
 
+    /// 右栏上半块：三页切换（项目文件 / Git / 端口），共用一张卡
     private var filesCard: some View {
         auxCard {
-            HStack(spacing: 4 * s) {
-                Text("项目文件")
-                    .font(.system(size: 8.6 * s, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.64))
-                if !model.codingChangedFiles.isEmpty {
-                    Text("\(model.codingChangedFiles.count) 改动")
+            HStack(spacing: 9 * s) {
+                ForEach(0..<3, id: \.self) { index in
+                    Button {
+                        withAnimation(IslandModel.quick) { model.codingRightTab = index }
+                        switch index {
+                        case 1: tools.refreshGit()
+                        case 2: tools.refreshPorts()
+                        default: break
+                        }
+                    } label: {
+                        Text(rightTabTitle(index))
+                            .font(.system(size: 8.6 * s,
+                                          weight: model.codingRightTab == index ? .semibold : .regular))
+                            .foregroundColor(.white.opacity(model.codingRightTab == index ? 0.8 : 0.32))
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 2 * s)
+                if model.codingRightTab == 0, !model.codingChangedFiles.isEmpty {
+                    Text(verbatim: "\(model.codingChangedFiles.count) 改动")
                         .font(.system(size: 6.8 * s, weight: .semibold))
                         .foregroundColor(Color(red: 0.45, green: 0.82, blue: 1.0))
                         .padding(.horizontal, 4 * s)
                         .padding(.vertical, 1.5 * s)
                         .background(Capsule().fill(Color(red: 0.35, green: 0.7, blue: 1.0).opacity(0.12)))
                 }
-                Spacer(minLength: 2 * s)
-                Button { model.refreshCodingFiles() } label: {
+                Button {
+                    switch model.codingRightTab {
+                    case 1: tools.refreshGit()
+                    case 2: tools.refreshPorts()
+                    default: model.refreshCodingFiles()
+                    }
+                } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 7.5 * s, weight: .semibold))
                         .foregroundColor(.white.opacity(0.34))
                 }
                 .buttonStyle(.plain)
-                .help("刷新项目文件")
+                .help("刷新")
             }
             .padding(.bottom, 5 * s)
 
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 1 * s) {
-                    if model.codingProjectFiles.isEmpty {
-                        Text("项目里还没有文件，或者这个目录读不了。")
-                            .font(.system(size: 8 * s))
-                            .foregroundColor(.white.opacity(0.3))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    ForEach(model.codingProjectFiles) { file in
-                        fileRow(file)
-                    }
+            Group {
+                switch model.codingRightTab {
+                case 1: gitBody
+                case 2: portsBody
+                default: filesBody
                 }
-                .padding(.bottom, 2 * s)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .onAppear {
+                switch model.codingRightTab {
+                case 1: tools.refreshGit()
+                case 2: tools.refreshPorts()
+                default: break
+                }
             }
         }
+    }
+
+    private func rightTabTitle(_ index: Int) -> String {
+        switch index {
+        case 1: return "Git"
+        case 2: return "端口"
+        default: return "文件"
+        }
+    }
+
+    private var filesBody: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 1 * s) {
+                if model.codingProjectFiles.isEmpty {
+                    Text("项目里还没有文件，或者这个目录读不了。")
+                        .font(.system(size: 8 * s))
+                        .foregroundColor(.white.opacity(0.3))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(model.codingProjectFiles) { file in
+                    fileRow(file)
+                }
+            }
+            .padding(.bottom, 2 * s)
+        }
+    }
+
+    // MARK: Git
+
+    private var commitDraft: Binding<String> {
+        Binding(get: { model.codingCommitDraft }, set: { model.codingCommitDraft = $0 })
+    }
+
+    private var gitBody: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !tools.gitIsRepo {
+                Text("这个目录还不是 git 仓库。初始化之后，改动、提交、推送都能在这里直接做。")
+                    .font(.system(size: 8.2 * s))
+                    .foregroundColor(.white.opacity(0.32))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 6 * s)
+                miniCapsule("git init", tint: Color(red: 0.55, green: 0.9, blue: 0.66)) {
+                    tools.initRepo()
+                }
+            } else {
+                HStack(spacing: 4 * s) {
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(.system(size: 8 * s, weight: .semibold))
+                        .foregroundColor(model.effectiveAccent.opacity(0.85))
+                    Text(tools.gitBranch.isEmpty ? "…" : tools.gitBranch)
+                        .font(.system(size: 8.4 * s, weight: .medium, design: .monospaced))
+                        .foregroundColor(.white.opacity(0.8))
+                        .lineLimit(1)
+                    if tools.gitAhead > 0 {
+                        Text("↑\(tools.gitAhead)")
+                            .font(.system(size: 7.2 * s, weight: .semibold, design: .monospaced))
+                            .foregroundColor(Color(red: 0.55, green: 0.9, blue: 0.66))
+                    }
+                    if tools.gitBehind > 0 {
+                        Text("↓\(tools.gitBehind)")
+                            .font(.system(size: 7.2 * s, weight: .semibold, design: .monospaced))
+                            .foregroundColor(Color(red: 1.0, green: 0.66, blue: 0.28))
+                    }
+                    Spacer(minLength: 2 * s)
+                    Text(tools.gitChanges.isEmpty ? "干净" : "\(tools.gitChanges.count) 改动")
+                        .font(.system(size: 7 * s, weight: .medium, design: .monospaced))
+                        .foregroundColor(.white.opacity(0.32))
+                }
+                .padding(.bottom, 5 * s)
+
+                Rectangle()
+                    .fill(Color.white.opacity(0.06))
+                    .frame(height: 0.6 * s)
+                    .padding(.bottom, 4 * s)
+
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if tools.gitChanges.isEmpty {
+                            Text("工作区没有未提交的改动。")
+                                .font(.system(size: 8 * s))
+                                .foregroundColor(.white.opacity(0.28))
+                                .padding(.vertical, 2 * s)
+                        }
+                        ForEach(tools.gitChanges) { change in
+                            gitChangeRow(change)
+                        }
+                        if !tools.gitCommits.isEmpty {
+                            Text("最近提交")
+                                .font(.system(size: 7.4 * s, weight: .semibold))
+                                .foregroundColor(.white.opacity(0.28))
+                                .padding(.top, 8 * s)
+                                .padding(.bottom, 3 * s)
+                            ForEach(tools.gitCommits) { commit in
+                                HStack(spacing: 4 * s) {
+                                    Text(commit.short)
+                                        .font(.system(size: 7 * s, design: .monospaced))
+                                        .foregroundColor(model.effectiveAccent.opacity(0.6))
+                                    Text(commit.subject)
+                                        .font(.system(size: 7.6 * s))
+                                        .foregroundColor(.white.opacity(0.5))
+                                        .lineLimit(1)
+                                    Spacer(minLength: 2 * s)
+                                    Text(commit.relative)
+                                        .font(.system(size: 6.6 * s))
+                                        .foregroundColor(.white.opacity(0.24))
+                                        .lineLimit(1)
+                                }
+                                .frame(height: 15 * s)
+                            }
+                        }
+                    }
+                    .padding(.bottom, 3 * s)
+                }
+                .frame(maxHeight: .infinity)
+
+                commitBar
+            }
+        }
+    }
+
+    private func gitChangeRow(_ change: GitChange) -> some View {
+        HStack(spacing: 4 * s) {
+            Text(change.displayCode)
+                .font(.system(size: 6.6 * s, weight: .bold))
+                .foregroundColor(change.isNew ? Color(red: 0.55, green: 0.9, blue: 0.66)
+                                 : change.isDeleted ? Color(red: 1.0, green: 0.5, blue: 0.48)
+                                 : change.isStaged ? Color(red: 0.55, green: 0.9, blue: 0.66)
+                                 : Color(red: 0.45, green: 0.82, blue: 1.0))
+                .frame(width: 11 * s, height: 11 * s)
+                .background(
+                    RoundedRectangle(cornerRadius: 3 * s, style: .continuous)
+                        .fill(Color.white.opacity(0.05))
+                )
+            Text(change.path)
+                .font(.system(size: 7.6 * s, design: .monospaced))
+                .foregroundColor(.white.opacity(0.56))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 0)
+        }
+        .frame(height: 16 * s)
+    }
+
+    private var commitBar: some View {
+        VStack(alignment: .leading, spacing: 4 * s) {
+            if model.codingCommitEditing {
+                HStack(spacing: 4 * s) {
+                    TextField("提交信息", text: commitDraft)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 8 * s))
+                        .foregroundColor(.white.opacity(0.85))
+                        .onSubmit { commitNow() }
+                    Button { commitNow() } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.system(size: 11 * s))
+                            .foregroundColor(model.codingCommitDraft.isEmpty
+                                             ? .white.opacity(0.2)
+                                             : model.effectiveAccent)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.codingCommitDraft.isEmpty)
+                }
+                .padding(.horizontal, 6 * s)
+                .frame(height: 20 * s)
+                .background(
+                    RoundedRectangle(cornerRadius: 7 * s, style: .continuous)
+                        .fill(Color.white.opacity(0.06))
+                )
+            }
+
+            if !tools.gitNote.isEmpty {
+                Text(tools.gitNote)
+                    .font(.system(size: 7.2 * s))
+                    .foregroundColor(.white.opacity(0.42))
+                    .lineLimit(2)
+            }
+
+            HStack(spacing: 5 * s) {
+                miniCapsule("暂存", disabled: tools.gitChanges.isEmpty || tools.gitBusy) {
+                    tools.stageAll()
+                }
+                miniCapsule("提交", disabled: tools.gitChanges.isEmpty || tools.gitBusy) {
+                    if model.codingCommitEditing {
+                        commitNow()
+                    } else {
+                        withAnimation(IslandModel.quick) {
+                            model.codingCommitEditing = true
+                            model.codingCommitDraft = ""
+                        }
+                    }
+                }
+                miniCapsule(tools.gitAhead > 0 ? "推送 ↑\(tools.gitAhead)" : "推送",
+                            disabled: tools.gitAhead == 0 || tools.gitBusy) {
+                    tools.push()
+                }
+                Spacer(minLength: 0)
+                if tools.gitBusy {
+                    ProgressView().controlSize(.mini).scaleEffect(0.7)
+                }
+            }
+        }
+        .padding(.top, 5 * s)
+    }
+
+    private func commitNow() {
+        let text = model.codingCommitDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        withAnimation(IslandModel.quick) {
+            model.codingCommitEditing = false
+            model.codingCommitDraft = ""
+        }
+        tools.commitAll(text)
+    }
+
+    // MARK: 端口
+
+    private var portsBody: some View {
+        Group {
+            if tools.ports.isEmpty {
+                Text(tools.portsBusy ? "正在扫描监听端口…" : "没有检测到正在监听的 TCP 端口。")
+                    .font(.system(size: 8 * s))
+                    .foregroundColor(.white.opacity(0.3))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(tools.ports) { row in
+                            HStack(spacing: 5 * s) {
+                                Text(verbatim: ":\(row.port)")
+                                    .font(.system(size: 8 * s, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(Color(red: 0.55, green: 0.9, blue: 0.66))
+                                    .frame(width: 44 * s, alignment: .leading)
+                                Text(row.process)
+                                    .font(.system(size: 7.6 * s, design: .monospaced))
+                                    .foregroundColor(.white.opacity(0.56))
+                                    .lineLimit(1)
+                                if let pid = row.pid {
+                                    Text(verbatim: "pid \(pid)")
+                                        .font(.system(size: 6.6 * s, design: .monospaced))
+                                        .foregroundColor(.white.opacity(0.26))
+                                }
+                                Spacer(minLength: 0)
+                                if row.pid != nil {
+                                    Button { tools.killPort(row) } label: {
+                                        Image(systemName: "xmark.circle")
+                                            .font(.system(size: 8 * s))
+                                            .foregroundColor(.white.opacity(0.28))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("结束这个进程")
+                                }
+                                Button {
+                                    NSWorkspace.shared.open(URL(string: "http://localhost:\(row.port)")!)
+                                } label: {
+                                    Image(systemName: "arrow.up.forward.app")
+                                        .font(.system(size: 8 * s))
+                                        .foregroundColor(.white.opacity(0.28))
+                                }
+                                .buttonStyle(.plain)
+                                .help("在浏览器打开")
+                            }
+                            .frame(height: 18 * s)
+                        }
+                    }
+                }
+            }
+        }
+        .onAppear { tools.refreshPorts() }
+    }
+
+    private func miniCapsule(_ title: String,
+                             tint: Color? = nil,
+                             disabled: Bool = false,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 7.4 * s, weight: .semibold))
+                .foregroundColor((tint ?? .white).opacity(disabled ? 0.24 : 0.72))
+                .padding(.horizontal, 6 * s)
+                .padding(.vertical, 3 * s)
+                .background(
+                    Capsule().fill((tint ?? .white).opacity(disabled ? 0.03 : 0.09))
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
     }
 
     private func fileRow(_ file: CodingProjectFile) -> some View {
@@ -1068,8 +1504,7 @@ struct CodingConsoleView: View {
     }
 
     private var log: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
+        ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 5 * s) {
                     if model.codingTurns.isEmpty { emptyState }
                     ForEach(Array(model.codingTurns.enumerated()), id: \.element.id) { pair in
@@ -1092,18 +1527,33 @@ struct CodingConsoleView: View {
                 }
                 .padding(.horizontal, 9 * s)
                 .padding(.vertical, 8 * s)
+                .scrollEdgeProbe(column: "log", state: scrollUI)
             }
-            .onChange(of: model.codingTurns.count) { _, _ in
-                withAnimation(.easeOut(duration: 0.12)) {
-                    proxy.scrollTo("coding-bottom", anchor: .bottom)
+            .overlay(alignment: .trailing) {
+                ScrollMiniBar(state: scrollUI, column: "log", s: s)
+                    .padding(.vertical, 8 * s)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if scrollUI.logAway {
+                    JumpToLatest(s: s) { scrollUI.jumpToLatest("log") }
+                        .padding(.trailing, 12 * s)
+                        .padding(.bottom, 10 * s)
+                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
                 }
             }
-            .onChange(of: model.chatBusy) { _, _ in
-                withAnimation(.easeOut(duration: 0.12)) {
-                    proxy.scrollTo("coding-bottom", anchor: .bottom)
-                }
+            .animation(.easeOut(duration: 0.18), value: scrollUI.logAway)
+            // 流式吐字、代码草稿追加都会改到 codingTurns，这里每次变化都跟到最新一行
+            .onChange(of: model.codingTurns) { _, _ in
+                guard scrollUI.logFollows else { return }
+                scrollUI.stickBottom("log")
+                DispatchQueue.main.async { scrollUI.stickBottom("log") }
             }
-        }
+            .onChange(of: model.chatBusy) { _, busy in
+                if busy { scrollUI.followAgain() }
+                guard scrollUI.logFollows else { return }
+                scrollUI.stickBottom("log")
+                DispatchQueue.main.async { scrollUI.stickBottom("log") }
+            }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
             RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous)
@@ -1280,7 +1730,6 @@ struct CodingConsoleView: View {
             model.chatBusy ? model.effectiveAccent.opacity(0.4) : Tokens.S.stroke,
             lineWidth: 0.6
         ))
-        .padding(.top, 6 * s)
     }
 
     private var emptyInputHint: String {

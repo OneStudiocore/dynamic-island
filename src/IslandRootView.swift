@@ -35,11 +35,9 @@ struct IslandRootView: View {
 
     private func island(geo: IslandGeometry, shape: IslandShape) -> some View {
         ZStack {
-            // 代码控制台是整块不透明深色面板，底下的液态玻璃/折射完全被盖住。
-            // 这时候还铺 1248×828 的 glassEffect 只会白烧 GPU，直接省掉。
-            if !model.codingMode {
-                glassLayer(shape: shape, geo: geo)
-            }
+            // 控制台现在也是「上黑下透」的两层背景，底部要露出玻璃和桌面，
+            // 所以玻璃层对所有形态都铺，控制台那份只在边缘带留材质。
+            glassLayer(shape: shape, geo: geo)
             bodyFill(geo: geo, shape: shape)
             contentLayer(geo: geo)
         }
@@ -106,15 +104,24 @@ struct IslandRootView: View {
 
     /// 上半死黑、下半化开成液态玻璃；AI 面板更高，黑色区域也相应下移
 
+    /// 展开态的「玻璃边圈」宽度：黑体从这个宽度往里收，外圈留一整条透的玻璃。
+    /// 以前只有底下那截透，左右两边黑到边，所以有些页看着像「黑块贴在玻璃上」。
+    private var panelRing: CGFloat { min(max(model.glassBand, 8), 14) * s }
+
     /// ② 本体：展开时上半死黑、下半渐变到真透明；收起时纯黑
     @ViewBuilder
     private func bodyFill(geo: IslandGeometry, shape: IslandShape) -> some View {
         // 形变途中岛体还没长开时用纯黑：否则半截胶囊仍挂着展开态的底部渐变，收起时留一圈灰边
         let narrow = geo.size.width < 330 * s
         if model.codingMode {
-            shape.fill(Color.black)
+            // 控制台双层：底下这层上半死黑、下半完全透明，中间渐变过渡（和主页同一套方案）；
+            // 上面的模块黑卡片各自压在这层上，不动。
+            shape.fill(LinearGradient(stops: codingStops, startPoint: .top, endPoint: .bottom))
         } else if model.expanded && !narrow {
-            shape.fill(LinearGradient(stops: blackStops, startPoint: .top, endPoint: .bottom))
+            // 所有页签统一：黑体左右下三面各让出 panelRing，外面那圈就始终是透的玻璃边圈。
+            // 顶部不留缝，免得最上面露出一条桌面。
+            shape.fill(LinearGradient(stops: blackStops(h: geo.size.height),
+                                      startPoint: .top, endPoint: .bottom))
         } else {
             shape.fill(Color.black)
         }
@@ -137,8 +144,11 @@ struct IslandRootView: View {
             let targetH = max(geo.size.height, 1)
             // 控制台用“窗口展开”而不是整块缩小：内容始终保持 1:1，
             // 形变过程只靠外层裁切逐步露出中栏和右栏，文字不会先变成蚂蚁大小。
-            let scale = model.codingMode ? 1 : min(1, max(0.001, min(proxy.size.width / targetW,
-                                                                     proxy.size.height / targetH)))
+            // 展开态正常切页（顶栏换页）不缩放内容：只让外壳向下长高/收高。
+            // 以前切到更高的页时整块内容先被按比例压小再弹回，看起来就是顶栏「往下掉一下」。
+            let fit = min(1, max(0.001, min(proxy.size.width / targetW,
+                                             proxy.size.height / targetH)))
+            let scale: CGFloat = (model.codingMode || (model.expanded && !model.morphing)) ? 1 : fit
             HStack(spacing: 0) {
                 if lead > 0 { NotchLeadingBadge(model: model).frame(width: lead) }
                 if inset > 0 { Color.clear.frame(width: inset) }
@@ -161,13 +171,6 @@ struct IslandRootView: View {
         return pow(ramp, 1.4)
     }
 
-    /// ① 官方 Liquid Glass，只保留在「边缘带」：中间整块挖空 → 内部永远像素级透明
-    /// 官方 Liquid Glass 整块套上：展开 clear 变体、收起 regular，任何状态都同一套材质
-    private func glassBackdrop(shape: IslandShape) -> some View {
-        shape.fill(Color.clear)
-            .glassEffect(glass, in: shape)
-    }
-
     /// 液态玻璃独立成层，并且**不参与逐帧形变**。
     ///
     /// 掉帧的根因不是玻璃本身，而是它之前挂在 `.background` 上：
@@ -176,53 +179,52 @@ struct IslandRootView: View {
     /// 外面的 `clipShape` 照常弹性形变 —— 可见区域仍是被裁剪出来的那块玻璃，
     /// 材质、反光、边缘折射全都在，但动画期间不用反复重算采样区。
     private func glassLayer(shape: IslandShape, geo: IslandGeometry) -> some View {
-        glassBackdrop(shape: shape)
+        IslandGlassLayer(width: geo.size.width,
+                         height: geo.size.height,
+                         topRadius: shape.topRadius,
+                         bottomRadius: shape.bottomRadius,
+                         strength: model.glassStrength,
+                         expanded: model.expanded,
+                         // 流式输出/形变期间不复算交互高光：这时面板每帧都有内容变化，
+                         // 再让玻璃跟着指针做动态高光，等于让最贵的一层每帧重算。
+                         interactive: !model.morphing && !model.streamingHot)
+            .equatable()
             .frame(width: geo.size.width, height: geo.size.height)
             .transaction { $0.animation = nil }
             .allowsHitTesting(false)
     }
 
-    private var blackStops: [Gradient.Stop] {
-        // 主页 / 启动台内容更满，黑色区域再往下压一点，底部文字才不发灰
-        if model.panel == .home || model.panel == .launcher {
-            return [
-                .init(color: .black, location: 0.00),
-                .init(color: .black, location: 0.50),
-                .init(color: .black.opacity(0.94), location: 0.60),
-                .init(color: .black.opacity(0.58), location: 0.72),
-                .init(color: .black.opacity(0.28), location: 0.86),
-                .init(color: .black.opacity(0.12), location: 1.00)
-            ]
-        }
-        if model.panel.tall {
-            return [
-                .init(color: .black, location: 0.00),
-                .init(color: .black, location: 0.50),
-                .init(color: .black.opacity(0.94), location: 0.60),
-                .init(color: .black.opacity(0.56), location: 0.72),
-                .init(color: .black.opacity(0.26), location: 0.86),
-                .init(color: .black.opacity(0.10), location: 1.00)
-            ]
-        }
-        return [
+    /// 控制台背景层：上 40% 死黑，40%→94% 过渡，最后完全透明
+    private var codingStops: [Gradient.Stop] {
+        [
             .init(color: .black, location: 0.00),
-            .init(color: .black, location: 0.46),
-            .init(color: .black.opacity(0.94), location: 0.56),
-            .init(color: .black.opacity(0.54), location: 0.70),
-            .init(color: .black.opacity(0.24), location: 0.86),
-            .init(color: .black.opacity(0.10), location: 1.00)
+            .init(color: .black, location: 0.40),
+            .init(color: .black.opacity(0.92), location: 0.52),
+            .init(color: .black.opacity(0.72), location: 0.62),
+            .init(color: .black.opacity(0.44), location: 0.72),
+            .init(color: .black.opacity(0.18), location: 0.82),
+            .init(color: .black.opacity(0.00), location: 0.94)
         ]
     }
 
-    private var glass: Glass {
-        // 展开态用 clear 变体：底部是真透明，不糊成毛玻璃
-        let base: Glass = model.expanded ? .clear : .regular
-        let tint = model.glassStrength * (model.expanded ? 0.25 : 1.0)
-        return base
-            .tint(Color(red: 0.03, green: 0.04, blue: 0.06).opacity(tint))
-            // 高光跟随鼠标保留，只在形变那零点几秒暂时关闭：
-            // 这时轮廓在快速变化，交互高光只会逼它多做无用功。
-            .interactive(!model.morphing)
+    /// 全页面统一的一套「上黑下透」渐变：过渡带用**绝对高度**算，不再用百分比。
+    /// 百分比的问题是每页高度不同 ——— 主页 283、控制台 745，同一个 0.46 落下去
+    /// 一个是 130pt、一个是 340pt，看着就像有的页过渡到了底、有的页只透了一点点。
+    /// 现在每页的过渡带都是底下固定的那一截，逐页换页时观感是连着的。
+    private func blackStops(h: CGFloat) -> [Gradient.Stop] {
+        // 最后 ring 那一截留全透：底部那圈玻璃边就永远是玻璃，不会被半透的黑糊成灰。
+        let ring = panelRing
+        let avail = max(1, h - ring)
+        let fade = min(avail * 0.6, 150 * s)      // 过渡带高度（点）
+        let solid = max(0, avail - fade)
+        return [
+            .init(color: .black, location: 0.00),
+            .init(color: .black, location: solid / h),
+            .init(color: .black.opacity(0.90), location: (solid + fade * 0.22) / h),
+            .init(color: .black.opacity(0.58), location: (solid + fade * 0.46) / h),
+            .init(color: .black.opacity(0.24), location: (solid + fade * 0.72) / h),
+            .init(color: .black.opacity(0.00), location: avail / h)
+        ]
     }
 
     /// 玻璃边缘的镜面反光（液态玻璃最典型的特征）

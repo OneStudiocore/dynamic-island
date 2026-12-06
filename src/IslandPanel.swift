@@ -45,6 +45,9 @@ final class IslandWindow: NSPanel {
 /// 只让「岛」本身接收鼠标事件，窗口透明区域全部穿透到桌面/菜单栏
 final class IslandHostingView<Content: View>: NSHostingView<Content> {
     var hitRectProvider: (() -> CGRect)?
+    /// 岛内浮层（模型下拉 / 图片菜单 / 推理面板）会画到面板矩形之外，
+    /// 浮层开着的时候整窗放行命中，否则那部分点不动。
+    var overlayOpenProvider: (() -> Bool)?
     /// 锁头命中框（浮在面板外），让框外的锁头也能点中
     var lockRectProvider: (() -> CGRect)?
     /// 悬停判定（含迟滞边距），未设置时回退到 hitRect 包含判断
@@ -143,6 +146,7 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
         if let lock = lockRectProvider?(), lock.width > 0, lock.contains(p) {
             return super.hitTest(point)
         }
+        if overlayOpenProvider?() == true { return super.hitTest(point) }
         guard let rect = hitRectProvider?(), rect.width > 0 else { return nil }
         guard rect.contains(p) else { return nil }
         return super.hitTest(point)

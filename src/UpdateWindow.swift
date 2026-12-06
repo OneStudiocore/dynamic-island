@@ -143,7 +143,7 @@ final class UpdatePageModel: ObservableObject {
             var info = try await UpdateChecker.latest()
             if demo {
                 // 演示态：版本号 +0.1，说明仍取仓库真实更新日志
-                var bumped = Int((info.version.split(separator: ".").last ?? "4") ?? "4") ?? 4
+                var bumped = Int(info.version.split(separator: ".").last ?? "4") ?? 4
                 bumped += 1
                 let parts = info.version.split(separator: ".")
                 let head = parts.dropLast().map(String.init).joined(separator: ".")

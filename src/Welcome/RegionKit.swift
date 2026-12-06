@@ -16,7 +16,7 @@ enum RegionKit {
     /// 某个语言下的「地区名 → 代码」表（重名取先出现的一个，按代码排序保证稳定）
     static func regionTable(_ loc: Locale) -> [String: String] {
         var m: [String: String] = [:]
-        for code in Locale.isoRegionCodes.sorted() {
+        for code in Locale.Region.isoRegions.map({ $0.identifier }).sorted() {
             guard let name = loc.localizedString(forRegionCode: code), !name.isEmpty else { continue }
             if m[name] == nil { m[name] = code }
         }
@@ -26,7 +26,7 @@ enum RegionKit {
     /// 某个语言下的「语言名 → 代码」表
     static func languageTable(_ loc: Locale) -> [String: String] {
         var m: [String: String] = [:]
-        for code in Locale.isoLanguageCodes.sorted() {
+        for code in Locale.LanguageCode.isoLanguageCodes.map({ $0.identifier }).sorted() {
             guard let name = loc.localizedString(forLanguageCode: code),
                   !name.isEmpty, name != code else { continue }
             if m[name] == nil { m[name] = code }
@@ -58,10 +58,10 @@ enum RegionKit {
         if let c = nameCache, c.lang == lang { return (c.regions, c.languages) }
         let loc = displayLocale
         var rs = Set<String>(), ls = Set<String>()
-        for code in Locale.isoRegionCodes {
+        for code in Locale.Region.isoRegions.map({ $0.identifier }) {
             if let n = loc.localizedString(forRegionCode: code), !n.isEmpty { rs.insert(n) }
         }
-        for code in Locale.isoLanguageCodes {
+        for code in Locale.LanguageCode.isoLanguageCodes.map({ $0.identifier }) {
             if let n = loc.localizedString(forLanguageCode: code), !n.isEmpty, n != code { ls.insert(n) }
         }
         var r = rs.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -125,18 +125,18 @@ enum RegionKit {
     /// 也认英文名、日文名与原始代码：中国大陆 / China / 中国 / CN 都进同一个地区
     static func regionCode(_ name: String) -> String {
         if let c = regionTable[name] ?? enRegionTable[name] ?? jaRegionTable[name] { return c }
-        if Locale.isoRegionCodes.contains(name) { return name }
+        if Locale.Region.isoRegions.map({ $0.identifier }).contains(name) { return name }
         let loc = displayLocale
-        for code in Locale.isoRegionCodes.sorted()
+        for code in Locale.Region.isoRegions.map({ $0.identifier }).sorted()
         where (loc.localizedString(forRegionCode: code) ?? "") == name { return code }
         return "CN"
     }
 
     static func languageCode(_ name: String) -> String {
         if let c = languageTable[name] ?? enLanguageTable[name] ?? jaLanguageTable[name] { return c }
-        if Locale.isoLanguageCodes.contains(name) { return name }
+        if Locale.LanguageCode.isoLanguageCodes.map({ $0.identifier }).contains(name) { return name }
         let loc = displayLocale
-        for code in Locale.isoLanguageCodes.sorted()
+        for code in Locale.LanguageCode.isoLanguageCodes.map({ $0.identifier }).sorted()
         where (loc.localizedString(forLanguageCode: code) ?? "") == name { return code }
         return "zh"
     }
