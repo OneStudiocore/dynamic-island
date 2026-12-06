@@ -551,6 +551,27 @@ final class IslandModel: ObservableObject {
     /// 至少探过一次，界面上不再显示"检测中"
     @Published var llamaHealthChecked = false
     @Published var llamaModel: String = UserDefaults.standard.string(forKey: "llamaModel") ?? ""
+
+    /// 哪些模型被用户点名「改用神经引擎版」，按模型名记，切回来还记得
+    /// 设置页里「+」弹出的本机模型清单
+    @Published var anePickerOpen = false
+
+    @Published var anePreferred: Set<String> =
+        Set(UserDefaults.standard.stringArray(forKey: "anePreferred") ?? [])
+
+    func toggleANE() {
+        guard !llamaModel.isEmpty else { return }
+        if anePreferred.contains(llamaModel) { anePreferred.remove(llamaModel) }
+        else { anePreferred.insert(llamaModel) }
+        UserDefaults.standard.set(Array(anePreferred), forKey: "anePreferred")
+    }
+
+    /// 这一次对话到底走不走 ANE：得同时满足「用户点亮了」和「盘上真的有能跑的包」
+    var aneActive: Bool {
+        guard !usingCloudChat, !llamaModel.isEmpty else { return false }
+        guard ANEModelStore.shared.entry(for: llamaModel) != nil else { return false }
+        return anePreferred.contains(llamaModel)
+    }
     @Published var llamaConnected = false
     @Published var llamaError: String?
     @Published var chatTurns: [ChatTurn] = []
@@ -669,6 +690,9 @@ final class IslandModel: ObservableObject {
     @Published var showAttachMenu = false
     /// 发图时若当前模型不带视觉，会自动换成视觉模型，这里留一句说明给界面
     @Published var visionNotice: String?
+
+    /// ANE 跑不起来时给用户看的原因（不静默吞掉）
+    @Published var aneFallbackNotice: String = ""
 
     // MARK: 电脑操控
     /// 内置 AI 是否自动判断「这句话要不要动电脑」
@@ -2822,6 +2846,36 @@ final class IslandModel: ObservableObject {
         }
     }
 
+    /// 走一次 CoreML（ANE）。成功返回 true；失败把原因写进 aneFallbackNotice 并回退 GGUF
+    private func tryANE(history: [ChatMessage], chosen: String) async throws -> Bool {
+        guard anePreferred.contains(chosen) else { return false }
+        guard let entry = ANEModelStore.shared.entry(for: chosen) else { return false }
+        do {
+            let prompt = Self.plainPrompt(history)
+            try await ANEEngine.chat(dir: entry.dir, prompt: prompt,
+                                     temperature: aiTemperature) { [weak self] delta in
+                guard let self, let idx = self.chatTurns.indices.last else { return }
+                self.chatTurns[idx].text += delta
+            }
+            return true
+        } catch {
+            aneFallbackNotice = (error as? LocalizedError)?.errorDescription
+                ?? error.localizedDescription
+            return false
+        }
+    }
+
+    /// CoreML 那条路只认纯文本，把历史拼成「角色: 内容」的朴素提示
+    static func plainPrompt(_ history: [ChatMessage]) -> String {
+        var lines: [String] = []
+        for m in history {
+            let role: String = (m.role == "user") ? L("用户") : L("助手")
+            lines.append(role + "：" + m.text)
+        }
+        lines.append(L("助手") + "：")
+        return lines.joined(separator: "\n")
+    }
+
     /// 把一轮回复流进最后那条 assistant 气泡。
     /// 云端和本地共用一条出口，MCP 工具循环和普通聊天都走它。
     private func streamIntoLastTurn(history: [ChatMessage], images: [String]) async throws {
@@ -2845,6 +2899,10 @@ final class IslandModel: ObservableObject {
             } else {
                 visionNotice = "当前的模型没有视觉投影层（缺 mmproj），装一个带 vision 的模型就能识图"
             }
+        }
+        // 点亮闪电且盘上真有 CoreML 包时，改走神经引擎；失败会回到下面的 GGUF 路径
+        if images.isEmpty, try await tryANE(history: history, chosen: chosen) {
+            return
         }
         try await LlamaService.chat(
             baseURL: base, model: chosen, messages: history,

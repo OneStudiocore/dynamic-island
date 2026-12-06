@@ -685,6 +685,7 @@ struct LlamaPanel: View {
     @ObservedObject var dictation: DictationService
     @ObservedObject private var hover = HoverState.shared
     @ObservedObject private var speech = SpeechService.shared
+    @ObservedObject private var ane = ANEModelStore.shared
     @StateObject private var railState = AirSidebarState()
 
     private var s: CGFloat { model.screenScale }
@@ -1778,6 +1779,11 @@ struct LlamaPanel: View {
 
             if model.imageMode { imageChip } else { modelSelector }
 
+            if !model.imageMode && !model.usingCloudChat
+                && ane.aneAvailable(for: model.llamaModel) {
+                aneChip
+            }
+
             imageToggle
 
             if !model.imageMode { codexChip }
@@ -1845,6 +1851,40 @@ struct LlamaPanel: View {
             return cloud.model.isEmpty ? cloud.name : cloud.model
         }
         return model.llamaModel.isEmpty ? "选择模型" : model.llamaModel
+    }
+
+    /// 神经引擎开关：只有真的检测到对应参数的苹果格式模型才出现。
+    /// 空心 = 还能用 GGUF；点亮变实心 = 这次对话改走 CoreML / ANE。
+    private var aneChip: some View {
+        let on = model.anePreferred.contains(model.llamaModel)
+        let hot = HoverState.shared.key == "chat-ane"
+        return Button {
+            model.toggleANE()
+        } label: {
+            Image(systemName: on ? "bolt.fill" : "bolt")
+                .font(.system(size: (hot ? 10.5 : 9.5) * s, weight: .bold))
+                .foregroundColor(on ? Color(red: 0.62, green: 0.84, blue: 1).opacity(0.98)
+                                    : .white.opacity(hot ? 0.9 : 0.5))
+                .frame(width: 22 * s, height: 20 * s)
+                .background(
+                    Capsule().fill(on ? Color(red: 0.35, green: 0.65, blue: 1).opacity(0.28)
+                                      : Color.white.opacity(hot ? 0.16 : 0)))
+                .overlay(
+                    Capsule().strokeBorder(on ? Color(red: 0.62, green: 0.84, blue: 1).opacity(0.55)
+                                              : .white.opacity(0.12),
+                                           lineWidth: 0.7)
+                )
+                .shadow(color: on ? Color(red: 0.35, green: 0.65, blue: 1).opacity(0.45) : .clear,
+                        radius: on ? 6 * s : 0)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .hoverBoost("chat-ane", scale: 1.06, lift: 0, glow: 0.2)
+        .animation(.spring(response: 0.24, dampingFraction: 0.7), value: on)
+        .help(on ? L("正在用神经引擎版模型，点一下回到 GGUF")
+                 : L("改用神经引擎（ANE）版模型"))
+        .accessibilityLabel(L("神经引擎加速"))
+        .accessibilityAddTraits(on ? [.isSelected] : [])
     }
 
     /// 图片开关：点亮之后这个输入框就不再跟文字模型说话，而是直接喂给本机出图的那个模型。

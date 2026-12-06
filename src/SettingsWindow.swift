@@ -1285,6 +1285,8 @@ struct AIPage: View {
                 }
             }
 
+            ANEAccelCard(model: model)
+
             SettingsCard(title: L("生成参数")) {
                 SliderRow(label: L("上下文长度 num_ctx"),
                           hint: L("太长会让思考型模型首字变慢"),
@@ -1337,6 +1339,207 @@ struct AIPage: View {
                     Spacer()
                 }
             }
+        }
+    }
+}
+
+
+// MARK: - 神经网络引擎（ANE）加速模型
+
+/// 本地 AI 页里的「神经网络引擎」一块：
+/// 左边说明 + 下面列出已就绪的 ANE 模型，最右边一个「+」打开本机模型清单，
+/// 选中之后去 hf-mirror 拉同参数的 CoreML 版，过程中显示百分比。
+struct ANEAccelCard: View {
+    @ObservedObject var model: IslandModel
+    @ObservedObject private var store = ANEModelStore.shared
+
+    /// 路径提示单独算好，别在 Text 里塞三元表达式（编译器会嫌太长）
+    private var rootHint: String {
+        if store.rootIsExternal {
+            return L("模型存在外置盘") + "：" + store.root.path
+        }
+        return L("外置盘没挂载，暂存到应用数据目录") + "：" + store.root.path
+    }
+
+    var body: some View {
+        SettingsCard(title: L("神经网络引擎加速")) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(L("让本地模型改用 Apple 神经引擎跑"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(.white.opacity(0.85))
+                    Text(rootHint)
+                        .font(.system(size: 10))
+                        .foregroundColor(.white.opacity(0.36))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+
+                Button {
+                    store.rescan()
+                    model.anePickerOpen.toggle()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.8))
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(Color.white.opacity(0.08)))
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.1), lineWidth: 0.6))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help(L("从本机已下载的模型里选一个来加速"))
+                .popover(isPresented: Binding(get: { model.anePickerOpen },
+                                             set: { model.anePickerOpen = $0 }),
+                         arrowEdge: .bottom) {
+                    localPicker.background(PopoverDark())
+                }
+            }
+
+            if store.entries.isEmpty {
+                Text(L("还没有 ANE 模型。点右上角「+」，从已下载的本地模型里选一个。"))
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.white.opacity(0.38))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ForEach(store.entries) { e in
+                    HStack(spacing: 8) {
+                        Image(systemName: e.ready ? "bolt.fill" : "bolt.slash")
+                            .font(.system(size: 10))
+                            .foregroundColor(e.ready ? Color(red: 0.45, green: 0.75, blue: 1) : .white.opacity(0.3))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(e.sourceModel)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(.white.opacity(0.85))
+                            Text(e.repo + " · " + e.params + " · " + byteText(e.bytes))
+                                .font(.system(size: 9.5))
+                                .foregroundColor(.white.opacity(0.36))
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 6)
+                        Button(L("删除")) { store.remove(e) }
+                            .font(.system(size: 10))
+                            .foregroundColor(.white.opacity(0.45))
+                            .buttonStyle(.plain)
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+
+            // 正在跑的任务：百分比 + 进度条
+            ForEach(Array(store.jobs.keys).sorted(), id: \.self) { key in
+                if let job = store.jobs[key] {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(key)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundColor(.white.opacity(0.7))
+                            Spacer(minLength: 4)
+                            Text(job.stage == .failed ? L("失败")
+                                 : job.stage == .done ? L("完成")
+                                 : "\(Int(job.progress * 100))%")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundColor(job.stage == .failed
+                                                 ? Color(red: 1, green: 0.55, blue: 0.5)
+                                                 : .white.opacity(0.6))
+                        }
+                        ProgressView(value: job.progress)
+                            .progressViewStyle(.linear)
+                            .controlSize(.mini)
+                        Text(job.text)
+                            .font(.system(size: 9.5))
+                            .foregroundColor(.white.opacity(0.34))
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.top, 2)
+                }
+            }
+
+            Text(L("闪电只在真的检测到对应参数的苹果格式模型时才出现：设置里装好之后，AI 面板模型名旁边会多一个闪电，点亮即改走神经引擎。"))
+                .font(.system(size: 10))
+                .foregroundColor(.white.opacity(0.32))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func byteText(_ b: Int64) -> String {
+        let f = ByteCountFormatter()
+        f.countStyle = .file
+        return f.string(fromByteCount: b)
+    }
+
+    private var localPicker: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Text(L("本机已下载的模型"))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.white.opacity(0.8))
+                Spacer(minLength: 4)
+                Button {
+                    store.rescan()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10))
+                        .foregroundColor(.white.opacity(0.5))
+                }
+                .buttonStyle(.plain)
+                Button { model.anePickerOpen = false } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.45))
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+
+            Divider().opacity(0.15)
+
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    if store.locals.isEmpty {
+                        Text(L("没扫到本地模型：确认 Ollama 里已经 pull 过，或把 gguf 放到外置盘 Models 目录。"))
+                            .font(.system(size: 10))
+                            .foregroundColor(.white.opacity(0.36))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                    }
+                    ForEach(store.locals) { m in
+                        Button {
+                            store.install(m)
+                            model.anePickerOpen = false
+                        } label: {
+                            HStack(spacing: 7) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(m.name)
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundColor(.white.opacity(0.85))
+                                        .lineLimit(1)
+                                    Text(m.source + " · " + m.paramsText + " · " + byteText(m.bytes))
+                                        .font(.system(size: 9))
+                                        .foregroundColor(.white.opacity(0.36))
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 4)
+                                if store.aneAvailable(for: m.id) {
+                                    Image(systemName: "bolt.fill")
+                                        .font(.system(size: 9))
+                                        .foregroundColor(Color(red: 0.45, green: 0.75, blue: 1))
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .frame(width: 300, height: 260)
         }
     }
 }
