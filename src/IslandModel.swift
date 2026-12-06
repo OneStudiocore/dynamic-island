@@ -2735,6 +2735,8 @@ final class IslandModel: ObservableObject {
                     self.chatBusy = false
                     if verdict.isControl {
                         self.runControl(text: text, images: images, verdict: verdict, alreadyAppended: true)
+                    } else if MCPHub.shared.hasTools, MCPHub.shared.autoCall {
+                        self.chatWithTools(prompt: text, images: images, alreadyAppended: true)
                     } else {
                         self.plainChat(prompt: text, images: images, alreadyAppended: true)
                     }
@@ -2871,15 +2873,19 @@ final class IslandModel: ObservableObject {
     // MARK: MCP 工具循环
 
     /// 带工具的一轮对话：模型说要调工具 → 真去调 → 结果回填 → 再让它收尾，最多三轮。
-    func chatWithTools(prompt: String, images: [String]) {
+    func chatWithTools(prompt: String, images: [String], alreadyAppended: Bool = false) {
         chatDraft = ""
         pendingImages.removeAll()
         showAttachMenu = false
         followUps.removeAll()
         followUpsLoading = false
         pinned = true
-        chatTurns.append(.init(role: "user", text: prompt, images: images))
-        chatTurns.append(.init(role: "assistant", text: ""))
+        if alreadyAppended {
+            if let idx = chatTurns.indices.last { chatTurns[idx].text = "" }
+        } else {
+            chatTurns.append(.init(role: "user", text: prompt, images: images))
+            chatTurns.append(.init(role: "assistant", text: ""))
+        }
         chatBusy = true
         chatCanRetry = false
         lastFailed = nil

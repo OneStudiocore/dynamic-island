@@ -452,6 +452,7 @@ final class MCPHub: ObservableObject {
         ```
 
         规则：一次只调用一个；不确定参数就先别调；拿到结果后会继续回答；能直接回答的不要调工具。
+        工具返回的内容要原样引用（日期、数字、路径都别改写），不要自己再编一个。
         可用工具：
         """)
         for t in tools.prefix(limit) {
@@ -469,13 +470,60 @@ enum MCPToolSyntax {
         let argsJSON: String
     }
 
-    /// 找 ```tool {json} ``` 代码块
+    /// 找工具调用：优先 ```tool {json} ```，也兼容小模型直接吐的裸 `tool {...}`
     static func parse(_ text: String) -> Call? {
+        if let body = fencedBody(text) { return decode(body) }
+        if let (_, body) = bareRange(text) { return decode(body) }
+        return nil
+    }
+
+    private static func fencedBody(_ text: String) -> String? {
         guard let start = text.range(of: "```tool") else { return nil }
         let rest = text[start.upperBound...]
         guard let end = rest.range(of: "```") else { return nil }
         var body = String(rest[..<end.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
         if body.hasPrefix("json") { body = String(body.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines) }
+        return body
+    }
+
+    /// 模型常见输出：`tool {"tool": "...", "args": {...}}`，没有围栏
+    private static func bareRange(_ text: String) -> (Range<String.Index>, String)? {
+        var search = text.startIndex
+        while let hit = text.range(of: "tool", range: search..<text.endIndex) {
+            search = hit.upperBound
+            // tool 后面只允许空白（可有冒号），紧接着必须是 {
+            var i = hit.upperBound
+            while i < text.endIndex, text[i] == " " || text[i] == "\n" || text[i] == "\t" { i = text.index(after: i) }
+            if i < text.endIndex, text[i] == ":" { i = text.index(after: i); while i < text.endIndex, text[i] == " " { i = text.index(after: i) } }
+            guard i < text.endIndex, text[i] == "{" else { continue }
+            var depth = 0
+            var inString = false
+            var escaped = false
+            var idx = i
+            while idx < text.endIndex {
+                let ch = text[idx]
+                if inString {
+                    if escaped { escaped = false }
+                    else if ch == "\\" { escaped = true }
+                    else if ch == "\"" { inString = false }
+                } else {
+                    if ch == "\"" { inString = true }
+                    else if ch == "{" { depth += 1 }
+                    else if ch == "}" {
+                        depth -= 1
+                        if depth == 0 {
+                            return (hit.lowerBound..<text.index(after: idx), String(text[i...idx]))
+                        }
+                    }
+                }
+                idx = text.index(after: idx)
+            }
+            return nil
+        }
+        return nil
+    }
+
+    private static func decode(_ body: String) -> Call? {
         guard let data = body.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let tool = obj["tool"] as? String else { return nil }
@@ -494,6 +542,9 @@ enum MCPToolSyntax {
         while let a = s.range(of: "```tool"),
               let b = s.range(of: "```", range: a.upperBound..<s.endIndex) {
             s.removeSubrange(a.lowerBound..<b.upperBound)
+        }
+        while let (range, _) = bareRange(s) {
+            s.removeSubrange(range)
         }
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
