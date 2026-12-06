@@ -3144,11 +3144,21 @@ final class IslandModel: ObservableObject {
 
     /// 自检：造一张审批单，用来核对卡片和小模型摘要（--demo-approval）
     func demoApproval() {
+        // 演示用：步骤必须是无害的，点「同意」也不会真删东西
         let steps = [
-            ControlStep(action: .shell, arg: "rm -rf ~/Downloads/旧素材", intent: "删除下载目录里的旧素材"),
-            ControlStep(action: .openApp, arg: "微信", intent: "打开微信")
+            ControlStep(action: .shell, arg: "say 灵动岛审批测试", intent: "播报一句测试语音"),
+            ControlStep(action: .openApp, arg: "计算器", intent: "打开计算器")
         ]
         pendingApproval = steps
+        pendingTicket = ApprovalTicket(id: ApprovalBridge.newID(),
+                                       createdAt: ApprovalBridge.nowText(),
+                                       request: "演示一份审批单",
+                                       reason: "演示",
+                                       steps: steps.map {
+                                           ApprovalStep(action: $0.action.rawValue, arg: $0.arg,
+                                                        intent: $0.intent, needsApproval: $0.needsApproval)
+                                       },
+                                       status: "pending")
         approvalBrief = nil
         approvalBriefLoading = true
         let endpoint = llamaEndpoint
@@ -3159,7 +3169,7 @@ final class IslandModel: ObservableObject {
                                                                   intent: $0.intent,
                                                                   needsApproval: $0.needsApproval)
                                                  },
-                                                 request: "把下载目录的旧素材删了，再打开微信")
+                                                 request: "播报一句测试语音，再打开计算器")
             await MainActor.run {
                 self.approvalBrief = brief
                 self.approvalBriefLoading = false
@@ -3798,16 +3808,43 @@ final class IslandModel: ObservableObject {
         }
     }
 
+    /// 老版本把工具调用块、纯标点回复都原样存在历史里，
+    /// 加载时顺手洗一遍，别让用户点开历史先看到一坨 JSON。
+    private func sanitizedTurns(_ turns: [ChatTurn]) -> [ChatTurn] {
+        var out: [ChatTurn] = []
+        var lastUser: String?
+        for turn in turns {
+            var t = turn
+            if t.role == "assistant" {
+                let cleaned = MCPToolSyntax.strip(t.text)
+                if cleaned.isEmpty { continue }
+                if !MemoryStore.meaningful(cleaned) { continue }
+                t.text = cleaned
+                lastUser = nil
+            } else if t.role == "user" {
+                // 中间那条回复被洗掉后，会出现连着好几条一模一样的提问，折叠掉
+                if t.text == lastUser { continue }
+                lastUser = t.text
+            }
+            out.append(t)
+        }
+        return out
+    }
+
     private func loadChatHistory() {
         let decoder = JSONDecoder()
         if let data = try? Data(contentsOf: Self.chatSessionsURL),
            let archive = try? decoder.decode(ChatArchive.self, from: data) {
-            chatSessions = archive.sessions
+            chatSessions = archive.sessions.map { session in
+                var s = session
+                s.turns = sanitizedTurns(s.turns)
+                return s
+            }
             let id = archive.currentID
                 ?? chatSessions.first(where: { !$0.archived })?.id
             if let id, let session = chatSessions.first(where: { $0.id == id }) {
                 currentChatID = id
-                chatTurns = session.turns
+                chatTurns = sanitizedTurns(session.turns)
             }
             return
         }
@@ -3815,10 +3852,11 @@ final class IslandModel: ObservableObject {
         guard let data = try? Data(contentsOf: Self.chatFileURL),
               let saved = try? decoder.decode([ChatTurn].self, from: data),
               !saved.isEmpty else { return }
-        let session = ChatSession(title: Self.sessionTitle(for: saved), turns: saved)
+        let clean = sanitizedTurns(saved)
+        let session = ChatSession(title: Self.sessionTitle(for: clean), turns: clean)
         chatSessions = [session]
         currentChatID = session.id
-        chatTurns = saved
+        chatTurns = clean
     }
 
     /// 新对话：把当前这轮收进历史，清空界面
@@ -3843,7 +3881,7 @@ final class IslandModel: ObservableObject {
         syncCurrentSession()
         chatTask?.cancel()
         chatTurnDown()
-        chatTurns = session.turns
+        chatTurns = sanitizedTurns(session.turns)
         currentChatID = id
         chatShowsTrajectory = false
         lastFailed = nil

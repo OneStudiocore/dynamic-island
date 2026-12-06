@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let petWindows = PetWindowController()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        installReturnKeyMonitor()
         let window = IslandWindow(contentRect: .zero)
         let host = IslandHostingView(rootView: IslandRootView(model: model))
         host.hitRectProvider = { [weak model] in model?.hitRect ?? .zero }
@@ -1026,4 +1027,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    // MARK: - 回车发送
+
+    /// 面板是非激活窗口，TextField 的 onSubmit 偶尔收不到回车（焦点被系统抢走），
+    /// 于是这里兜一层：面板开着、输入框里有字、没在生成时，裸回车一律当发送。
+    private var returnMonitor: Any?
+
+    private func installReturnKeyMonitor() {
+        returnMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            guard event.keyCode == 36,
+                  event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+                  NSApp.keyWindow === self.islandWindow else {
+                return event
+            }
+            let model = self.model
+            if model.panel == .chat, !model.chatBusy,
+               !model.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if model.imageMode { model.sendImagePrompt() } else { model.sendChat() }
+                return nil
+            }
+            if model.panel == .todo,
+               !model.todoDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                model.addTodo()
+                return nil
+            }
+            return event
+        }
+    }
 }

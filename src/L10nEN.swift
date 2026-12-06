@@ -540,5 +540,23 @@ enum L10nEN {
     ("缺少或读不懂 manifest.json","Missing or unreadable manifest.json"),
     ("找不到脚本文件","Script file not found"),
     ("脚本拿不到文件和网络，只能读系统状态、往岛上弹提示","Scripts get no file or network access — only system state and notices"),
+
+    // 番茄钟 / 待办 / 剪贴板 / 暂存：主页与展开页上可见的短文案
+    ("准备一轮","Ready for a round"),
+    ("保持专注","Stay focused"),
+    ("结束后休息","Break afterwards"),
+    ("点圆环调整时长","Click the ring to adjust"),
+    ("点圆环调整专注与休息时长","Click the ring to adjust focus and break"),
+    ("专注 · 休息","Focus · Break"),
+    ("专注状态","Focus status"),
+    ("计时进行中","Timer running"),
+    ("结束提醒","End alert"),
+    ("结束浮窗","End popup"),
+    ("当前时长","Current length"),
+    ("收起岛不会中断计时","Collapsing the island won't stop the timer"),
+    ("等待开始","Waiting"),
+    ("暂存","Stash"),
+    ("暂存的文件会显示在这里","Stashed files show up here"),
+    ("复制后显示在这里","Copies show up here"),
 ]
 }

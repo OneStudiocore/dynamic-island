@@ -18,6 +18,10 @@ struct IslandRootView: View {
             island(geo: geo, shape: shape)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // 界面语言是全局静态值（L10n.lang），切语言时不会自己触发重绘。
+        // 这里把语言代码挂成身份，切完语言整棵树按新语言重建一次，
+        // 否则「设置里切成英文」只有部分文案会变，另一半还是中文。
+        .id(L10n.lang)
 
         // 离屏逐帧录制：几何由外部逐帧给定，关闭隐式动画，避免逐帧之间再被弹簧插值
         if model.snapshotMode { return AnyView(base) }

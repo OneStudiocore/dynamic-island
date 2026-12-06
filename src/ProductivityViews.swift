@@ -42,13 +42,25 @@ struct TodoPanel: View {
                 }
                 Spacer(minLength: 0)
             } else {
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: 4 * s) {
-                        ForEach(model.todos) { item in
-                            todoRow(item)
-                        }
+                // 列表以前挂在 ScrollView 里：行画得出来，点击却常常打不中
+                // （ScrollView 在固定高的父容器里拿不到可靠命中区）。待办面板本来就只装
+                // 十来条，直接铺 VStack，多出来的部分自己滚动由系统列表替代不合适，
+                // 这里改成「最多显示 8 条 + 剩余条数」，点哪条都能立刻响应。
+                VStack(spacing: 4 * s) {
+                    ForEach(Array(model.todos.prefix(8))) { item in
+                        todoRow(item)
+                    }
+                    if model.todos.count > 8 {
+                        Text("还有 \(model.todos.count - 8) 项，先完成上面的")
+                            .font(.system(size: 8.5 * s))
+                            .foregroundColor(.white.opacity(0.3))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.leading, 8 * s)
+                            .padding(.top, 2 * s)
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .layoutPriority(1)
             }
 
             HStack(spacing: 6 * s) {
@@ -69,25 +81,35 @@ struct TodoPanel: View {
                     .buttonStyle(.plain)
                 }
             }
+
+            // 内容少的时候别整块居中：输入行顶着面板上沿，留白放到下面
+            Spacer(minLength: 0)
         }
     }
 
     private func todoRow(_ item: TodoItem) -> some View {
         HStack(spacing: 7 * s) {
-            Button { model.toggleTodo(item) } label: {
+            // 勾选行：以前只有 13pt 的小圆圈是按钮，落在 ScrollView 里命中区又小，
+            // 点在圆圈上也常常打不中。现在「圆圈 + 标题」整段都能点，命中区大得多。
+            HStack(spacing: 7 * s) {
                 Image(systemName: item.done ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 13 * s))
                     .foregroundColor(item.done
                                      ? Color(red: 0.45, green: 0.75, blue: 1.0)
                                      : .white.opacity(0.45))
-            }
-            .buttonStyle(.plain)
 
-            Text(item.title)
-                .font(.system(size: 10.5 * s, weight: .medium))
-                .foregroundColor(item.done ? .white.opacity(0.46) : .white.opacity(0.85))
-                .strikethrough(item.done, color: .white.opacity(0.3))
-                .lineLimit(2)
+                Text(item.title)
+                    .font(.system(size: 10.5 * s, weight: .medium))
+                    .foregroundColor(item.done ? .white.opacity(0.46) : .white.opacity(0.85))
+                    .strikethrough(item.done, color: .white.opacity(0.3))
+                    .lineLimit(2)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { model.toggleTodo(item) }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(item.done ? [.isButton, .isSelected] : [.isButton])
+            .accessibilityLabel(item.title)
+            .accessibilityAction { model.toggleTodo(item) }
 
             Spacer(minLength: 0)
 
