@@ -377,6 +377,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        // 自检用：从镜像直接拉一个 CoreML 仓库，核对下载速度与进度
+        if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--ane-install=") }) {
+            let repo = String(arg.dropFirst("--ane-install=".count))
+            if !repo.isEmpty {
+                let params = ANEModelStore.paramsToken(in: repo)
+                let item = ANECatalogItem(repo: repo, params: params, bytes: 0,
+                                          fileCount: 0, downloads: 0, isChat: true)
+                ANEModelStore.shared.install(item)
+                FileHandle.standardError.write(Data(("ANE install: " + repo + "\n").utf8))
+            }
+        }
+
         // 自检用：直接展开 AI 面板，核对底部工具带
         if CommandLine.arguments.contains("--open-chat") {
             model.panel = .chat

@@ -37,6 +37,7 @@ struct ANEInstallJob: Equatable {
     }
     var stage: Stage = .fetching
     var progress: Double = 0
+    var speed: Double = 0      // 字节/秒，实时滚动
     var text: String = ""
     var repo: String = ""
 }
@@ -310,9 +311,12 @@ final class ANEModelStore: ObservableObject {
             jobs[key]?.stage = .downloading
             let dir = root.appendingPathComponent(sanitize(item.repo), isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let bytes = try await download(repo: item.repo, into: dir) { [weak self] frac, file in
+            let sampler = ANESpeedSampler()
+            let bytes = try await download(repo: item.repo, into: dir) { [weak self] frac, received, file in
+                let now = sampler.mark(received)
                 Task { @MainActor in
                     self?.jobs[key]?.progress = frac
+                    if now > 0 { self?.jobs[key]?.speed = now }
                     self?.jobs[key]?.text = L("正在下载") + " " + file
                 }
             }
@@ -341,57 +345,62 @@ final class ANEModelStore: ObservableObject {
         }
     }
 
+    /// 单文件下载：边下边报 0…1，支持中途取消
+    private final class DownloadBox: @unchecked Sendable {
+        var task: URLSessionDownloadTask?
+    }
+
+    nonisolated static func fetchFile(url: URL,
+                                      to dest: URL,
+                                      onFraction: @escaping (Double) -> Void) async throws {
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 120
+        req.setValue("DynamicIsland/ANE", forHTTPHeaderField: "User-Agent")
+        let box = DownloadBox()
+        let monitor = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                if Task.isCancelled { break }
+                let f = box.task?.progress.fractionCompleted ?? 0
+                if f > 0 { onFraction(f) }
+            }
+        }
+        defer { monitor.cancel() }
+
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                let task = URLSession.shared.downloadTask(with: req) { tmp, resp, err in
+                    if let err { cont.resume(throwing: err); return }
+                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    guard code == 200, let tmp else {
+                        cont.resume(throwing: ANEError.message(L("下载失败")))
+                        return
+                    }
+                    do {
+                        if FileManager.default.fileExists(atPath: dest.path) {
+                            try? FileManager.default.removeItem(at: dest)
+                        }
+                        try FileManager.default.moveItem(at: tmp, to: dest)
+                        cont.resume()
+                    } catch {
+                        cont.resume(throwing: error)
+                    }
+                }
+                box.task = task
+                task.resume()
+            }
+        } onCancel: {
+            box.task?.cancel()
+        }
+        onFraction(1)
+    }
+
     /// 下载整个仓库到目录，回调 0…1 的进度
+    /// 真正的 IO 在 ANERepoDownloader 里跑（非主线程），这里只负责转发
     private func download(repo: String,
                           into dir: URL,
-                          progress: @escaping (Double, String) -> Void) async throws -> Int64 {
-        var comps = URLComponents(url: mirror.appendingPathComponent("api/models/\(repo)"),
-                                  resolvingAgainstBaseURL: false)!
-        comps.queryItems = [URLQueryItem(name: "blobs", value: "true")]
-        let (data, _) = try await URLSession.shared.data(from: comps.url!)
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let siblings = obj["siblings"] as? [[String: Any]] else {
-            throw ANEError.message(L("拿不到仓库文件清单"))
-        }
-        struct FileRef { let path: String; let size: Int64 }
-        let files: [FileRef] = siblings.compactMap { s in
-            guard let p = s["rfilename"] as? String else { return nil }
-            let size = (s["size"] as? Int64) ?? Int64((s["size"] as? Int) ?? 0)
-            return FileRef(path: p, size: size)
-        }.filter { !$0.path.hasSuffix(".md") && !$0.path.hasSuffix(".gitattributes") }
-
-        let total = max(1, files.reduce(Int64(0)) { $0 + $1.size })
-        var done: Int64 = 0
-        for f in files {
-            try Task.checkCancellation()
-            let dest = dir.appendingPathComponent(f.path)
-            try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(),
-                                                    withIntermediateDirectories: true)
-            let url = mirror.appendingPathComponent("\(repo)/resolve/main/\(f.path)")
-            let (tmp, resp) = try await URLSession.shared.download(from: url)
-            guard (resp as? HTTPURLResponse)?.statusCode ?? 0 == 200 else {
-                throw ANEError.message(L("下载失败") + "：" + f.path)
-            }
-            if FileManager.default.fileExists(atPath: dest.path) {
-                try? FileManager.default.removeItem(at: dest)
-            }
-            try FileManager.default.moveItem(at: tmp, to: dest)
-            // CoreML 仓库常把 .mlpackage 打成 zip，落地就解，省得用户自己解压
-            if dest.pathExtension.lowercased() == "zip" {
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
-                p.arguments = ["-oq", dest.path, "-d", dir.path]
-                try? p.run()
-                p.waitUntilExit()
-                if p.terminationStatus == 0 {
-                    try? FileManager.default.removeItem(at: dest)
-                }
-            }
-            done += f.size
-            progress(min(0.99, Double(done) / Double(total)), f.path)
-        }
-        progress(1, "")
-        return done
+                          progress: @escaping (Double, Int64, String) -> Void) async throws -> Int64 {
+        try await ANERepoDownloader.download(repo: repo, mirror: mirror, into: dir, progress: progress)
     }
 
     func remove(_ entry: ANEModelEntry) {
@@ -417,5 +426,184 @@ enum ANEError: LocalizedError {
         case .message(let s): return s
         case .unsupported(let s): return s
         }
+    }
+}
+
+
+/// 仓库下载器：整段跑在非主线程，多个文件并发，按字节回报总进度
+enum ANERepoDownloader {
+    struct FileRef { let path: String; let size: Int64 }
+
+    static func download(repo: String,
+                         mirror: URL,
+                         into dir: URL,
+                         progress: @escaping (Double, Int64, String) -> Void) async throws -> Int64 {
+        var comps = URLComponents(url: mirror.appendingPathComponent("api/models/\(repo)"),
+                                  resolvingAgainstBaseURL: false)!
+        comps.queryItems = [URLQueryItem(name: "blobs", value: "true")]
+        let (data, _) = try await URLSession.shared.data(from: comps.url!)
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let siblings = obj["siblings"] as? [[String: Any]] else {
+            throw ANEError.message(L("拿不到仓库文件清单"))
+        }
+        // 大文件先下，小文件靠并发补，别让一串短请求把速度拖到几 KB
+        let files: [FileRef] = siblings.compactMap { s in
+            guard let p = s["rfilename"] as? String else { return nil }
+            let size = (s["size"] as? Int64) ?? Int64((s["size"] as? Int) ?? 0)
+            return FileRef(path: p, size: size)
+        }.filter { !$0.path.hasSuffix(".md") && !$0.path.hasSuffix(".gitattributes") }
+            .sorted { $0.size > $1.size }
+
+        let total = max(1, files.reduce(Int64(0)) { $0 + $1.size })
+        let meter = ANEMeter(total: total, onUpdate: progress)
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            var next = 0
+            let width = 6
+            let mirrorBase = mirror
+
+            func addOne() {
+                guard next < files.count else { return }
+                let idx = next
+                let f = files[next]
+                next += 1
+                group.addTask {
+                    try Task.checkCancellation()
+                    let dest = dir.appendingPathComponent(f.path)
+                    try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(),
+                                                            withIntermediateDirectories: true)
+                    let url = mirrorBase.appendingPathComponent("\(repo)/resolve/main/\(f.path)")
+                    try await ANEFileFetch.download(url, to: dest) { frac in
+                        meter.set(index: idx, fraction: frac, size: f.size, path: f.path)
+                    }
+                    meter.done(index: idx, size: f.size, path: f.path)
+                    // CoreML 仓库常把 .mlpackage 打成 zip，落地就解，省得用户自己解压
+                    if dest.pathExtension.lowercased() == "zip" {
+                        let p = Process()
+                        p.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+                        p.arguments = ["-oq", dest.path, "-d", dir.path]
+                        try? p.run()
+                        p.waitUntilExit()
+                        if p.terminationStatus == 0 {
+                            try? FileManager.default.removeItem(at: dest)
+                        }
+                    }
+                }
+            }
+
+            for _ in 0..<width { addOne() }
+            while try await group.next() != nil {
+                addOne()
+            }
+        }
+        let done = meter.completedBytes()
+        progress(1, done, "")
+        return done
+    }
+}
+
+/// 进度计量：并发下载时把每个文件的已收字节汇总成一个总百分比（不做 IO，纯计数）
+final class ANEMeter: @unchecked Sendable {
+    private let total: Int64
+    private let onUpdate: (Double, Int64, String) -> Void
+    private let lock = NSLock()
+    private var fractions: [Int: Double] = [:]
+    private var sizes: [Int: Int64] = [:]
+    private var lastEmit: CFAbsoluteTime = 0
+    private var lastPath: String = ""
+
+    init(total: Int64, onUpdate: @escaping (Double, Int64, String) -> Void) {
+        self.total = total
+        self.onUpdate = onUpdate
+    }
+
+    func set(index: Int, fraction: Double, size: Int64, path: String) {
+        lock.lock()
+        sizes[index] = size
+        fractions[index] = max(0, min(1, fraction))
+        let sum = fractions.reduce(0.0) { $0 + $1.value * Double(sizes[$1.key] ?? 0) }
+        let frac = min(0.99, max(0, sum / Double(total)))
+        let now = CFAbsoluteTimeGetCurrent()
+        // 每块数据都回调会把主线程刷爆，限到每 120ms 一次
+        let shouldEmit = now - lastEmit > 0.2
+        if shouldEmit { lastEmit = now; lastPath = path }
+        let bytes = Int64(max(0, min(sum, Double(total))))
+        lock.unlock()
+        if shouldEmit { onUpdate(frac, bytes, lastPath) }
+    }
+
+    func done(index: Int, size: Int64, path: String) {
+        lock.lock()
+        sizes[index] = size
+        fractions[index] = 1
+        let sum = fractions.reduce(0.0) { $0 + $1.value * Double(sizes[$1.key] ?? 0) }
+        let frac = min(0.99, max(0, sum / Double(total)))
+        let bytes = Int64(max(0, min(sum, Double(total))))
+        lock.unlock()
+        onUpdate(frac, bytes, path)
+    }
+
+    func completedBytes() -> Int64 {
+        lock.lock(); defer { lock.unlock() }
+        let sum = fractions.reduce(0.0) { $0 + $1.value * Double(sizes[$1.key] ?? 0) }
+        return Int64(max(0, min(sum, Double(total))))
+    }
+}
+
+/// 单文件下载：带 delegate 的 download(for:) 拿逐块进度，取消时也能立刻停
+final class ANEFileFetch: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private var onProgress: (@Sendable (Double) -> Void)?
+
+    static func download(_ url: URL,
+                         to dest: URL,
+                         onProgress: @escaping @Sendable (Double) -> Void) async throws {
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 60
+        req.setValue("DynamicIsland/ANE", forHTTPHeaderField: "User-Agent")
+        let holder = ANEFileFetch()
+        holder.onProgress = onProgress
+        let (tmp, resp) = try await URLSession.shared.download(for: req, delegate: holder)
+        guard (resp as? HTTPURLResponse)?.statusCode ?? 0 == 200 else {
+            throw ANEError.message(L("下载失败") + "：" + url.lastPathComponent)
+        }
+        if FileManager.default.fileExists(atPath: dest.path) {
+            try? FileManager.default.removeItem(at: dest)
+        }
+        try FileManager.default.moveItem(at: tmp, to: dest)
+    }
+
+    func urlSession(_ session: URLSession,
+                    downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {}
+
+    func urlSession(_ session: URLSession,
+                    downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64,
+                    totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        guard totalBytesExpectedToWrite > 0 else { return }
+        onProgress?(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
+    }
+}
+
+
+/// 下载速度采样：每 0.5 秒算一次瞬时速度，避免数字乱跳
+final class ANESpeedSampler: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastBytes: Int64 = 0
+    private var lastTime: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
+    private var smooth: Double = 0
+
+    func mark(_ bytes: Int64) -> Double {
+        lock.lock(); defer { lock.unlock() }
+        let now = CFAbsoluteTimeGetCurrent()
+        let dt = now - lastTime
+        guard dt >= 0.5 else { return smooth }
+        let delta = max(0, bytes - lastBytes)
+        let instant = Double(delta) / dt
+        smooth = smooth == 0 ? instant : smooth * 0.6 + instant * 0.4
+        lastBytes = bytes
+        lastTime = now
+        return smooth
     }
 }

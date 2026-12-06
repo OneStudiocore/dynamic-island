@@ -1440,10 +1440,13 @@ struct ANEAccelCard: View {
                                  : job.stage == .cancelled ? L("已取消")
                                  : job.stage == .done ? L("完成")
                                  : "\(Int(job.progress * 100))%")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundColor(job.stage == .failed
-                                                 ? Color(red: 1, green: 0.55, blue: 0.5)
-                                                 : .white.opacity(0.6))
+                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .foregroundColor(.white.opacity(0.62))
+                            if store.isInstalling(key), job.speed > 0 {
+                                Text(speedText(job.speed))
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundColor(.white.opacity(0.4))
+                            }
                             if store.isInstalling(key) {
                                 Button {
                                     store.cancelInstall(key)
@@ -1475,6 +1478,12 @@ struct ANEAccelCard: View {
                 .foregroundColor(.white.opacity(0.32))
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private func speedText(_ bps: Double) -> String {
+        if bps >= 1024 * 1024 { return String(format: "%.1f MB/s", bps / 1024 / 1024) }
+        if bps >= 1024 { return String(format: "%.0f KB/s", bps / 1024) }
+        return String(format: "%.0f B/s", bps)
     }
 
     private func byteText(_ b: Int64) -> String {
@@ -1568,6 +1577,11 @@ struct ANEAccelCard: View {
                 Text("\(Int(job.progress * 100))%")
                     .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                     .foregroundColor(.white.opacity(0.55))
+                if job.speed > 0 {
+                    Text(speedText(job.speed))
+                        .font(.system(size: 8.5, design: .monospaced))
+                        .foregroundColor(.white.opacity(0.32))
+                }
                 Button {
                     store.cancelInstall(item.repo)
                 } label: {
