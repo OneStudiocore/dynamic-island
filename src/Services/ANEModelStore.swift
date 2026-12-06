@@ -13,6 +13,26 @@ struct ANECatalogItem: Identifiable, Equatable {
     var isChat: Bool            // 名字看着像对话模型
 
     var paramsText: String { params.isEmpty ? L("参数未知") : params }
+
+    /// 仓库名太乱，统一归纳成「哪家 / 第几版 / 多大」
+    var identity: ANEIdentity { ANEModelStore.identify(repo) }
+    var title: String { identity.title }
+    var kindText: String { identity.kind }
+}
+
+/// 把乱七八糟的仓库名归纳成一句人话：Qwen3 · 0.6B · 嵌入
+struct ANEIdentity: Equatable {
+    var family: String = ""     // "Qwen3" / "Llama 3.2" / "Whisper"
+    var params: String = ""     // "0.6B"
+    var kind: String = "对话"    // 对话 / 嵌入 / 语音识别 / 图像生成 / 视觉 / 其他
+
+    var title: String {
+        var parts: [String] = []
+        if !family.isEmpty { parts.append(family) }
+        if !params.isEmpty { parts.append(params) }
+        if parts.isEmpty { return L("参数未知") }
+        return parts.joined(separator: " · ")
+    }
 }
 
 /// 一个已经落在盘上的 CoreML（ANE 可跑）模型
@@ -268,6 +288,80 @@ final class ANEModelStore: ObservableObject {
         guard let m = matches.last, m.numberOfRanges > 1 else { return "" }
         let num = ns.substring(with: m.range(at: 1))
         return num.uppercased() + "B"
+    }
+
+    /// 仓库名归纳：认家族、认版本号、认参数量、认用途
+    nonisolated static func identify(_ name: String) -> ANEIdentity {
+        let low = name.lowercased()
+        let families: [(keys: [String], label: String)] = [
+            (["qwen"], "Qwen"),
+            (["tinyllama", "llama"], "Llama"),
+            (["paligemma", "gemma"], "Gemma"),
+            (["phi"], "Phi"),
+            (["mixtral"], "Mixtral"),
+            (["mistral"], "Mistral"),
+            (["smollm", "smol"], "SmolLM"),
+            (["deepseek"], "DeepSeek"),
+            (["gpt-oss", "gpt"], "GPT"),
+            (["minicpm"], "MiniCPM"),
+            (["olmo"], "OLMo"),
+            (["falcon"], "Falcon"),
+            (["internvl"], "InternVL"),
+            (["moondream"], "Moondream"),
+            (["glm"], "GLM"),
+            (["whisper"], "Whisper"),
+            (["stable-diffusion", "sdxl", "diffusion"], "Stable Diffusion"),
+            (["omniasr", "asr"], "ASR"),
+        ]
+
+        var family = ""
+        // 品牌名和版本号之间要不要空格：Llama 3.2 / Gemma 4 有，Qwen3 / MiniCPM 没有
+        let spaced = ["Llama", "Gemma", "Phi", "OLMo", "Falcon", "GLM", "Mistral", "Whisper"]
+        for f in families {
+            guard let key = f.keys.first(where: { low.contains($0) }) else { continue }
+            let ver = versionAfter(key, in: low)
+            let sep = (!ver.isEmpty && spaced.contains(f.label)) ? " " : ""
+            family = f.label + sep + ver
+            break
+        }
+        if family.isEmpty {
+            // 认不出来就用仓库名里去掉平台后缀的部分顶上，别显示成一串路径
+            var tail = low.split(separator: "/").last.map(String.init) ?? low
+            for junk in ["-coreml", "_coreml", "-mlpackage", "-mlmodelc", "coreml", "ane", "mlpackage"] {
+                tail = tail.replacingOccurrences(of: junk, with: " ")
+            }
+            tail = tail.replacingOccurrences(of: "-", with: " ")
+                              .replacingOccurrences(of: "_", with: " ")
+                              .trimmingCharacters(in: .whitespaces)
+            family = tail.split(separator: " ").joined(separator: " ")
+        }
+
+        let kind: String
+        if low.contains("embed") { kind = "嵌入" }
+        else if low.contains("whisper") || low.contains("asr") { kind = "语音识别" }
+        else if low.contains("diffusion") || low.contains("sdxl") || low.contains("stable-diffusion") { kind = "图像生成" }
+        else if low.contains("tts") || low.contains("chatterbox") || low.contains("kokoro")
+                || low.contains("voice") || low.contains("speech") { kind = "语音合成" }
+        else if low.contains("vlm") || low.contains("paligemma") || low.contains("internvl")
+                || low.contains("moondream") || low.contains("vision") { kind = "视觉" }
+        else if low.contains("llm") || low.contains("chat") || low.contains("instruct")
+                || low.contains("qwen") || low.contains("llama") || low.contains("gemma")
+                || low.contains("phi") || low.contains("mistral") || low.contains("smol")
+                || low.contains("gpt") || low.contains("deepseek") || low.contains("minicpm") { kind = "对话" }
+        else { kind = "其他" }
+
+        return ANEIdentity(family: family, params: paramsToken(in: low), kind: kind)
+    }
+
+    /// 家族关键词后面紧跟的版本号：qwen3 → 3、llama-3.2 → 3.2、gemma-4 → 4
+    nonisolated static func versionAfter(_ key: String, in low: String) -> String {
+        guard let r = low.range(of: key) else { return "" }
+        var rest = low[r.upperBound...].drop(while: { $0 == "-" || $0 == "_" || $0 == "." || $0 == " " })
+        if rest.first == "v" { rest = rest.dropFirst() }
+        let digits = rest.prefix(while: { $0.isNumber || $0 == "." })
+        let trimmed = digits.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        // 版本号不会太长，超过 3 位的当作别的数字（比如参数量）忽略
+        return trimmed.count <= 3 && !trimmed.isEmpty ? trimmed : ""
     }
 
     // MARK: 安装（从镜像整仓拉下来）

@@ -1409,13 +1409,15 @@ struct ANEAccelCard: View {
                             .font(.system(size: 10))
                             .foregroundColor(e.ready ? Color(red: 0.45, green: 0.75, blue: 1) : .white.opacity(0.3))
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(e.repo)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundColor(.white.opacity(0.85))
-                            Text(e.paramsText + " · " + byteText(e.bytes))
-                                .font(.system(size: 9.5))
-                                .foregroundColor(.white.opacity(0.36))
+                            Text(ANEModelStore.identify(e.repo).title)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundColor(.white.opacity(0.88))
                                 .lineLimit(1)
+                            Text(ANEModelStore.identify(e.repo).kind + " · " + byteText(e.bytes) + " · " + e.repo)
+                                .font(.system(size: 9))
+                                .foregroundColor(.white.opacity(0.32))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
                         Spacer(minLength: 6)
                         Button(L("删除")) { store.remove(e) }
@@ -1432,9 +1434,17 @@ struct ANEAccelCard: View {
                 if let job = store.jobs[key] {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
-                            Text(key)
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundColor(.white.opacity(0.7))
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(ANEModelStore.identify(key).title)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundColor(.white.opacity(0.85))
+                                    .lineLimit(1)
+                                Text(key)
+                                    .font(.system(size: 8.5, design: .monospaced))
+                                    .foregroundColor(.white.opacity(0.26))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
                             Spacer(minLength: 4)
                             Text(job.stage == .failed ? L("失败")
                                  : job.stage == .cancelled ? L("已取消")
@@ -1533,7 +1543,7 @@ struct ANEAccelCard: View {
                     Spacer(minLength: 0)
                 }
                 .padding(10)
-                .frame(width: 320, height: 120, alignment: .top)
+                .frame(width: 340, height: 120, alignment: .top)
             }
 
             ScrollView {
@@ -1543,7 +1553,7 @@ struct ANEAccelCard: View {
                     }
                 }
             }
-            .frame(width: 320, height: 260)
+            .frame(width: 340, height: 320)
 
             if !store.catalogText.isEmpty && !store.catalog.isEmpty {
                 Text(store.catalogText)
@@ -1562,14 +1572,23 @@ struct ANEAccelCard: View {
         let job = store.job(for: item.repo)
         HStack(spacing: 7) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(item.repo)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundColor(.white.opacity(0.85))
+                HStack(spacing: 5) {
+                    Text(item.title)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(.white.opacity(0.88))
+                        .lineLimit(1)
+                    Text(item.kindText)
+                        .font(.system(size: 8.5))
+                        .foregroundColor(.white.opacity(0.45))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.white.opacity(0.07)))
+                }
+                Text(byteText(item.bytes) + " · \(item.fileCount) 文件 · " + item.repo)
+                    .font(.system(size: 8.5, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.28))
                     .lineLimit(1)
-                Text(item.paramsText + " · " + byteText(item.bytes) + " · \(item.fileCount) 文件")
-                    .font(.system(size: 9))
-                    .foregroundColor(.white.opacity(0.36))
-                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
             Spacer(minLength: 4)
 
