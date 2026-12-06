@@ -1377,8 +1377,8 @@ struct ANEAccelCard: View {
                 Spacer(minLength: 8)
 
                 Button {
-                    store.rescan()
                     model.anePickerOpen.toggle()
+                    if model.anePickerOpen { store.scanCatalog() }
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 11, weight: .semibold))
@@ -1389,7 +1389,7 @@ struct ANEAccelCard: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .help(L("从本机已下载的模型里选一个来加速"))
+                .help(L("从镜像里挑一个完整的 CoreML 模型下载"))
                 .popover(isPresented: Binding(get: { model.anePickerOpen },
                                              set: { model.anePickerOpen = $0 }),
                          arrowEdge: .bottom) {
@@ -1398,7 +1398,7 @@ struct ANEAccelCard: View {
             }
 
             if store.entries.isEmpty {
-                Text(L("还没有 ANE 模型。点右上角「+」，从已下载的本地模型里选一个。"))
+                Text(L("还没有 ANE 模型。点右上角「+」，从镜像里挑一个下载。"))
                     .font(.system(size: 10.5))
                     .foregroundColor(.white.opacity(0.38))
                     .fixedSize(horizontal: false, vertical: true)
@@ -1409,10 +1409,10 @@ struct ANEAccelCard: View {
                             .font(.system(size: 10))
                             .foregroundColor(e.ready ? Color(red: 0.45, green: 0.75, blue: 1) : .white.opacity(0.3))
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(e.sourceModel)
+                            Text(e.repo)
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundColor(.white.opacity(0.85))
-                            Text(e.repo + " · " + e.params + " · " + byteText(e.bytes))
+                            Text(e.paramsText + " · " + byteText(e.bytes))
                                 .font(.system(size: 9.5))
                                 .foregroundColor(.white.opacity(0.36))
                                 .lineLimit(1)
@@ -1437,12 +1437,25 @@ struct ANEAccelCard: View {
                                 .foregroundColor(.white.opacity(0.7))
                             Spacer(minLength: 4)
                             Text(job.stage == .failed ? L("失败")
+                                 : job.stage == .cancelled ? L("已取消")
                                  : job.stage == .done ? L("完成")
                                  : "\(Int(job.progress * 100))%")
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundColor(job.stage == .failed
                                                  ? Color(red: 1, green: 0.55, blue: 0.5)
                                                  : .white.opacity(0.6))
+                            if store.isInstalling(key) {
+                                Button {
+                                    store.cancelInstall(key)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(.white.opacity(0.55))
+                                        .contentShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .help(L("停止下载"))
+                            }
                         }
                         ProgressView(value: job.progress)
                             .progressViewStyle(.linear)
@@ -1473,18 +1486,19 @@ struct ANEAccelCard: View {
     private var localPicker: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Text(L("本机已下载的模型"))
+                Text(L("镜像里可下载的 CoreML 模型"))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundColor(.white.opacity(0.8))
                 Spacer(minLength: 4)
                 Button {
-                    store.rescan()
+                    store.scanCatalog(force: true)
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 10))
                         .foregroundColor(.white.opacity(0.5))
                 }
                 .buttonStyle(.plain)
+                .help(L("重新扫一遍镜像"))
                 Button { model.anePickerOpen = false } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 9, weight: .semibold))
@@ -1499,48 +1513,95 @@ struct ANEAccelCard: View {
 
             Divider().opacity(0.15)
 
+            if store.catalogScanning || store.catalog.isEmpty {
+                HStack(spacing: 6) {
+                    if store.catalogScanning { ProgressView().controlSize(.small) }
+                    Text(store.catalogText.isEmpty ? L("正在搜索镜像…") : store.catalogText)
+                        .font(.system(size: 10))
+                        .foregroundColor(.white.opacity(0.45))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(10)
+                .frame(width: 320, height: 120, alignment: .top)
+            }
+
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    if store.locals.isEmpty {
-                        Text(L("没扫到本地模型：确认 Ollama 里已经 pull 过，或把 gguf 放到外置盘 Models 目录。"))
-                            .font(.system(size: 10))
-                            .foregroundColor(.white.opacity(0.36))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
-                    }
-                    ForEach(store.locals) { m in
-                        Button {
-                            store.install(m)
-                            model.anePickerOpen = false
-                        } label: {
-                            HStack(spacing: 7) {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(m.name)
-                                        .font(.system(size: 10.5, design: .monospaced))
-                                        .foregroundColor(.white.opacity(0.85))
-                                        .lineLimit(1)
-                                    Text(m.source + " · " + m.paramsText + " · " + byteText(m.bytes))
-                                        .font(.system(size: 9))
-                                        .foregroundColor(.white.opacity(0.36))
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: 4)
-                                if store.aneAvailable(for: m.id) {
-                                    Image(systemName: "bolt.fill")
-                                        .font(.system(size: 9))
-                                        .foregroundColor(Color(red: 0.45, green: 0.75, blue: 1))
-                                }
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+                    ForEach(store.catalog) { item in
+                        catalogRow(item)
                     }
                 }
             }
-            .frame(width: 300, height: 260)
+            .frame(width: 320, height: 260)
+
+            if !store.catalogText.isEmpty && !store.catalog.isEmpty {
+                Text(store.catalogText)
+                    .font(.system(size: 9))
+                    .foregroundColor(.white.opacity(0.32))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+            }
         }
+    }
+
+    @ViewBuilder
+    private func catalogRow(_ item: ANECatalogItem) -> some View {
+        let installed = store.entry(forRepo: item.repo)?.ready == true
+        let job = store.job(for: item.repo)
+        HStack(spacing: 7) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.repo)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.85))
+                    .lineLimit(1)
+                Text(item.paramsText + " · " + byteText(item.bytes) + " · \(item.fileCount) 文件")
+                    .font(.system(size: 9))
+                    .foregroundColor(.white.opacity(0.36))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+
+            if let job, job.stage == .downloading || job.stage == .fetching || job.stage == .verifying {
+                Text("\(Int(job.progress * 100))%")
+                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.55))
+                Button {
+                    store.cancelInstall(item.repo)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundColor(.white.opacity(0.55))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help(L("停止下载"))
+            } else if job?.stage == .cancelled {
+                Text(L("已取消"))
+                    .font(.system(size: 9.5))
+                    .foregroundColor(.white.opacity(0.35))
+                Button(L("重试")) { store.install(item) }
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundColor(Color(red: 0.62, green: 0.84, blue: 1))
+                    .buttonStyle(.plain)
+            } else if installed {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 9))
+                    .foregroundColor(Color(red: 0.45, green: 0.75, blue: 1))
+            } else {
+                Button(L("下载")) {
+                    store.install(item)
+                }
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundColor(Color(red: 0.62, green: 0.84, blue: 1))
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
     }
 }
 

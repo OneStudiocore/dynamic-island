@@ -1,23 +1,24 @@
 import Foundation
 
-// MARK: - 神经网络引擎（ANE）模型：扫描本机已有模型 → 从国内镜像拉同参数的 CoreML 版
+// MARK: - 神经网络引擎（ANE）模型：从国内镜像挑完整的 CoreML 仓库 → 下载到外置盘 → 岛内点亮闪电
 
-/// 本机已经下载好的一个模型（Ollama / LM Studio / 外置盘里的 gguf）
-struct LocalModelInfo: Identifiable, Equatable {
-    var id: String            // 唯一键：ollama 用 tag，其余用路径
-    var name: String          // 显示名
-    var source: String        // Ollama / LM Studio / 外置盘
-    var params: String        // "2B" / "7B" / "" 认不出
-    var bytes: Int64
-    var path: String
+/// 镜像里一个「文件齐全、能装」的 CoreML 仓库
+struct ANECatalogItem: Identifiable, Equatable {
+    var id: String { repo }
+    var repo: String            // 作者/仓库名
+    var params: String          // 从名字里认出来的参数量，"2B" / ""
+    var bytes: Int64            // 整包大小
+    var fileCount: Int
+    var downloads: Int
+    var isChat: Bool            // 名字看着像对话模型
 
     var paramsText: String { params.isEmpty ? L("参数未知") : params }
 }
 
 /// 一个已经落在盘上的 CoreML（ANE 可跑）模型
 struct ANEModelEntry: Identifiable, Equatable, Codable {
-    var id: String { sourceModel }
-    var sourceModel: String   // 对应的本机模型，例如 gemma2:2b
+    var id: String { repo }
+    var sourceModel: String   // 镜像仓库名
     var repo: String          // huggingface 仓库
     var params: String
     var dir: String           // 落盘目录
@@ -25,14 +26,16 @@ struct ANEModelEntry: Identifiable, Equatable, Codable {
     var addedAt: Date
     /// 只有真的解出 mlpackage / mlmodelc 才算能跑
     var ready: Bool
+
+    var paramsText: String { params.isEmpty ? L("参数未知") : params }
 }
 
 /// 一次拉取任务的状态
 struct ANEInstallJob: Equatable {
     enum Stage: String {
-        case searching, downloading, verifying, failed, done
+        case fetching, downloading, verifying, failed, cancelled, done
     }
-    var stage: Stage = .searching
+    var stage: Stage = .fetching
     var progress: Double = 0
     var text: String = ""
     var repo: String = ""
@@ -42,10 +45,15 @@ struct ANEInstallJob: Equatable {
 final class ANEModelStore: ObservableObject {
     static let shared = ANEModelStore()
 
-    @Published private(set) var locals: [LocalModelInfo] = []
+    @Published private(set) var catalog: [ANECatalogItem] = []
     @Published private(set) var entries: [ANEModelEntry] = []
     @Published private(set) var jobs: [String: ANEInstallJob] = [:]
-    @Published private(set) var scanning = false
+    @Published private(set) var catalogScanning = false
+    @Published private(set) var catalogText = ""
+    @Published private(set) var catalogScannedAt: Date?
+
+    /// 每个仓库的下载任务，留着手柄才能「随时掐掉」
+    private var installTasks: [String: Task<Void, Never>] = [:]
 
     /// 模型一律放外置盘；盘没挂时退回应用数据目录，并在 UI 上如实说明
     static let preferredRoot = "/Volumes/macos/DynamicIsland/ANE"
@@ -71,7 +79,6 @@ final class ANEModelStore: ObservableObject {
 
     init() {
         load()
-        rescan()
     }
 
     // MARK: 记录
@@ -106,8 +113,11 @@ final class ANEModelStore: ObservableObject {
 
     // MARK: 对外查询
 
+    /// 当前选的本地模型能不能改走 ANE：盘上得有一个参数量对得上的 ready 包
     func entry(for model: String) -> ANEModelEntry? {
-        entries.first { $0.sourceModel == model && $0.ready }
+        let want = Self.paramsToken(in: model)
+        guard !want.isEmpty else { return nil }
+        return entries.first { $0.ready && $0.params == want }
     }
 
     /// 这个模型有没有「对应参数的苹果格式模型」——没有就不该出现闪电
@@ -115,94 +125,135 @@ final class ANEModelStore: ObservableObject {
         entry(for: model) != nil
     }
 
-    func job(for model: String) -> ANEInstallJob? { jobs[model] }
-
-    // MARK: 扫描本机模型
-
-    func rescan() {
-        scanning = true
-        let list = Self.scanLocalModels()
-        locals = list
-        scanning = false
+    /// 某个仓库是不是已经装过
+    func entry(forRepo repo: String) -> ANEModelEntry? {
+        entries.first { $0.repo == repo }
     }
 
-    nonisolated static func scanLocalModels() -> [LocalModelInfo] {
-        var out: [LocalModelInfo] = []
-        let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser
+    func job(for model: String) -> ANEInstallJob? { jobs[model] }
 
-        // 1) Ollama：本机装法不止一种，尽量都找一遍
-        //    （有人把 OLLAMA_MODELS 指到外置盘，那就只有那份 manifests 才是真的）
-        var manifestRoots: [URL] = [home.appendingPathComponent(".ollama/models/manifests")]
-        if let env = ProcessInfo.processInfo.environment["OLLAMA_MODELS"], !env.isEmpty {
-            manifestRoots.append(URL(fileURLWithPath: env).appendingPathComponent("manifests"))
-        }
-        manifestRoots.append(URL(fileURLWithPath: "/Volumes/macos/manifests"))
-        manifestRoots.append(URL(fileURLWithPath: "/Volumes/macos/models/manifests"))
-        for manifests in manifestRoots where fm.fileExists(atPath: manifests.path) {
-        if let en = fm.enumerator(at: manifests, includingPropertiesForKeys: [.fileSizeKey]) {
-            for case let url as URL in en {
-                guard url.pathExtension.isEmpty else { continue }
-                guard let data = try? Data(contentsOf: url),
-                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let layers = obj["layers"] as? [[String: Any]] else { continue }
-                // 文件名就是 tag
-                let tag = url.lastPathComponent
-                // 真正的模型名在倒数第二级目录
-                let name = url.deletingLastPathComponent().lastPathComponent
-                let modelID = name.contains(":") ? name : "\(name):\(tag)"
-                var bytes: Int64 = 0
-                for l in layers {
-                    if let size = l["size"] as? Int64 { bytes += size }
-                    else if let size = l["size"] as? Int { bytes += Int64(size) }
-                }
-                out.append(LocalModelInfo(id: modelID, name: modelID, source: "Ollama",
-                                          params: paramsToken(in: modelID),
-                                          bytes: bytes, path: url.path))
-            }
-        }
+    // MARK: 扫描镜像
 
+    /// 一次搜多个关键词，再逐个核对文件是否齐全（有缺文件的一律不列）
+    func scanCatalog(force: Bool = false) {
+        if catalogScanning { return }
+        if !force, !catalog.isEmpty, let t = catalogScannedAt, Date().timeIntervalSince(t) < 600 {
+            return
         }
+        catalogScanning = true
+        catalogText = L("正在搜索镜像里的 CoreML 仓库…")
+        Task { await runCatalogScan() }
+    }
 
-        // 2) LM Studio
-        let lmDirs = [home.appendingPathComponent(".lmstudio/models"),
-                      home.appendingPathComponent(".cache/lm-studio/models")]
-        for dir in lmDirs {
-            if let en = fm.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey]) {
-                for case let url as URL in en where url.pathExtension.lowercased() == "gguf" {
-                    let name = url.deletingPathExtension().lastPathComponent
-                    let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                    out.append(LocalModelInfo(id: url.path, name: name, source: "LM Studio",
-                                              params: paramsToken(in: name),
-                                              bytes: Int64(size), path: url.path))
-                }
-            }
-        }
+    private func runCatalogScan() async {
+        defer { catalogScanning = false }
 
-        // 3) 外置盘里自己存的 gguf（只扫三层，别把整块盘翻一遍）
-        for base in ["/Volumes/macos/Models", "/Volumes/macos/GGUF"] {
-            guard fm.fileExists(atPath: base) else { continue }
-            let keys: [URLResourceKey] = [.fileSizeKey]
-            if let en = fm.enumerator(at: URL(fileURLWithPath: base),
-                                      includingPropertiesForKeys: keys,
-                                      options: [.skipsHiddenFiles]) {
-                for case let url as URL in en where url.pathExtension.lowercased() == "gguf" {
-                    let depth = url.pathComponents.count - URL(fileURLWithPath: base).pathComponents.count
-                    guard depth <= 3 else { continue }
-                    let name = url.deletingPathExtension().lastPathComponent
-                    let size = (try? url.resourceValues(forKeys: Set(keys)).fileSize) ?? 0
-                    out.append(LocalModelInfo(id: url.path, name: name, source: L("外置盘"),
-                                              params: paramsToken(in: name),
-                                              bytes: Int64(size), path: url.path))
-                }
-            }
-        }
-
-        // 去重（同一 tag 只留一条）+ 按名字排序
+        let queries = ["coreml", "coreml-llm", "mlpackage", "neural-engine", "ane"]
+        var ids: [String] = []
         var seen = Set<String>()
-        return out
-            .filter { seen.insert($0.id).inserted }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        for q in queries {
+            guard var comps = URLComponents(url: mirror.appendingPathComponent("api/models"),
+                                            resolvingAgainstBaseURL: false) else { continue }
+            comps.queryItems = [URLQueryItem(name: "search", value: q),
+                                URLQueryItem(name: "limit", value: "100"),
+                                URLQueryItem(name: "sort", value: "downloads"),
+                                URLQueryItem(name: "direction", value: "-1")]
+            guard let url = comps.url,
+                  let (data, _) = try? await URLSession.shared.data(from: url),
+                  let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { continue }
+            for item in list {
+                guard let id = item["id"] as? String else { continue }
+                if id.lowercased().contains("dataset") { continue }
+                if seen.insert(id).inserted { ids.append(id) }
+            }
+        }
+
+        // 只核对前 160 个，够列一大页了，别让用户干等
+        let probe = Array(ids.prefix(240))
+        catalogText = L("正在核对文件完整性") + " 0/\(probe.count)…"
+
+        var found: [ANECatalogItem] = []
+        var finished = 0
+        let width = 6
+        var index = 0
+        let mirrorURL = mirror
+        await withTaskGroup(of: ANECatalogItem?.self) { group in
+            func addNext() {
+                guard index < probe.count else { return }
+                let repo = probe[index]
+                index += 1
+                group.addTask { await Self.probeRepo(repo, mirror: mirrorURL) }
+            }
+            for _ in 0..<width { addNext() }
+            for await result in group {
+                finished += 1
+                if let item = result { found.append(item) }
+                let text = L("正在核对文件完整性") + " \(finished)/\(probe.count)…"
+                await MainActor.run { self.catalogText = text }
+                addNext()
+            }
+        }
+
+        found.sort {
+            if $0.isChat != $1.isChat { return $0.isChat }
+            if $0.downloads != $1.downloads { return $0.downloads > $1.downloads }
+            return $0.repo.localizedStandardCompare($1.repo) == .orderedAscending
+        }
+        catalog = found
+        catalogScannedAt = Date()
+        catalogText = found.isEmpty
+            ? L("镜像里没找到文件齐全的 CoreML 包")
+            : L("找到") + " \(found.count) " + L("个可下载的 CoreML 包")
+    }
+
+    /// 单个仓库核对：必须有 .mlpackage/.mlmodelc，且每个文件 size 都拿得到（清单不残缺）
+    nonisolated static func probeRepo(_ repo: String, mirror: URL) async -> ANECatalogItem? {
+        guard var c = URLComponents(url: mirror.appendingPathComponent("api/models/\(repo)"),
+                                    resolvingAgainstBaseURL: false) else { return nil }
+        c.queryItems = [URLQueryItem(name: "blobs", value: "true")]
+        guard let url = c.url,
+              let obj = await Self.fetchJSON(url),
+              let siblings = obj["siblings"] as? [[String: Any]] else { return nil }
+
+        var total: Int64 = 0
+        var count = 0
+        var hasPackage = false
+        for s in siblings {
+            guard let p = s["rfilename"] as? String else { continue }
+            if p.hasSuffix(".gitattributes") || p.hasSuffix(".md") { continue }
+            let size = (s["size"] as? Int64) ?? Int64((s["size"] as? Int) ?? 0)
+            // 少一个 size 就说明清单不全，装下来大概率缺文件
+            guard size > 0 else { return nil }
+            total += size
+            count += 1
+            let low = p.lowercased()
+            if low.contains(".mlpackage") || low.contains(".mlmodelc") { hasPackage = true }
+        }
+        guard hasPackage, count > 0, total > 0 else { return nil }
+
+        let low = repo.lowercased()
+        let chatWords = ["llm", "chat", "instruct", "qwen", "llama", "gemma", "phi",
+                         "mistral", "smol", "gpt", "deepseek", "minicpm"]
+        let isChat = chatWords.contains { low.contains($0) }
+        let downloads = (obj["downloads"] as? Int) ?? 0
+        return ANECatalogItem(repo: repo, params: paramsToken(in: repo), bytes: total,
+                              fileCount: count, downloads: downloads, isChat: isChat)
+    }
+
+    /// 镜像偶尔会抽风，抓一次失败就再试一次
+    nonisolated static func fetchJSON(_ url: URL, retries: Int = 1) async -> [String: Any]? {
+        var attempt = 0
+        while true {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 25
+            req.setValue("DynamicIsland/ANE", forHTTPHeaderField: "User-Agent")
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                return obj
+            }
+            if attempt >= retries { return nil }
+            attempt += 1
+        }
     }
 
     /// 从名字里认参数量：qwen2.5:0.5b / gemma2:2b / llama-3.2-3B-Instruct
@@ -218,29 +269,48 @@ final class ANEModelStore: ObservableObject {
         return num.uppercased() + "B"
     }
 
-    // MARK: 安装（从镜像拉 CoreML 版）
+    // MARK: 安装（从镜像整仓拉下来）
 
-    func install(_ local: LocalModelInfo) {
-        let key = local.id
-        if jobs[key]?.stage == .downloading { return }
-        jobs[key] = ANEInstallJob(stage: .searching, progress: 0,
-                                  text: L("正在镜像里找同参数的 CoreML 模型…"))
-        Task { await runInstall(local) }
+    func install(_ item: ANECatalogItem) {
+        let key = item.repo
+        if jobs[key]?.stage == .downloading || jobs[key]?.stage == .fetching { return }
+        jobs[key] = ANEInstallJob(stage: .fetching, progress: 0,
+                                  text: L("正在读取仓库文件清单…"), repo: key)
+        installTasks[key] = Task { [weak self] in
+            await self?.runInstall(item)
+            await MainActor.run { self?.installTasks[key] = nil }
+        }
     }
 
-    private func runInstall(_ local: LocalModelInfo) async {
-        let key = local.id
-        do {
-            guard !local.params.isEmpty else {
-                throw ANEError.message(L("名字里认不出参数量，没法匹配同参数的苹果格式模型"))
-            }
-            let repo = try await findRepo(for: local)
-            jobs[key]?.repo = repo
-            jobs[key]?.stage = .downloading
+    /// 用户在界面上点叉：立刻停止下载，并把半截文件清掉
+    func cancelInstall(_ repo: String) {
+        guard let job = jobs[repo], job.stage == .fetching
+                || job.stage == .downloading || job.stage == .verifying else { return }
+        installTasks[repo]?.cancel()
+        installTasks[repo] = nil
+        let dir = root.appendingPathComponent(sanitize(repo), isDirectory: true)
+        Task {
+            // 等下载任务真的松开文件，再删目录
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        jobs[repo] = ANEInstallJob(stage: .cancelled, progress: 0,
+                                   text: L("已取消，半截文件已清掉"), repo: repo)
+    }
 
-            let dir = root.appendingPathComponent(sanitize(local.name), isDirectory: true)
+    func isInstalling(_ repo: String) -> Bool {
+        guard let stage = jobs[repo]?.stage else { return false }
+        return stage == .fetching || stage == .downloading || stage == .verifying
+    }
+
+    private func runInstall(_ item: ANECatalogItem) async {
+        let key = item.repo
+        do {
+            try Task.checkCancellation()
+            jobs[key]?.stage = .downloading
+            let dir = root.appendingPathComponent(sanitize(item.repo), isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let bytes = try await download(repo: repo, into: dir) { [weak self] frac, file in
+            let bytes = try await download(repo: item.repo, into: dir) { [weak self] frac, file in
                 Task { @MainActor in
                     self?.jobs[key]?.progress = frac
                     self?.jobs[key]?.text = L("正在下载") + " " + file
@@ -249,48 +319,26 @@ final class ANEModelStore: ObservableObject {
 
             jobs[key]?.stage = .verifying
             let ready = Self.hasRunnablePackage(at: dir.path)
-            let entry = ANEModelEntry(sourceModel: local.id, repo: repo, params: local.params,
+            let entry = ANEModelEntry(sourceModel: item.repo, repo: item.repo, params: item.params,
                                       dir: dir.path, bytes: bytes, addedAt: Date(), ready: ready)
-            entries.removeAll { $0.sourceModel == local.id }
+            entries.removeAll { $0.repo == item.repo }
             entries.append(entry)
             save()
             jobs[key] = ANEInstallJob(stage: ready ? .done : .failed, progress: 1,
                                       text: ready ? L("已就绪，可在 AI 面板点闪电使用")
                                                   : L("下载完成但没找到 .mlpackage，不能跑"),
-                                      repo: repo)
+                                      repo: key)
+        } catch is CancellationError {
+            // 用户点了叉，状态上面已经写好了，这里只把半截目录清掉
+            let dir = root.appendingPathComponent(sanitize(key), isDirectory: true)
+            try? FileManager.default.removeItem(at: dir)
         } catch {
+            if Task.isCancelled { return }
             jobs[key] = ANEInstallJob(stage: .failed, progress: 0,
                                       text: (error as? LocalizedError)?.errorDescription
                                             ?? error.localizedDescription,
-                                      repo: jobs[key]?.repo ?? "")
+                                      repo: key)
         }
-    }
-
-    /// 在镜像里找：同参数 + CoreML/ANE 关键字
-    private func findRepo(for local: LocalModelInfo) async throws -> String {
-        let base = local.name
-            .replacingOccurrences(of: ":latest", with: "")
-            .components(separatedBy: CharacterSet(charactersIn: ":/")).first ?? local.name
-        let family = base.components(separatedBy: CharacterSet(charactersIn: "-_.")).first ?? base
-        var query = URLComponents(url: mirror.appendingPathComponent("api/models"), resolvingAgainstBaseURL: false)!
-        query.queryItems = [URLQueryItem(name: "search", value: family),
-                            URLQueryItem(name: "limit", value: "100")]
-        let (data, _) = try await URLSession.shared.data(from: query.url!)
-        guard let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            throw ANEError.message(L("镜像接口没返回可解析的列表"))
-        }
-        let paramKey = local.params.lowercased()          // "2b"
-        let candidates = list.compactMap { $0["id"] as? String }.filter { id in
-            let low = id.lowercased()
-            let ane = low.contains("coreml") || low.contains("ane") || low.contains("neural")
-            let same = low.contains(paramKey) || low.contains(paramKey.replacingOccurrences(of: "b", with: "B").lowercased())
-            let familyHit = low.contains(family.lowercased())
-            return ane && same && familyHit
-        }
-        guard let best = candidates.first else {
-            throw ANEError.message(L("镜像里没有 \(local.params) 的 CoreML 版本"))
-        }
-        return best
     }
 
     /// 下载整个仓库到目录，回调 0…1 的进度
@@ -315,6 +363,7 @@ final class ANEModelStore: ObservableObject {
         let total = max(1, files.reduce(Int64(0)) { $0 + $1.size })
         var done: Int64 = 0
         for f in files {
+            try Task.checkCancellation()
             let dest = dir.appendingPathComponent(f.path)
             try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
@@ -348,7 +397,7 @@ final class ANEModelStore: ObservableObject {
     func remove(_ entry: ANEModelEntry) {
         try? FileManager.default.removeItem(atPath: entry.dir)
         entries.removeAll { $0.id == entry.id }
-        jobs[entry.sourceModel] = nil
+        jobs[entry.repo] = nil
         save()
     }
 
