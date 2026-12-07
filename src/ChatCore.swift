@@ -57,6 +57,12 @@ enum ChatImage {
         return dataURL(from: image)
     }
 
+    /// 屏幕图与手动附件走同一条多模态消息通道；没有可用图像时原样返回。
+    static func appendingScreenImage(_ image: NSImage?, to pending: [String]) -> [String] {
+        guard let image, let dataURL = dataURL(from: image) else { return pending }
+        return pending + [dataURL]
+    }
+
     /// 剪贴板里现在有没有图；有就压成 data URL
     static func fromPasteboard() -> String? {
         let pb = NSPasteboard.general

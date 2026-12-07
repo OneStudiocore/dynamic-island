@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 
 // 轻量断言（不引 XCTest：仓库是纯 swiftc 工程，测试脚本直接编这一份）
 var passed = 0
@@ -368,6 +369,26 @@ check("陌生工具默认先问") {
     try expect(MCPToolPolicy.requiresApproval(tool: "demo/echo"))
     try expect(MCPToolPolicy.requiresApproval(tool: "custom/do_something"))
 }
+// MARK: - 11. 屏幕图进入本轮多模态消息
+
+check("屏幕图会追加为 data URL，手动附件不丢") {
+    let image = NSImage(size: NSSize(width: 32, height: 16))
+    image.lockFocus()
+    NSColor.systemBlue.setFill()
+    NSRect(x: 0, y: 0, width: 32, height: 16).fill()
+    image.unlockFocus()
+    let images = ChatImage.appendingScreenImage(image, to: ["data:image/jpeg;base64,manual"])
+    try expectEqual(images.count, 2)
+    try expectEqual(images.first, "data:image/jpeg;base64,manual")
+    try expect(images.last?.hasPrefix("data:image/jpeg;base64,") == true)
+    let raw = try expectNonNil(images.last.map(ChatImage.stripPrefix), "缺少屏幕图 data URL")
+    try expect(Data(base64Encoded: raw) != nil, "屏幕图必须是有效 base64")
+}
+check("没有屏幕图或图像编码失败时不制造空附件") {
+    let pending = ["data:image/jpeg;base64,manual"]
+    try expectEqual(ChatImage.appendingScreenImage(nil, to: pending), pending)
+}
+
 // MARK: - 汇总
 
 try? FileManager.default.removeItem(at: tmpRoot)

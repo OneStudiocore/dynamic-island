@@ -191,11 +191,14 @@ enum LlamaService {
 
 enum LlamaError: LocalizedError {
     case badStatus(Int)
+    case visionUnsupported(String)
 
     var errorDescription: String? {
         switch self {
         case .badStatus(let code):
             return "后端返回 \(code)"
+        case .visionUnsupported(let model):
+            return "\(model) 不支持图片输入，这次截图没有发送；请换用带 vision 的模型"
         }
     }
 }

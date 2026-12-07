@@ -10,6 +10,7 @@ mkdir -p build
 echo "==> 编译测试"
 swiftc -O \
   src/Core/*.swift \
+  src/ChatCore.swift \
   src/L10n.swift src/L10nEN.swift src/L10nJA.swift \
   src/Services/GuardianService.swift \
   src/Services/MCPClient.swift \

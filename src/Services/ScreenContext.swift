@@ -17,7 +17,7 @@ struct ScreenSnapshot {
     var image: NSImage?
 
     var isEmpty: Bool {
-        selectedText.isEmpty && ocrText.isEmpty && windowTitle.isEmpty
+        selectedText.isEmpty && ocrText.isEmpty && windowTitle.isEmpty && image == nil
     }
 
     /// 塞进 prompt 的一段紧凑描述

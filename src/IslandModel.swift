@@ -2782,7 +2782,7 @@ final class IslandModel: ObservableObject {
 
     func sendChat() {
         let text = chatDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let images = pendingImages
+        let images = ChatImage.appendingScreenImage(screenSnapshot?.image, to: pendingImages)
         guard (!text.isEmpty || !images.isEmpty), !chatBusy else { return }
         visionNotice = nil
 
@@ -2888,7 +2888,6 @@ final class IslandModel: ObservableObject {
                 return
             }
         }
-        screenCleanupAfterSend()
         runChat(text: prompt, images: images, alreadyAppended: alreadyAppended) { [weak self] history in
             guard let self else { return }
             try await self.streamIntoLastTurn(history: history, images: images)
@@ -2948,6 +2947,7 @@ final class IslandModel: ObservableObject {
                 chosen = vision
             } else {
                 visionNotice = "当前的模型没有视觉投影层（缺 mmproj），装一个带 vision 的模型就能识图"
+                throw LlamaError.visionUnsupported(chosen)
             }
         }
         // 点亮闪电且盘上真有 CoreML 包时，改走神经引擎；失败会回到下面的 GGUF 路径
@@ -2998,10 +2998,8 @@ final class IslandModel: ObservableObject {
 
     /// 发完这条就把屏幕上下文撤掉，别让它污染后面几轮
     private func screenCleanupAfterSend() {
-        if screenContextBlock != nil {
-            screenSnapshot = nil
-            screenContextBlock = nil
-        }
+        screenSnapshot = nil
+        screenContextBlock = nil
     }
 
     // MARK: 语音播报
@@ -3034,7 +3032,6 @@ final class IslandModel: ObservableObject {
         chatBusy = true
         chatCanRetry = false
         lastFailed = nil
-        screenCleanupAfterSend()
 
         let task = Task { [weak self] in
             guard let self else { return }
@@ -3050,6 +3047,7 @@ final class IslandModel: ObservableObject {
 
             for round in 0..<3 {
                 let history = self.buildHistory(extra: extra)
+                if round == 0 { self.screenCleanupAfterSend() }
                 do {
                     try await self.streamIntoLastTurn(history: history, images: images)
                 } catch {
@@ -3504,6 +3502,7 @@ final class IslandModel: ObservableObject {
             chatTurns.append(.init(role: "assistant", text: ""))
         }
         let history = buildHistory()
+        screenCleanupAfterSend()
         lastFailed = nil
         chatCanRetry = false
         measuredContextTokens = 0
