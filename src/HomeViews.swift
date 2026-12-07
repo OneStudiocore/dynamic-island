@@ -110,16 +110,18 @@ struct HomePanel: View {
     var body: some View {
         ZStack(alignment: .top) {
         VStack(spacing: 8 * s) {
-            // 第一排：环境、专注与机器状态。速记收进状态区，不再独占一整层。
-            // 三格同一个宽度，和第二排的等距节奏对上，整块主页才是一张规整的网格。
+            // 第一排：环境、专注与机器状态。天气横着拉长当主角，番茄钟收窄，状态区跟天气后面的余量
             GeometryReader { geo in
-                HStack(spacing: 10 * s) {
-                    let w = max(0, (geo.size.width - 20 * s) / 3)
+                let gap = 10 * s
+                let usable = max(0, geo.size.width - 2 * gap)
+                let wWeather = (usable * 0.40).rounded()
+                let wTimer = (usable * 0.27).rounded()
+                HStack(spacing: gap) {
                     WeatherCard(model: model)
-                        .frame(width: w, height: 124 * s)
+                        .frame(width: wWeather, height: 124 * s)
 
                     PomodoroCard(model: model)
-                        .frame(width: w, height: 124 * s)
+                        .frame(width: wTimer, height: 124 * s)
 
                     HomeGroup(scale: s) {
                         VStack(spacing: 0) {
@@ -129,7 +131,7 @@ struct HomePanel: View {
                             systemOverview
                         }
                     }
-                    .frame(width: w, height: 124 * s)
+                    .frame(width: max(0, usable - wWeather - wTimer), height: 124 * s)
                 }
             }
             .frame(height: 124 * s)
@@ -354,6 +356,9 @@ struct PomodoroCard: View {
                         .foregroundColor(.white.opacity(model.timer.running ? 0.55 : 0.30))
                 }
 
+                // 卡高被第一排锁死，上下各留一点弹性，内容才会在卡里垂直居中而不是贴顶
+                Spacer(minLength: 0)
+
                 HStack(spacing: 9 * s) {
                     ZStack {
                         Circle()
@@ -441,23 +446,7 @@ struct PomodoroCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
-                Spacer(minLength: 2 * s)
-
-                Rectangle()
-                    .fill(Color.white.opacity(0.05))
-                    .frame(height: 0.5 * s)
-
-                HStack(spacing: 4 * s) {
-                    Image(systemName: "hand.tap")
-                        .font(.system(size: 7 * s, weight: .medium))
-                    Text(L("点圆环调整时长"))
-                        .font(.system(size: 7.5 * s))
-                    Spacer(minLength: 0)
-                    Text(L("专注 · 休息"))
-                        .font(.system(size: 7 * s, weight: .medium))
-                        .foregroundColor(.white.opacity(0.24))
-                }
-                .foregroundColor(.white.opacity(0.28))
+                Spacer(minLength: 0)
             }
         }
     }
