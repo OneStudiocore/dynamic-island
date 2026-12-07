@@ -295,94 +295,287 @@ struct ExpandedView: View {
     }
 }
 
-// MARK: - 音乐面板
+// MARK: - 音乐面板（三列：播放卡 / 歌词 / 播放列表）
 
 struct MusicPanel: View {
     @ObservedObject var model: IslandModel
     private var s: CGFloat { model.screenScale }
 
+    private var np: NowPlaying? { model.nowPlaying }
+
     var body: some View {
-        if let np = model.nowPlaying {
-            VStack(spacing: 9 * s) {
-                HStack(alignment: .center, spacing: 13 * s) {
+        HStack(alignment: .top, spacing: 11 * s) {
+            playerColumn
+                .frame(width: 266 * s, alignment: .topLeading)
+            lyricsColumn
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+            playlistColumn
+                .frame(width: 186 * s, alignment: .topLeading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear { model.pollNowPlaying() }
+    }
+
+    // MARK: 第一列 · 封面 + 歌名 / 歌手 + 切歌 + 音量
+
+    @ViewBuilder
+    private var playerColumn: some View {
+        if let np {
+            VStack(alignment: .leading, spacing: 7 * s) {
+                HStack(alignment: .center, spacing: 10 * s) {
                     ArtworkView(image: np.artwork,
-                                size: 78 * s,
-                                radius: 18 * s,
+                                size: 58 * s,
+                                radius: 14 * s,
                                 accent: model.effectiveAccent,
                                 showShadow: true)
-
-                    VStack(alignment: .leading, spacing: 3 * s) {
-                        Text(np.title)
-                            .font(.system(size: 15 * s, weight: .semibold))
+                    VStack(alignment: .leading, spacing: 2 * s) {
+                        Text(np.title.isEmpty ? L("未知曲目") : np.title)
+                            .font(.system(size: 12.5 * s, weight: .semibold))
                             .foregroundColor(.white.opacity(0.95))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-
-                        Text(np.artist.isEmpty ? (np.album.isEmpty ? "未知来源" : np.album) : np.artist)
-                            .font(.system(size: 10.5 * s, weight: .medium))
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(np.artist.isEmpty ? L("未知艺术家") : np.artist)
+                            .font(.system(size: 9.5 * s))
                             .foregroundColor(.white.opacity(0.42))
                             .lineLimit(1)
+                        Text(np.platformName)
+                            .font(.system(size: 8.5 * s, weight: .medium))
+                            .foregroundColor(model.effectiveAccent.opacity(0.8))
+                            .lineLimit(1)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    HStack(spacing: 9 * s) {
-                        IslandIconButton(symbol: "backward.fill", size: 28 * s, scale: s) {
-                            model.previousTrack()
-                        }
-                        IslandIconButton(symbol: np.isPlaying ? "pause.fill" : "play.fill",
-                                         size: 42 * s,
-                                         scale: s,
-                                         tint: model.effectiveAccent,
-                                         filled: true) {
-                            model.togglePlayPause()
-                        }
-                        IslandIconButton(symbol: "forward.fill", size: 28 * s, scale: s) {
-                            model.nextTrack()
-                        }
-                    }
+                    Spacer(minLength: 0)
                 }
 
-                VStack(spacing: 3 * s) {
-                    ThinProgress(fraction: np.duration > 0 ? np.liveElapsed / np.duration : 0,
-                                 height: 3 * s,
-                                 tint: model.effectiveAccent)
-                    HStack {
-                        Text(formatTime(np.liveElapsed))
-                        Spacer()
-                        Text("-" + formatTime(max(0, np.duration - np.liveElapsed)))
-                    }
-                    .font(.system(size: 9 * s, weight: .medium, design: .rounded).monospacedDigit())
-                    .foregroundColor(.white.opacity(0.32))
+                ThinProgress(fraction: np.duration > 0 ? min(max(np.liveElapsed / np.duration, 0), 1) : 0,
+                             height: 2.5 * s,
+                             tint: model.effectiveAccent)
+                HStack {
+                    Text(Self.time(np.liveElapsed))
+                    Spacer()
+                    Text("-" + Self.time(max(0, np.duration - np.liveElapsed)))
                 }
+                .font(.system(size: 8.5 * s, weight: .medium, design: .rounded).monospacedDigit())
+                .foregroundColor(.white.opacity(0.3))
+
+                HStack(spacing: 8 * s) {
+                    IslandIconButton(symbol: "backward.fill", size: 24 * s, scale: s) { model.previousTrack() }
+                        .help(L("上一首"))
+                    IslandIconButton(symbol: np.isPlaying ? "pause.fill" : "play.fill",
+                                     size: 34 * s,
+                                     scale: s,
+                                     tint: model.effectiveAccent,
+                                     filled: true) { model.togglePlayPause() }
+                        .help(np.isPlaying ? L("暂停") : L("播放"))
+                    IslandIconButton(symbol: "forward.fill", size: 24 * s, scale: s) { model.nextTrack() }
+                        .help(L("下一首"))
+                    Spacer(minLength: 0)
+                }
+
+                volumeRow
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            HStack(spacing: 12 * s) {
-                ArtworkView(image: nil, size: 56 * s, radius: 14 * s, accent: model.effectiveAccent)
-                VStack(alignment: .leading, spacing: 4 * s) {
-                    Text(L("没有正在播放的内容"))
-                        .font(.system(size: 13.5 * s, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.88))
-                    Text(L("打开音乐 App，播放后这里会自动接管"))
-                        .font(.system(size: 10 * s))
-                        .foregroundColor(.white.opacity(0.35))
+            VStack(alignment: .leading, spacing: 8 * s) {
+                HStack(spacing: 10 * s) {
+                    ArtworkView(image: nil, size: 52 * s, radius: 13 * s, accent: model.effectiveAccent)
+                    VStack(alignment: .leading, spacing: 3 * s) {
+                        Text(L("没有正在播放的内容"))
+                            .font(.system(size: 12 * s, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.85))
+                        Text(L("任意音乐 App 播放后，这里会自动接管"))
+                            .font(.system(size: 9 * s))
+                            .foregroundColor(.white.opacity(0.35))
+                    }
                 }
-                Spacer()
-                Button {
-                    model.openApp(path: "/System/Applications/Music.app")
-                } label: {
-                    Text(L("打开音乐"))
-                        .font(.system(size: 10.5 * s, weight: .semibold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 11 * s)
-                        .padding(.vertical, 6 * s)
-                        .background(Capsule().fill(model.effectiveAccent.opacity(0.28)))
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6))
+                HStack(spacing: 5 * s) {
+                    ForEach(Array(Self.appCandidates.enumerated()), id: \.offset) { _, app in
+                        Button {
+                            NSWorkspace.shared.openApplication(
+                                at: app.url,
+                                configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
+                        } label: {
+                            Text(app.name)
+                                .font(.system(size: 8.5 * s, weight: .medium))
+                                .foregroundColor(.white.opacity(0.7))
+                                .padding(.horizontal, 8 * s)
+                                .padding(.vertical, 4 * s)
+                                .background(Capsule().fill(Color.white.opacity(0.08)))
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.1), lineWidth: 0.5))
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                .buttonStyle(.plain)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    /// 音量：拖动即改系统输出音量
+    private var volumeRow: some View {
+        HStack(spacing: 6 * s) {
+            Image(systemName: model.volume <= 0.001 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                .font(.system(size: 9 * s))
+                .foregroundColor(.white.opacity(0.4))
+                .frame(width: 12 * s)
+            Slider(value: Binding(get: { model.volume },
+                                  set: { (v: Double) in model.setVolume(v) }), in: 0...1)
+                .controlSize(.mini)
+                .tint(model.effectiveAccent)
+            Text("\(Int(model.volume * 100))")
+                .font(.system(size: 8.5 * s, weight: .medium, design: .rounded).monospacedDigit())
+                .foregroundColor(.white.opacity(0.35))
+                .frame(width: 20 * s, alignment: .trailing)
+        }
+    }
+
+    // MARK: 第二列 · 歌词
+
+    @ViewBuilder
+    private var lyricsColumn: some View {
+        VStack(alignment: .leading, spacing: 5 * s) {
+            sectionHeader(L("歌词"), trailing: model.lyricLines.isEmpty ? nil : "\(model.lyricLines.count) 行")
+            if model.lyricLines.isEmpty {
+                Text(np == nil ? L("放首歌，这里会跟着走") : L("这首没有歌词"))
+                    .font(.system(size: 10 * s))
+                    .foregroundColor(.white.opacity(0.28))
+                    .padding(.top, 6 * s)
+                Spacer(minLength: 0)
+            } else {
+                let idx = activeLyricIndex
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 6 * s) {
+                            ForEach(Array(model.lyricLines.enumerated()), id: \.offset) { i, line in
+                                Text(line.text)
+                                    .font(.system(size: (i == idx ? 11.5 : 10) * s,
+                                                  weight: i == idx ? .semibold : .regular))
+                                    .foregroundColor(.white.opacity(i == idx ? 0.96 : 0.4))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .id(i)
+                            }
+                        }
+                        .padding(.vertical, 2 * s)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .onAppear { if let idx { proxy.scrollTo(idx, anchor: .center) } }
+                    .onChange(of: idx) { _, new in
+                        guard let new else { return }
+                        withAnimation(.easeOut(duration: 0.22)) {
+                            proxy.scrollTo(new, anchor: .center)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    /// 有时间轴就按当前播放进度找当前行；纯文本歌词不高亮
+    private var activeLyricIndex: Int? {
+        guard let np, !model.lyricLines.isEmpty else { return nil }
+        let t = np.liveElapsed
+        guard model.lyricLines.contains(where: { $0.time >= 0 }) else { return nil }
+        var lo = 0, hi = model.lyricLines.count - 1
+        var ans: Int?
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            if model.lyricLines[mid].time <= t {
+                ans = mid; lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        return ans
+    }
+
+    // MARK: 第三列 · 播放列表
+
+    @ViewBuilder
+    private var playlistColumn: some View {
+        VStack(alignment: .leading, spacing: 5 * s) {
+            sectionHeader(L("播放列表"), trailing: model.recentTracks.isEmpty ? nil : "\(model.recentTracks.count)")
+            if model.recentTracks.isEmpty {
+                Text(L("听过的歌会记在这里"))
+                    .font(.system(size: 9.5 * s))
+                    .foregroundColor(.white.opacity(0.26))
+                    .padding(.top, 6 * s)
+                Spacer(minLength: 0)
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 2 * s) {
+                        ForEach(model.recentTracks) { t in
+                            let isCurrent = np?.title == t.title && np?.artist == t.artist
+                            HStack(spacing: 6 * s) {
+                                ArtworkView(image: t.artwork,
+                                            size: 18 * s,
+                                            radius: 4.5 * s,
+                                            accent: model.effectiveAccent)
+                                VStack(alignment: .leading, spacing: 0.5 * s) {
+                                    Text(t.title)
+                                        .font(.system(size: 9.5 * s, weight: isCurrent ? .semibold : .regular))
+                                        .foregroundColor(.white.opacity(isCurrent ? 0.95 : 0.66))
+                                        .lineLimit(1)
+                                    Text(t.artist.isEmpty ? t.platform : t.artist)
+                                        .font(.system(size: 8 * s))
+                                        .foregroundColor(.white.opacity(isCurrent ? 0.42 : 0.3))
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                                if isCurrent {
+                                    Image(systemName: "waveform")
+                                        .font(.system(size: 8 * s))
+                                        .foregroundColor(model.effectiveAccent)
+                                }
+                            }
+                            .padding(.vertical, 3 * s)
+                            .padding(.horizontal, 5 * s)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6 * s, style: .continuous)
+                                    .fill(Color.white.opacity(isCurrent ? 0.06 : 0))
+                            )
+                        }
+                    }
+                    .padding(.vertical, 1 * s)
+                }
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func sectionHeader(_ title: String, trailing: String? = nil) -> some View {
+        HStack(spacing: 4 * s) {
+            Text(title)
+                .font(.system(size: 9 * s, weight: .medium))
+                .foregroundColor(.white.opacity(0.45))
+            Spacer(minLength: 0)
+            if let trailing {
+                Text(trailing)
+                    .font(.system(size: 8 * s))
+                    .foregroundColor(.white.opacity(0.24))
+            }
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.white.opacity(0.06))
+                .frame(height: 0.5 * s)
+                .offset(y: 3 * s)
+        }
+        .padding(.bottom, 3 * s)
+    }
+
+    private static func time(_ v: Double) -> String {
+        guard v.isFinite, v > 0 else { return "0:00" }
+        let total = Int(v.rounded())
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    /// 没在播放时给几个常用平台的入口，装了的才显示
+    private static var appCandidates: [(name: String, url: URL)] {
+        [
+            ("Apple Music", URL(fileURLWithPath: "/System/Applications/Music.app")),
+            ("QQ 音乐", URL(fileURLWithPath: "/Applications/QQMusic.app")),
+            ("汽水音乐", URL(fileURLWithPath: "/Applications/汽水音乐.app")),
+            ("Spotify", URL(fileURLWithPath: "/Applications/Spotify.app"))
+        ].filter { FileManager.default.fileExists(atPath: $1.path) }
     }
 }
 

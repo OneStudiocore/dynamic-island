@@ -14,6 +14,20 @@ struct NowPlaying: Equatable {
 
     var isPlaying: Bool { playbackRate > 0 }
 
+    /// 界面上显示的平台名：不管哪个 App 在播，都归到这几个名字里
+    var platformName: String {
+        let id = sourceName.lowercased()
+        if id.contains("com.apple.music") { return "Apple Music" }
+        if id.contains("qqmusic") || id.contains("qq.music") { return "QQ 音乐" }
+        if id.contains("qishui") || id.contains("soda") || id.contains("bytedance") || id.contains("luna") {
+            return "汽水音乐"
+        }
+        if id.contains("spotify") { return "Spotify" }
+        if id.contains("netease") || id.contains("163") { return "网易云音乐" }
+        if id.contains("iina") || id.contains("vlc") { return "本地播放" }
+        return sourceName.isEmpty ? "系统正在播放" : sourceName
+    }
+
     var liveElapsed: Double {
         guard duration > 0 else { return 0 }
         guard isPlaying else { return min(elapsed, duration) }
@@ -27,6 +41,21 @@ struct NowPlaying: Equatable {
             && lhs.isPlaying == rhs.isPlaying
             && abs(lhs.duration - rhs.duration) < 0.5
             && lhs.artwork === rhs.artwork
+    }
+}
+
+/// 播放列表里的一条（自建「最近播放」，跨平台统一放一起）
+struct RecentTrack: Identifiable, Equatable {
+    let id = UUID()
+    var title: String
+    var artist: String
+    var platform: String
+    var artwork: NSImage?
+
+    var key: String { "\(title)|\(artist)|\(platform)" }
+
+    static func == (lhs: RecentTrack, rhs: RecentTrack) -> Bool {
+        lhs.key == rhs.key && lhs.artwork === rhs.artwork
     }
 }
 

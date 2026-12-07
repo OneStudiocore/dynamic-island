@@ -524,6 +524,10 @@ final class IslandModel: ObservableObject {
     @Published var panel: IslandPanel = .home
 
     @Published var nowPlaying: NowPlaying?
+    /// 当前这首的歌词（时间轴为空时是整段纯文本）
+    @Published var lyricLines: [LyricLine] = []
+    /// 播放列表：自建的「最近播放」，换歌就记一条，不受平台限制
+    @Published var recentTracks: [RecentTrack] = []
     @Published var timer = TimerState()
     @Published var cpu: Double = 0
     @Published var memory: Double = 0
@@ -4279,9 +4283,37 @@ final class IslandModel: ObservableObject {
             if changed {
                 self.updateAccent(from: np)
                 self.artworkVersion += 1
+                self.reloadLyrics(for: np)
+                self.rememberTrack(np)
             }
         }
     }
+
+    private func reloadLyrics(for np: NowPlaying?) {
+        guard let np, !np.title.isEmpty else {
+            lyricLines = []
+            return
+        }
+        let title = np.title, artist = np.artist, platform = np.platformName
+        LyricsService.shared.fetch(title: title, artist: artist, platform: platform) { [weak self] lines in
+            guard let self else { return }
+            // 换歌了就别把上一首的歌词塞进来
+            guard self.nowPlaying?.title == title else { return }
+            self.lyricLines = lines
+        }
+    }
+
+    private func rememberTrack(_ np: NowPlaying?) {
+        guard let np, !np.title.isEmpty else { return }
+        let item = RecentTrack(title: np.title, artist: np.artist,
+                               platform: np.platformName, artwork: np.artwork)
+        if let idx = recentTracks.firstIndex(where: { $0.key == item.key }) {
+            recentTracks.remove(at: idx)
+        }
+        recentTracks.insert(item, at: 0)
+        if recentTracks.count > 20 { recentTracks.removeLast(recentTracks.count - 20) }
+    }
+
 
     private func updateAccent(from np: NowPlaying?) {
         if let color = np?.artwork.flatMap({ ColorExtractor.dominantColor(from: $0) }) {
