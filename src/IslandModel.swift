@@ -2919,6 +2919,7 @@ final class IslandModel: ObservableObject {
                 onDelta: { [weak self] delta in
                     guard let self, let idx = self.chatTurns.indices.last else { return }
                     self.chatTurns[idx].text += delta
+                    if self.autoSpeak { StreamingSpeaker.shared.append(delta) }
                 })
             return
         }
@@ -2944,6 +2945,7 @@ final class IslandModel: ObservableObject {
             onDelta: { [weak self] delta in
                 guard let self, let idx = self.chatTurns.indices.last else { return }
                 self.chatTurns[idx].text += delta
+                if self.autoSpeak { StreamingSpeaker.shared.append(delta) }
             },
             onMetrics: { [weak self] promptTokens, evalTokens in
                 self?.measuredContextTokens = Double(promptTokens + evalTokens)
@@ -3024,6 +3026,13 @@ final class IslandModel: ObservableObject {
             var extra: [ChatMessage] = []
             var failure: String?
 
+            // 打开自动朗读时改成「边生成边念」：不再等整段说完
+            let live = self.autoSpeak
+            if live {
+                StreamingSpeaker.shared.begin(rate: SpeechService.shared.rate,
+                                              voice: SpeechService.shared.voiceID)
+            }
+
             for round in 0..<3 {
                 let history = self.buildHistory(extra: extra)
                 do {
@@ -3036,7 +3045,16 @@ final class IslandModel: ObservableObject {
                 }
 
                 let answer = self.chatTurns.last?.text ?? ""
-                guard round < 2, let call = MCPToolSyntax.parse(answer) else { break }
+                let call = round < 2 ? MCPToolSyntax.parse(answer) : nil
+                if call != nil, live {
+                    // 这一段是给工具用的，不是给人听的话，别把工具名念出来
+                    StreamingSpeaker.shared.stop()
+                }
+                guard round < 2, let call else { break }
+                if live {
+                    StreamingSpeaker.shared.begin(rate: SpeechService.shared.rate,
+                                                  voice: SpeechService.shared.voiceID)
+                }
 
                 // 先把调用状态显出来，别让界面空着
                 if let idx = self.chatTurns.indices.last {
@@ -3072,9 +3090,9 @@ final class IslandModel: ObservableObject {
             self.persistChatSoon()
 
             let answer = self.chatTurns.last?.text ?? ""
+            if live { StreamingSpeaker.shared.finish() }
             if failure == nil, !answer.isEmpty {
                 MemoryStore.shared.remember(question: prompt, answer: answer)
-                if self.autoSpeak { SpeechService.shared.speak(answer) }
             }
         }
         chatTask = task

@@ -96,6 +96,8 @@ final class SpeechService: NSObject, ObservableObject {
     }
 
     func stop() {
+        // 手点停止 / 重新念时，先把流式那一路也掐掉，别两路声音叠在一起
+        StreamingSpeaker.shared.stop()
         KokoroService.shared.stop()
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
         speaking = false
@@ -158,6 +160,158 @@ extension SpeechService: AVSpeechSynthesizerDelegate {
             self.speaking = false
             self.current = ""
         }
+    }
+}
+
+
+// MARK: - 边生成边念
+
+/// AI 一边往屏幕上吐字，这边一边按句念。
+///
+/// 为什么不用「整段念完再播」：等全部生成完再从头读，用户早就把字看完了，
+/// 朗读就成了纯噪音。这里改成攒够一句（遇到句号 / 问号 / 换行，或超过字数上限）
+/// 就立刻塞进 AVSpeechSynthesizer 的队列，合成器自己按顺序播，句间不留空档。
+@MainActor
+final class StreamingSpeaker {
+    static let shared = StreamingSpeaker()
+
+    /// 一句话最长多少字还没等到标点就先念（防止一口气憋着不出声）
+    private let softLimit = 48
+    /// 太短的片段不念（「好。」这种）
+    private let minChars = 4
+
+    private let synth = AVSpeechSynthesizer()
+    private var buffer = ""
+    private var active = false
+    private var spokenChars = 0
+
+    private init() {}
+
+    var isSpeaking: Bool { synth.isSpeaking }
+
+    /// 新一轮回答开始
+    func begin(rate: Float, voice: String) {
+        stop()
+        buffer = ""
+        spokenChars = 0
+        active = true
+        self.rate = rate
+        self.voiceID = voice
+    }
+
+    private var rate: Float = 0.48
+    private var voiceID: String = ""
+
+    /// 流式增量进来
+    func append(_ delta: String) {
+        guard active else { return }
+        buffer += delta
+        flushReady(force: false)
+    }
+
+    /// 回答结束（或被截断）
+    func finish() {
+        guard active else { return }
+        flushReady(force: true)
+        active = false
+    }
+
+    func stop() {
+        buffer = ""
+        active = false
+        if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
+    }
+
+    // MARK: 切句
+
+    /// 按标点切出能念的句子，剩下的留在 buffer 里继续攒
+    private func flushReady(force: Bool) {
+        // 念之前先把 Markdown 干掉（增量里的 ** 和 ` 会漏到语音里）
+        let cleaned = buffer
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "`", with: "")
+            .replacingOccurrences(of: "(?m)^#{1,6}\\s*", with: "", options: .regularExpression)
+
+        guard force else {
+            var emitted = ""
+            var rest = cleaned
+            while true {
+                guard let cut = Self.sentenceEnd(in: rest) else { break }
+                let head = String(rest[..<cut])
+                rest = String(rest[cut...])
+
+                let piece = SpeechService.plain(head)
+                if piece.count >= minChars {
+                    emitted += piece
+                    enqueue(piece)
+                }
+            }
+            // 攒太长还没标点：按逗号或硬切，先让声音出来
+            if let hard = Self.softCut(in: rest, limit: softLimit) {
+                let head = String(rest[..<hard])
+                rest = String(rest[hard...])
+                let piece = SpeechService.plain(head)
+                if piece.count >= minChars { enqueue(piece) }
+            }
+            _ = emitted
+            buffer = rest
+            return
+        }
+
+        let piece = SpeechService.plain(cleaned)
+        if !piece.isEmpty { enqueue(piece) }
+        buffer = ""
+    }
+
+    /// 返回第一个句末标点之后的位置
+    private static func sentenceEnd(in s: String) -> String.Index? {
+        for (i, ch) in s.enumerated() {
+            if "。！？!?；;".contains(ch) {
+                // 句号后面还有引号的情况一起吞掉
+                var idx = s.index(s.startIndex, offsetBy: i + 1)
+                while idx < s.endIndex, "”\"」』）)".contains(s[idx]) {
+                    idx = s.index(after: idx)
+                }
+                return idx
+            }
+            if ch == "\n" {
+                return s.index(s.startIndex, offsetBy: i + 1)
+            }
+        }
+        return nil
+    }
+
+    private static func softCut(in s: String, limit: Int) -> String.Index? {
+        guard s.count > limit else { return nil }
+        // 优先在逗号处断，让语气自然
+        var lastComma: String.Index?
+        for (i, ch) in s.enumerated() where i < limit {
+            if "，、, ".contains(ch) {
+                lastComma = s.index(s.startIndex, offsetBy: i + 1)
+            }
+        }
+        if let c = lastComma, s.distance(from: s.startIndex, to: c) >= limit / 2 { return c }
+        return s.index(s.startIndex, offsetBy: limit)
+    }
+
+    private func enqueue(_ text: String) {
+        let utter = AVSpeechUtterance(string: text)
+        if !voiceID.isEmpty, let v = AVSpeechSynthesisVoice(identifier: voiceID) {
+            utter.voice = v
+        } else {
+            let chinese = text.range(of: "\\p{Han}", options: .regularExpression) != nil
+            let lang = chinese ? "zh-CN" : "en-US"
+            let best = AVSpeechSynthesisVoice.speechVoices()
+                .filter { $0.language == lang }
+                .max { $0.quality.rawValue < $1.quality.rawValue }
+            utter.voice = best ?? AVSpeechSynthesisVoice(language: lang)
+        }
+        utter.rate = rate
+        // 句间只留极短气口，连着念才像在跟着输出
+        utter.preUtteranceDelay = 0.0
+        utter.postUtteranceDelay = 0.02
+        synth.speak(utter)
+        spokenChars += text.count
     }
 }
 
