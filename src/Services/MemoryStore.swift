@@ -209,17 +209,19 @@ final class MemoryStore: ObservableObject {
         let qTokens = Array(Set(Self.tokens(query))).filter { $0.count > 0 }
         guard !qTokens.isEmpty else { return [] }
 
-        let n = Double(docs.count)
         var scores: [Int: Double] = [:]
         for t in qTokens {
             guard let posting = index[t] else { continue }
-            let df = Double(posting.count)
-            let idf = log(1 + (n - df + 0.5) / (df + 0.5))
+            let idf = MemoryRanker.inverseDocumentFrequency(documentCount: docs.count,
+                                                            postingCount: posting.count)
             // 单字权重低一些，二元组更准
-            let weight = t.count >= 2 ? 1.0 : 0.35
             for (i, tf) in posting {
-                let norm = Double(tf) / (Double(docLen[i]) + 1)
-                scores[i, default: 0] += idf * (0.4 + norm * 12) * weight
+                scores[i, default: 0] += MemoryRanker.relevance(
+                    termFrequency: tf,
+                    documentLength: docLen[i],
+                    tokenLength: t.count,
+                    inverseDocumentFrequency: idf
+                )
             }
         }
         guard !scores.isEmpty else { return [] }
@@ -228,8 +230,7 @@ final class MemoryStore: ObservableObject {
         let now = Date()
         let hits = scores.map { (i, s) -> Hit in
             let days = now.timeIntervalSince(docs[i].date) / 86400
-            let recency = max(0, 1 - days / 30)
-            return Hit(doc: docs[i], score: s * (1 + 0.15 * recency))
+            return Hit(doc: docs[i], score: MemoryRanker.applyingRecency(to: s, ageInDays: days))
         }
         return hits.sorted { $0.score > $1.score }.prefix(limit).map { $0 }
     }

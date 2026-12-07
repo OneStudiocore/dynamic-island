@@ -73,6 +73,24 @@ enum MCPError: LocalizedError {
     }
 }
 
+// MARK: - 客户端身份
+
+enum MCPClientIdentity {
+    static let name = "DynamicIsland"
+
+    static var version: String { version(from: Bundle.main.infoDictionary) }
+
+    static func version(from info: [String: Any]?) -> String {
+        let short = (info?["CFBundleShortVersionString"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let short, !short.isEmpty { return short }
+        let build = (info?["CFBundleVersion"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let build, !build.isEmpty { return build }
+        return "unknown"
+    }
+}
+
 // MARK: - 单个服务连接
 
 /// 一条 MCP stdio 连接：起子进程、走 JSON-RPC 2.0、按行收发。
@@ -241,7 +259,7 @@ final class MCPConnection: @unchecked Sendable {
         _ = try await call("initialize", params: [
             "protocolVersion": "2024-11-05",
             "capabilities": ["roots": ["listChanged": false], "sampling": [:]],
-            "clientInfo": ["name": "DynamicIsland", "version": "1.6"]
+            "clientInfo": ["name": MCPClientIdentity.name, "version": MCPClientIdentity.version]
         ])
         notify("notifications/initialized")
     }
@@ -554,7 +572,9 @@ enum MCPToolSyntax {
     private static func decode(_ body: String) -> Call? {
         guard let data = body.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let tool = obj["tool"] as? String else { return nil }
+              let rawTool = obj["tool"] as? String else { return nil }
+        let tool = rawTool.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !tool.isEmpty else { return nil }
         var argsJSON = "{}"
         if let args = obj["args"],
            let d = try? JSONSerialization.data(withJSONObject: args),

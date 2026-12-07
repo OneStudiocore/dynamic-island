@@ -112,36 +112,7 @@ final class SpeechService: NSObject, ObservableObject {
 
     /// 念出来的东西不能带 Markdown 符号、代码块和链接
     nonisolated static func plain(_ raw: String) -> String {
-        var s = raw
-        // 代码块整段跳过：念代码没人听得懂
-        while let a = s.range(of: "```") {
-            if let b = s.range(of: "```", range: a.upperBound..<s.endIndex) {
-                s.removeSubrange(a.lowerBound..<b.upperBound)
-            } else {
-                s.removeSubrange(a.lowerBound..<s.endIndex)
-            }
-        }
-        s = s.replacingOccurrences(of: "`", with: "")
-        // 标题 / 引用 / 列表前缀
-        s = s.replacingOccurrences(of: "(?m)^#{1,6}\\s*", with: "", options: .regularExpression)
-        s = s.replacingOccurrences(of: "(?m)^\\s*[-*+]\\s+", with: "", options: .regularExpression)
-        s = s.replacingOccurrences(of: "(?m)^\\s*>\\s?", with: "", options: .regularExpression)
-        // 粗斜体与链接
-        s = s.replacingOccurrences(of: "\\*\\*([^*]+)\\*\\*", with: "$1", options: .regularExpression)
-        s = s.replacingOccurrences(of: "\\*([^*]+)\\*", with: "$1", options: .regularExpression)
-        s = s.replacingOccurrences(of: "\\[([^\\]]+)\\]\\([^)]*\\)", with: "$1", options: .regularExpression)
-        s = s.replacingOccurrences(of: "https?://\\S+", with: "", options: .regularExpression)
-        // 连续空行合成一个停顿
-        s = s.replacingOccurrences(of: "\\n{2,}", with: "。", options: .regularExpression)
-        s = s.replacingOccurrences(of: "\n", with: "，")
-        s = s.replacingOccurrences(of: "\\s{2,}", with: " ", options: .regularExpression)
-        s = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        // 太长就念前 800 字，剩下的人自己看
-        if s.count > 800 {
-            let cut = s.index(s.startIndex, offsetBy: 800)
-            s = String(s[..<cut]) + "……后面还有，看屏幕吧。"
-        }
-        return s
+        SpeechText.plain(raw)
     }
 }
 

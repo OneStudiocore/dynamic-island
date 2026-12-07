@@ -99,7 +99,7 @@ struct EnhancePage: View {
 
     private var screenCard: some View {
         SettingsCard(title: "屏幕感知") {
-            Text("问「这页写的什么」「帮我改改这段」，AI 会先看清你当前的窗口。截图只在本机做 OCR，不上传。")
+            Text("抓取窗口后，选中文字和 OCR 在本机处理；发送消息时，截图与屏幕文字会随这一轮对话交给当前模型端点。用云端模型时会离开本机，发完即清除屏幕附件。")
                 .font(.system(size: 11))
                 .foregroundColor(.white.opacity(0.5))
                 .fixedSize(horizontal: false, vertical: true)

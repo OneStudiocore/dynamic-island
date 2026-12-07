@@ -6,7 +6,7 @@ import ApplicationServices
 /// 一眼「屏幕上下文」：现在在用哪个 App、在看什么窗口、
 /// 选中了哪段字、窗口里写了什么（OCR）。
 ///
-/// 全程本地：截图只落在临时目录，OCR 走系统 Vision，不上传任何东西。
+/// 抓取与 OCR 在本机完成；发送聊天时，图片和识别文字会随当轮请求交给当前模型端点。
 struct ScreenSnapshot {
     var appName: String = ""
     var bundleID: String = ""

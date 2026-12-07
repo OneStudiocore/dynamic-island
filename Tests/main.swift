@@ -389,6 +389,74 @@ check("没有屏幕图或图像编码失败时不制造空附件") {
     try expectEqual(ChatImage.appendingScreenImage(nil, to: pending), pending)
 }
 
+// MARK: - 12. MCP 工具块解析与版本同步
+
+check("围栏工具块能解析嵌套参数与字符串中的大括号") {
+    let text = "先查一下\n```tool\n{\"tool\":\"filesystem/read_file\",\"args\":{\"path\":\"/tmp/a\",\"note\":\"brace } only\"}}\n```"
+    let call = try expectNonNil(MCPToolSyntax.parse(text), "没有解析出围栏工具块")
+    try expectEqual(call.tool, "filesystem/read_file")
+    let data = try expectNonNil(call.argsJSON.data(using: .utf8), "参数不是 UTF-8")
+    let args = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    try expectEqual(args?["path"] as? String, "/tmp/a")
+    try expectEqual(args?["note"] as? String, "brace } only")
+}
+check("裸工具调用可从正文剥离") {
+    let text = "前tool: {\"tool\":\"demo/shell\",\"args\":{\"command\":\"printf '{ok}'\"}}后"
+    let call = try expectNonNil(MCPToolSyntax.parse(text), "没有解析出裸工具块")
+    try expectEqual(call.tool, "demo/shell")
+    try expect(call.argsJSON.contains("printf"), "命令参数丢失")
+    try expectEqual(MCPToolSyntax.strip(text), "前后")
+}
+check("空工具名、坏 JSON 和未闭合块不执行") {
+    try expect(MCPToolSyntax.parse("tool {\"tool\":\"  \",\"args\":{}}") == nil)
+    try expect(MCPToolSyntax.parse("tool {bad json}") == nil)
+    try expect(MCPToolSyntax.parse("tool {\"tool\":\"demo/shell\"") == nil)
+}
+check("MCP 客户端版本跟随 App 信息") {
+    try expectEqual(MCPClientIdentity.version(from: ["CFBundleShortVersionString": "2.3.4", "CFBundleVersion": "99"]), "2.3.4")
+    try expectEqual(MCPClientIdentity.version(from: ["CFBundleShortVersionString": " ", "CFBundleVersion": "100"]), "100")
+    try expectEqual(MCPClientIdentity.version(from: nil), "unknown")
+}
+
+// MARK: - 13. 播报文本清洗
+
+check("播报去掉代码、Markdown 与链接但保留正文") {
+    let raw = "# 标题\n- **重点** [链接](https://example.com)\n```swift\nlet secret = 1\n```\n尾巴 https://example.com/end"
+    let text = SpeechText.plain(raw)
+    for wanted in ["标题", "重点", "链接", "尾巴"] {
+        try expect(text.contains(wanted), "正文丢失：\(wanted)")
+    }
+    for unwanted in ["secret", "```", "**", "http", "#"] {
+        try expect(!text.contains(unwanted), "不该念出：\(unwanted)")
+    }
+}
+check("未闭合代码块不念，超长回复有收尾提示") {
+    try expectEqual(SpeechText.plain("正常回答\n```swift\nlet x = 1"), "正常回答")
+    let long = SpeechText.plain(String(repeating: "甲", count: 850))
+    try expect(long.hasSuffix("……后面还有，看屏幕吧。"))
+    try expect(long.count < 850)
+}
+
+// MARK: - 14. 本地记忆检索计分
+
+check("稀有词与中文二元组权重大于常见词和单字") {
+    let rare = MemoryRanker.inverseDocumentFrequency(documentCount: 100, postingCount: 1)
+    let common = MemoryRanker.inverseDocumentFrequency(documentCount: 100, postingCount: 80)
+    try expect(rare > common)
+    let bigram = MemoryRanker.relevance(termFrequency: 1, documentLength: 30, tokenLength: 2, inverseDocumentFrequency: rare)
+    let single = MemoryRanker.relevance(termFrequency: 1, documentLength: 30, tokenLength: 1, inverseDocumentFrequency: rare)
+    try expect(bigram > single)
+}
+check("词频加分、长文档归一化、30 天后不再有时间加成") {
+    let repeated = MemoryRanker.relevance(termFrequency: 3, documentLength: 30, tokenLength: 2, inverseDocumentFrequency: 1)
+    let once = MemoryRanker.relevance(termFrequency: 1, documentLength: 30, tokenLength: 2, inverseDocumentFrequency: 1)
+    let longDoc = MemoryRanker.relevance(termFrequency: 1, documentLength: 300, tokenLength: 2, inverseDocumentFrequency: 1)
+    try expect(repeated > once && once > longDoc)
+    try expectEqual(MemoryRanker.applyingRecency(to: 10, ageInDays: 0), 11.5)
+    try expectEqual(MemoryRanker.applyingRecency(to: 10, ageInDays: 30), 10)
+    try expectEqual(MemoryRanker.applyingRecency(to: 10, ageInDays: 90), 10)
+}
+
 // MARK: - 汇总
 
 try? FileManager.default.removeItem(at: tmpRoot)
