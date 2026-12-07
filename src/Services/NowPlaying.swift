@@ -102,7 +102,21 @@ final class NowPlayingService {
             guard let self else { return }
             let title = (info["kMRMediaRemoteNowPlayingInfoTitle"] as? String) ?? ""
             guard !title.isEmpty else {
-                completion(nil)
+                // 汽水音乐、QQ 音乐这类不往系统上报的，改读它们自己的界面
+                if let ax = AXNowPlaying.shared.fetch() {
+                    var np = NowPlaying()
+                    np.title = ax.title
+                    np.artist = ax.artist
+                    np.duration = ax.duration
+                    np.elapsed = ax.elapsed
+                    np.playbackRate = ax.playing ? 1 : 0
+                    np.capturedAt = Date()
+                    np.sourceName = ax.bundleID
+                    np.artwork = ax.artwork
+                    completion(np)
+                } else {
+                    completion(nil)
+                }
                 return
             }
 

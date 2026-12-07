@@ -130,7 +130,9 @@ enum PanelMetrics {
         }
         /// 主页两排：124 + 100，排间 8pt；底部只留 2pt，去掉最后一条空带。
         static let home: CGFloat = 232
-        /// 音乐 / 计时 / 剪贴板这类单卡片面板
+        /// 音乐：三列（播放卡 / 歌词 / 播放列表），比单卡片高得多
+        static let music: CGFloat = 186
+        /// 计时 / 剪贴板这类单卡片面板
         static let standard: CGFloat = 127
     }
 
@@ -1639,6 +1641,8 @@ final class IslandModel: ObservableObject {
                     h = PanelMetrics.height(PanelMetrics.Content.chat) + CGFloat(chatExtraHeight)
                 case .files:
                     h = PanelMetrics.height(PanelMetrics.Content.files)      // 340
+                case .music:
+                    h = PanelMetrics.height(PanelMetrics.Content.music)
                 case .todo:
                     // 行数少的时候面板跟着收，别让空着的地方留一大块死黑
                     h = PanelMetrics.height(PanelMetrics.Content.todo(

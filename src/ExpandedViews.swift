@@ -306,86 +306,54 @@ struct MusicPanel: View {
     var body: some View {
         HStack(alignment: .top, spacing: 11 * s) {
             playerColumn
-                .frame(width: 266 * s, alignment: .topLeading)
-            lyricsColumn
+                .frame(width: 148 * s, alignment: .topLeading)
+            centerColumn
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             playlistColumn
-                .frame(width: 186 * s, alignment: .topLeading)
+                .frame(width: 176 * s, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear { model.pollNowPlaying() }
     }
 
-    // MARK: 第一列 · 封面 + 歌名 / 歌手 + 切歌 + 音量
+    // MARK: 第一列 · 歌名 / 封面 / 作者
 
     @ViewBuilder
     private var playerColumn: some View {
         if let np {
             VStack(alignment: .leading, spacing: 7 * s) {
-                HStack(alignment: .center, spacing: 10 * s) {
-                    ArtworkView(image: np.artwork,
-                                size: 58 * s,
-                                radius: 14 * s,
-                                accent: model.effectiveAccent,
-                                showShadow: true)
-                    VStack(alignment: .leading, spacing: 2 * s) {
-                        Text(np.title.isEmpty ? L("未知曲目") : np.title)
-                            .font(.system(size: 12.5 * s, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.95))
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(np.artist.isEmpty ? L("未知艺术家") : np.artist)
-                            .font(.system(size: 9.5 * s))
-                            .foregroundColor(.white.opacity(0.42))
-                            .lineLimit(1)
-                        Text(np.platformName)
-                            .font(.system(size: 8.5 * s, weight: .medium))
-                            .foregroundColor(model.effectiveAccent.opacity(0.8))
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 0)
-                }
-
-                ThinProgress(fraction: np.duration > 0 ? min(max(np.liveElapsed / np.duration, 0), 1) : 0,
-                             height: 2.5 * s,
-                             tint: model.effectiveAccent)
-                HStack {
-                    Text(Self.time(np.liveElapsed))
-                    Spacer()
-                    Text("-" + Self.time(max(0, np.duration - np.liveElapsed)))
-                }
-                .font(.system(size: 8.5 * s, weight: .medium, design: .rounded).monospacedDigit())
-                .foregroundColor(.white.opacity(0.3))
-
-                HStack(spacing: 8 * s) {
-                    IslandIconButton(symbol: "backward.fill", size: 24 * s, scale: s) { model.previousTrack() }
-                        .help(L("上一首"))
-                    IslandIconButton(symbol: np.isPlaying ? "pause.fill" : "play.fill",
-                                     size: 34 * s,
-                                     scale: s,
-                                     tint: model.effectiveAccent,
-                                     filled: true) { model.togglePlayPause() }
-                        .help(np.isPlaying ? L("暂停") : L("播放"))
-                    IslandIconButton(symbol: "forward.fill", size: 24 * s, scale: s) { model.nextTrack() }
-                        .help(L("下一首"))
-                    Spacer(minLength: 0)
-                }
-
-                volumeRow
+                ArtworkView(image: np.artwork,
+                            size: 108 * s,
+                            radius: 16 * s,
+                            accent: model.effectiveAccent,
+                            showShadow: true)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                Text(np.title.isEmpty ? L("未知曲目") : np.title)
+                    .font(.system(size: 12.5 * s, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.95))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(np.artist.isEmpty ? L("未知艺术家") : np.artist)
+                    .font(.system(size: 10 * s))
+                    .foregroundColor(.white.opacity(0.45))
+                    .lineLimit(1)
+                Text(np.platformName)
+                    .font(.system(size: 8.5 * s, weight: .medium))
+                    .foregroundColor(model.effectiveAccent.opacity(0.75))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
             }
+            .frame(maxHeight: .infinity, alignment: .top)
         } else {
             VStack(alignment: .leading, spacing: 8 * s) {
-                HStack(spacing: 10 * s) {
-                    ArtworkView(image: nil, size: 52 * s, radius: 13 * s, accent: model.effectiveAccent)
-                    VStack(alignment: .leading, spacing: 3 * s) {
-                        Text(L("没有正在播放的内容"))
-                            .font(.system(size: 12 * s, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.85))
-                        Text(L("任意音乐 App 播放后，这里会自动接管"))
-                            .font(.system(size: 9 * s))
-                            .foregroundColor(.white.opacity(0.35))
-                    }
-                }
+                Text(L("没有正在播放的内容"))
+                    .font(.system(size: 12 * s, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.85))
+                ArtworkView(image: nil, size: 108 * s, radius: 16 * s, accent: model.effectiveAccent)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                Text(L("任意音乐 App 播放后，这里会自动接管"))
+                    .font(.system(size: 9 * s))
+                    .foregroundColor(.white.opacity(0.35))
                 HStack(spacing: 5 * s) {
                     ForEach(Array(Self.appCandidates.enumerated()), id: \.offset) { _, app in
                         Button {
@@ -405,7 +373,9 @@ struct MusicPanel: View {
                         .buttonStyle(.plain)
                     }
                 }
+                Spacer(minLength: 0)
             }
+            .frame(maxHeight: .infinity, alignment: .top)
         }
     }
 
@@ -427,46 +397,89 @@ struct MusicPanel: View {
         }
     }
 
-    // MARK: 第二列 · 歌词
+    // MARK: 第二列 · 歌词 / 播放条 / 控制 / 音量
 
     @ViewBuilder
-    private var lyricsColumn: some View {
-        VStack(alignment: .leading, spacing: 5 * s) {
-            sectionHeader(L("歌词"), trailing: model.lyricLines.isEmpty ? nil : "\(model.lyricLines.count) 行")
-            if model.lyricLines.isEmpty {
-                Text(np == nil ? L("放首歌，这里会跟着走") : L("这首没有歌词"))
+    private var centerColumn: some View {
+        VStack(alignment: .leading, spacing: 6 * s) {
+            if let np {
+                lyricsBox(np: np)
+                ThinProgress(fraction: np.duration > 0 ? min(max(np.liveElapsed / np.duration, 0), 1) : 0,
+                             height: 2.5 * s,
+                             tint: model.effectiveAccent)
+                HStack {
+                    Text(Self.time(np.liveElapsed))
+                    Spacer()
+                    Text("-" + Self.time(max(0, np.duration - np.liveElapsed)))
+                }
+                .font(.system(size: 8.5 * s, weight: .medium, design: .rounded).monospacedDigit())
+                .foregroundColor(.white.opacity(0.3))
+
+                HStack(spacing: 14 * s) {
+                    Spacer(minLength: 0)
+                    IslandIconButton(symbol: "backward.fill", size: 24 * s, scale: s) { model.previousTrack() }
+                        .help(L("上一首"))
+                    IslandIconButton(symbol: np.isPlaying ? "pause.fill" : "play.fill",
+                                     size: 34 * s,
+                                     scale: s,
+                                     tint: model.effectiveAccent,
+                                     filled: true) { model.togglePlayPause() }
+                        .help(np.isPlaying ? L("暂停") : L("播放"))
+                    IslandIconButton(symbol: "forward.fill", size: 24 * s, scale: s) { model.nextTrack() }
+                        .help(L("下一首"))
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 1 * s)
+
+                volumeRow
+                Spacer(minLength: 0)
+            } else {
+                Text(L("放首歌，这里会跟着走"))
                     .font(.system(size: 10 * s))
                     .foregroundColor(.white.opacity(0.28))
                     .padding(.top, 6 * s)
                 Spacer(minLength: 0)
-            } else {
-                let idx = activeLyricIndex
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical, showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 6 * s) {
-                            ForEach(Array(model.lyricLines.enumerated()), id: \.offset) { i, line in
-                                Text(line.text)
-                                    .font(.system(size: (i == idx ? 11.5 : 10) * s,
-                                                  weight: i == idx ? .semibold : .regular))
-                                    .foregroundColor(.white.opacity(i == idx ? 0.96 : 0.4))
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .id(i)
-                            }
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    @ViewBuilder
+    private func lyricsBox(np: NowPlaying) -> some View {
+        if model.lyricLines.isEmpty {
+            Text(L("这首没有歌词"))
+                .font(.system(size: 10 * s))
+                .foregroundColor(.white.opacity(0.28))
+                .padding(.top, 4 * s)
+                .frame(maxWidth: .infinity, minHeight: 96 * s, alignment: .topLeading)
+        } else {
+            let idx = activeLyricIndex
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 6 * s) {
+                        ForEach(Array(model.lyricLines.enumerated()), id: \.offset) { i, line in
+                            Text(line.text)
+                                .font(.system(size: (i == idx ? 11.5 : 10) * s,
+                                              weight: i == idx ? .semibold : .regular))
+                                .foregroundColor(.white.opacity(i == idx ? 0.96 : 0.4))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .id(i)
                         }
-                        .padding(.vertical, 2 * s)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .onAppear { if let idx { proxy.scrollTo(idx, anchor: .center) } }
-                    .onChange(of: idx) { _, new in
-                        guard let new else { return }
-                        withAnimation(.easeOut(duration: 0.22)) {
-                            proxy.scrollTo(new, anchor: .center)
-                        }
+                    .padding(.vertical, 2 * s)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 100 * s)
+                .clipped()
+                .onAppear { if let idx { proxy.scrollTo(idx, anchor: .center) } }
+                .onChange(of: idx) { _, new in
+                    guard let new else { return }
+                    withAnimation(.easeOut(duration: 0.22)) {
+                        proxy.scrollTo(new, anchor: .center)
                     }
                 }
             }
         }
-        .frame(maxHeight: .infinity, alignment: .top)
     }
 
     /// 有时间轴就按当前播放进度找当前行；纯文本歌词不高亮

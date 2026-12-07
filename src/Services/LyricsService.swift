@@ -90,7 +90,7 @@ final class LyricsService {
         let lrc: L?
     }
 
-    private func searchNetease(title: String, artist: String,
+    private func searchNetease(title: String, artist: String, retryOnMiss: Bool = true,
                                completion: @escaping ([LyricLine]) -> Void) {
         let q = artist.isEmpty ? title : "\(title) \(artist)"
         guard let escaped = q.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
@@ -103,13 +103,39 @@ final class LyricsService {
         req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
+            guard let self else { return }
             guard let data,
                   let resp = try? JSONDecoder().decode(SearchResp.self, from: data),
-                  let songs = resp.result?.songs, let first = songs.first else {
-                DispatchQueue.main.async { completion([]) }
+                  let songs = resp.result?.songs, !songs.isEmpty else {
+                if retryOnMiss, !artist.isEmpty {
+                    // 带上歌手反而搜不到时，退回只按歌名再搜一次
+                    self.searchNetease(title: title, artist: "", retryOnMiss: false, completion: completion)
+                } else {
+                    DispatchQueue.main.async { completion([]) }
+                }
                 return
             }
-            self?.fetchLyric(id: first.id, completion: completion)
+
+            // 同一首歌在网易云可能有翻唱/翻录，挑最像的那条，别把别人的歌词滚到这首歌上
+            let norm: (String) -> String = { $0.lowercased().replacingOccurrences(of: " ", with: "") }
+            let wantTitle = norm(title)
+            let wantArtist = norm(artist)
+            func score(_ song: SearchResp.Song) -> Int {
+                var value = 0
+                let name = norm(song.name)
+                if name == wantTitle { value += 100 }
+                else if name.contains(wantTitle) || wantTitle.contains(name) { value += 45 }
+                let names = (song.artists ?? []).map { norm($0.name) }.joined(separator: ",")
+                if !wantArtist.isEmpty, names.contains(wantArtist) { value += 70 }
+                return value
+            }
+
+            let best = songs.max { score($0) < score($1) } ?? songs[0]
+            if score(best) < 45, retryOnMiss, !artist.isEmpty {
+                self.searchNetease(title: title, artist: "", retryOnMiss: false, completion: completion)
+                return
+            }
+            self.fetchLyric(id: best.id, completion: completion)
         }.resume()
     }
 
