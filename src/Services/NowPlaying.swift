@@ -18,6 +18,7 @@ struct NowPlaying: Equatable {
     var platformName: String {
         let id = sourceName.lowercased()
         if id.contains("com.apple.music") { return "Apple Music" }
+        if id.contains("quicktime") { return "QuickTime" }
         if id.contains("qqmusic") || id.contains("qq.music") { return "QQ 音乐" }
         if id.contains("qishui") || id.contains("soda") || id.contains("bytedance") || id.contains("luna") {
             return "汽水音乐"
@@ -102,17 +103,16 @@ final class NowPlayingService {
             guard let self else { return }
             let title = (info["kMRMediaRemoteNowPlayingInfoTitle"] as? String) ?? ""
             guard !title.isEmpty else {
-                // 汽水音乐、QQ 音乐这类不往系统上报的，改读它们自己的界面
-                if let ax = AXNowPlaying.shared.fetch() {
+                // QuickTime Player 不往系统上报，但它原生控件的滑块里有精确时间，直接读
+                if let qt = QuickTimeNowPlaying.shared.fetch(), !qt.title.isEmpty {
                     var np = NowPlaying()
-                    np.title = ax.title
-                    np.artist = ax.artist
-                    np.duration = ax.duration
-                    np.elapsed = ax.elapsed
-                    np.playbackRate = ax.playing ? 1 : 0
+                    np.title = qt.title
+                    np.artist = "本地播放"
+                    np.duration = qt.duration
+                    np.elapsed = qt.elapsed
+                    np.playbackRate = qt.playing ? 1 : 0
                     np.capturedAt = Date()
-                    np.sourceName = ax.bundleID
-                    np.artwork = ax.artwork
+                    np.sourceName = "com.apple.QuickTimePlayerX"
                     completion(np)
                 } else {
                     completion(nil)

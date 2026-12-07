@@ -351,9 +351,11 @@ struct MusicPanel: View {
                     .foregroundColor(.white.opacity(0.85))
                 ArtworkView(image: nil, size: 108 * s, radius: 16 * s, accent: model.effectiveAccent)
                     .frame(maxWidth: .infinity, alignment: .center)
-                Text(L("任意音乐 App 播放后，这里会自动接管"))
-                    .font(.system(size: 9 * s))
+                Text(L("Apple Music 或 QuickTime 播放后自动接管"))
+                    .font(.system(size: 8.5 * s))
                     .foregroundColor(.white.opacity(0.35))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 5 * s) {
                     ForEach(Array(Self.appCandidates.enumerated()), id: \.offset) { _, app in
                         Button {
@@ -585,9 +587,7 @@ struct MusicPanel: View {
     private static var appCandidates: [(name: String, url: URL)] {
         let ids: [(String, String)] = [
             ("Apple Music", "com.apple.Music"),
-            ("QQ 音乐", "com.tencent.QQMusicMac"),
-            ("汽水音乐", "com.soda.music"),
-            ("Spotify", "com.spotify.client")
+            ("QuickTime", "com.apple.QuickTimePlayerX")
         ]
         return ids.compactMap { name, id in
             guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return nil }
