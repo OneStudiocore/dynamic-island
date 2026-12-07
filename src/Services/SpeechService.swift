@@ -168,9 +168,10 @@ extension SpeechService: AVSpeechSynthesizerDelegate {
 
 /// AI 一边往屏幕上吐字，这边一边按句念。
 ///
-/// 为什么不用「整段念完再播」：等全部生成完再从头读，用户早就把字看完了，
-/// 朗读就成了纯噪音。这里改成攒够一句（遇到句号 / 问号 / 换行，或超过字数上限）
-/// 就立刻塞进 AVSpeechSynthesizer 的队列，合成器自己按顺序播，句间不留空档。
+/// 两条路：
+/// - 内置 Kokoro 就绪时走「合成流水线」：第 N 句在播，第 N+1 句同时在合成，
+///   播完立刻接上，句间没有空档，也是这次要的效果；
+/// - Kokoro 没装好 / 手动关掉时退回系统嗓音，用 AVSpeechSynthesizer 的原生队列。
 @MainActor
 final class StreamingSpeaker {
     static let shared = StreamingSpeaker()
@@ -180,27 +181,43 @@ final class StreamingSpeaker {
     /// 太短的片段不念（「好。」这种）
     private let minChars = 4
 
+    // 系统嗓音
     private let synth = AVSpeechSynthesizer()
+    private var rate: Float = 0.48
+    private var voiceID = ""
+
+    // 公共状态
     private var buffer = ""
     private var active = false
-    private var spokenChars = 0
+    private var finished = false
+
+    // Kokoro 流水线
+    private var useKokoro = false
+    private var textQueue: [String] = []
+    private var audioQueue: [URL] = []
+    private var pumping = false
+    /// 每次 begin / stop 递增，用来丢弃上一轮迟到的合成结果
+    private var generation = 0
 
     private init() {}
 
-    var isSpeaking: Bool { synth.isSpeaking }
+    var isSpeaking: Bool { useKokoro ? pumping || synth.isSpeaking : synth.isSpeaking }
 
     /// 新一轮回答开始
     func begin(rate: Float, voice: String) {
         stop()
         buffer = ""
-        spokenChars = 0
+        finished = false
         active = true
         self.rate = rate
         self.voiceID = voice
+        // Kokoro 默认就是首选，没就绪时才退回系统嗓音
+        let kokoro = KokoroService.shared
+        if kokoro.enabled {
+            kokoro.prepareIfNeeded()
+        }
+        useKokoro = kokoro.enabled && kokoro.isReady
     }
-
-    private var rate: Float = 0.48
-    private var voiceID: String = ""
 
     /// 流式增量进来
     func append(_ delta: String) {
@@ -209,42 +226,48 @@ final class StreamingSpeaker {
         flushReady(force: false)
     }
 
-    /// 回答结束（或被截断）
+    /// 回答结束（或被截断）：前面攒的句子仍然会念完
     func finish() {
         guard active else { return }
         flushReady(force: true)
         active = false
+        finished = true
+        if !useKokoro { return }
+        startPumpIfNeeded()
     }
 
     func stop() {
+        generation += 1
         buffer = ""
         active = false
+        finished = true
+        textQueue.removeAll()
+        let leftovers = audioQueue
+        audioQueue.removeAll()
+        pumping = false
+        leftovers.forEach { try? FileManager.default.removeItem(at: $0) }
+        if useKokoro { KokoroService.shared.stopStreamPlayback() }
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
+        useKokoro = false
     }
 
     // MARK: 切句
 
     /// 按标点切出能念的句子，剩下的留在 buffer 里继续攒
     private func flushReady(force: Bool) {
-        // 念之前先把 Markdown 干掉（增量里的 ** 和 ` 会漏到语音里）
         let cleaned = buffer
             .replacingOccurrences(of: "**", with: "")
             .replacingOccurrences(of: "`", with: "")
             .replacingOccurrences(of: "(?m)^#{1,6}\\s*", with: "", options: .regularExpression)
 
         guard force else {
-            var emitted = ""
             var rest = cleaned
             while true {
                 guard let cut = Self.sentenceEnd(in: rest) else { break }
                 let head = String(rest[..<cut])
                 rest = String(rest[cut...])
-
                 let piece = SpeechService.plain(head)
-                if piece.count >= minChars {
-                    emitted += piece
-                    enqueue(piece)
-                }
+                if piece.count >= minChars { enqueue(piece) }
             }
             // 攒太长还没标点：按逗号或硬切，先让声音出来
             if let hard = Self.softCut(in: rest, limit: softLimit) {
@@ -253,7 +276,6 @@ final class StreamingSpeaker {
                 let piece = SpeechService.plain(head)
                 if piece.count >= minChars { enqueue(piece) }
             }
-            _ = emitted
             buffer = rest
             return
         }
@@ -294,7 +316,18 @@ final class StreamingSpeaker {
         return s.index(s.startIndex, offsetBy: limit)
     }
 
+    // MARK: 出声
+
     private func enqueue(_ text: String) {
+        if useKokoro {
+            textQueue.append(text)
+            startPumpIfNeeded()
+        } else {
+            speakWithSystemVoice(text)
+        }
+    }
+
+    private func speakWithSystemVoice(_ text: String) {
         let utter = AVSpeechUtterance(string: text)
         if !voiceID.isEmpty, let v = AVSpeechSynthesisVoice(identifier: voiceID) {
             utter.voice = v
@@ -307,11 +340,53 @@ final class StreamingSpeaker {
             utter.voice = best ?? AVSpeechSynthesisVoice(language: lang)
         }
         utter.rate = rate
-        // 句间只留极短气口，连着念才像在跟着输出
         utter.preUtteranceDelay = 0.0
         utter.postUtteranceDelay = 0.02
         synth.speak(utter)
-        spokenChars += text.count
+    }
+
+    // MARK: Kokoro 流水线
+
+    private func startPumpIfNeeded() {
+        guard useKokoro, !pumping else { return }
+        pumping = true
+        let gen = generation
+        Task { @MainActor [weak self] in
+            await self?.runPump(gen: gen)
+        }
+    }
+
+    /// 主循环：缺音频就合成，手上有音频就播，播的时候把下一句先合成好
+    private func runPump(gen: Int) async {
+        defer { if gen == generation { pumping = false } }
+        while gen == generation {
+            if audioQueue.isEmpty {
+                if textQueue.isEmpty {
+                    if finished { return }
+                    // 模型还在吐字，等一等再来看有没有新句子
+                    try? await Task.sleep(nanoseconds: 40_000_000)
+                    continue
+                }
+                let text = textQueue.removeFirst()
+                if let url = await KokoroService.shared.synthesizeForStream(text), gen == generation {
+                    audioQueue.append(url)
+                }
+                continue
+            }
+
+            let url = audioQueue.removeFirst()
+            // 一边播这一句，一边把下一句合成出来，播完能立刻接上
+            var next: Task<URL?, Never>?
+            if !textQueue.isEmpty {
+                let t = textQueue.removeFirst()
+                next = Task { await KokoroService.shared.synthesizeForStream(t) }
+            }
+            await KokoroService.shared.playForStream(url)
+            try? FileManager.default.removeItem(at: url)
+            if let u = await next?.value, gen == generation {
+                audioQueue.append(u)
+            }
+        }
     }
 }
 

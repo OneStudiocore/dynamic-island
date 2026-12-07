@@ -280,6 +280,56 @@ final class KokoroService: NSObject, ObservableObject {
         }
     }
 
+
+    // MARK: - 实时朗读（边生成边合成边播）
+
+    /// 只合成、不播：返回 wav 路径，给流式朗读做流水线用。
+    /// worker 是串行处理请求的，这里把请求发出去排队就行，
+    /// 返回顺序天然和发送顺序一致。
+    func synthesizeForStream(_ raw: String) async -> URL? {
+        guard phase == .ready, let input = workerIn else { return nil }
+        let trimmed = SpeechService.plain(raw)
+        guard !trimmed.isEmpty else { return nil }
+        let out = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kstr-\(UUID().uuidString.prefix(8)).wav")
+        let payload: [String: Any] = ["text": trimmed, "out": out.path, "voice": voice, "speed": speed]
+        guard let json = try? JSONSerialization.data(withJSONObject: payload),
+              var line = String(data: json, encoding: .utf8) else { return nil }
+        line += "\n"
+        let url: URL? = await withCheckedContinuation { cont in
+            waiters.append { url, _ in cont.resume(returning: url) }
+            input.write(Data(line.utf8))
+        }
+        return url
+    }
+
+    /// 播完一段再返回，流式朗读靠这个串起来
+    func playForStream(_ url: URL) async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            do {
+                let p = try AVAudioPlayer(contentsOf: url)
+                p.delegate = self
+                p.prepareToPlay()
+                p.play()
+                player = p
+                playing = true
+                playWaiters.append { cont.resume() }
+            } catch {
+                cont.resume()
+            }
+        }
+    }
+
+    /// 打断实时朗读并清理
+    func stopStreamPlayback() {
+        player?.stop()
+        player = nil
+        playing = false
+        let pending = playWaiters
+        playWaiters.removeAll()
+        pending.forEach { $0() }
+    }
+
     // MARK: 说话
 
     /// 返回 false 表示 Kokoro 这边用不了，调用方该退回系统嗓音
@@ -329,6 +379,7 @@ final class KokoroService: NSObject, ObservableObject {
     }
 
     private var onFinish: (() -> Void)?
+    private var playWaiters: [() -> Void] = []
 
     func stop() {
         player?.stop()
@@ -336,6 +387,9 @@ final class KokoroService: NSObject, ObservableObject {
         playing = false
         onFinish?()
         onFinish = nil
+        let pending = playWaiters
+        playWaiters.removeAll()
+        pending.forEach { $0() }
     }
 
     nonisolated private static func short(_ s: String) -> String {
@@ -349,6 +403,9 @@ extension KokoroService: AVAudioPlayerDelegate {
         Task { @MainActor in
             self.player = nil
             self.playing = false
+            let pending = self.playWaiters
+            self.playWaiters.removeAll()
+            pending.forEach { $0() }
             self.onFinish?()
             self.onFinish = nil
         }
