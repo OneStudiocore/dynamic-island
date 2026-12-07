@@ -566,7 +566,7 @@ struct TuningPage: View {
 
     var body: some View {
         // 滚动交给设置窗外面那一层，锚点才滚得到
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             accentCard
             lightCard
             motionCard
@@ -1006,85 +1006,81 @@ struct AppearancePage: View {
             preview
 
             SettingsCard(title: L("尺寸"), anchor: "a.size") {
-                SliderRow(label: L("面板宽度"), hint: L("基准宽度，启动台 +156、AI +116 在此基础上加宽"),
-                          value: model.panelWidth, range: 340...560, format: "%.0f pt") { v in
-                    model.panelWidth = v
-                    model.saveSettings()
-                }
-                SliderRow(label: L("展开尺寸"), hint: L("所有展开面板整体放大 / 缩小，1.00 为默认"),
-                          value: model.panelScale, range: 0.85...1.25, format: "×%.2f") { v in
-                    model.panelScale = v
-                    model.saveSettings()
-                }
-                SliderRow(label: L("面板圆角"), hint: L("调小一点，边上的按钮才不会被圆角切到"),
-                          value: model.cornerRadius, range: 10...44, format: "%.0f pt") { v in
-                    model.cornerRadius = v
-                    model.saveSettings()
-                }
-            SettingsCard(title: L("液态玻璃"), anchor: "a.glass") {
-                SliderRow(label: L("玻璃浓度"), hint: L("官方 glassEffect 的 tint：越大越压暗、越像深色玻璃；越小越清透"),
-                          value: model.glassStrength, range: 0.0...0.8, format: "%.2f") { v in
-                    model.glassStrength = v
-                    model.saveSettings()
+                VStack(spacing: 12) {
+                    SliderRow(label: L("面板宽度"), hint: L("基准宽度，启动台 +156、AI +116 在此基础上加宽"),
+                              value: model.panelWidth, range: 340...560, format: "%.0f pt") { v in
+                        model.panelWidth = v
+                        model.saveSettings()
+                    }
+                    SliderRow(label: L("展开尺寸"), hint: L("所有展开面板整体放大 / 缩小，1.00 为默认"),
+                              value: model.panelScale, range: 0.85...1.25, format: "×%.2f") { v in
+                        model.panelScale = v
+                        model.saveSettings()
+                    }
+                    SliderRow(label: L("面板圆角"), hint: L("调小一点，边上的按钮才不会被圆角切到"),
+                              value: model.cornerRadius, range: 10...44, format: "%.0f pt") { v in
+                        model.cornerRadius = v
+                        model.saveSettings()
+                    }
                 }
             }
 
             SettingsCard(title: L("收起态（非展开）"), anchor: "a.collapsed") {
-                SliderRow(label: L("距屏幕顶部"), hint: L("小胶囊离屏幕上沿的距离"),
-                          value: model.compactTopInset, range: 0...24, format: "%.0f pt") { v in
-                    model.compactTopInset = v
-                    model.saveSettings()
-                }
-                SliderRow(label: L("左右长度"), hint: L("小胶囊的横向长度，两端留白随之变化"),
-                          value: model.compactWidth, range: 120...320, format: "%.0f pt") { v in
-                    model.compactWidth = v
-                    model.saveSettings()
-                }
-                SliderRow(label: L("厚度"), hint: L("小胶囊的高度，圆角自动取一半"),
-                          value: model.compactHeight, range: 24...52, format: "%.0f pt") { v in
-                    model.compactHeight = v
-                    model.saveSettings()
+                VStack(spacing: 12) {
+                    SliderRow(label: L("距屏幕顶部"), hint: L("小胶囊离屏幕上沿的距离"),
+                              value: model.compactTopInset, range: 0...24, format: "%.0f pt") { v in
+                        model.compactTopInset = v
+                        model.saveSettings()
+                    }
+                    SliderRow(label: L("左右长度"), hint: L("小胶囊的横向长度，两端留白随之变化"),
+                              value: model.compactWidth, range: 120...320, format: "%.0f pt") { v in
+                        model.compactWidth = v
+                        model.saveSettings()
+                    }
+                    SliderRow(label: L("厚度"), hint: L("小胶囊的高度，圆角自动取一半"),
+                              value: model.compactHeight, range: 24...52, format: "%.0f pt") { v in
+                        model.compactHeight = v
+                        model.saveSettings()
+                    }
+                    SliderRow(label: L("收起态比例"), hint: L("只影响收起的小胶囊，展开面板不变"),
+                              value: model.compactRatio, range: 0.6...1.0, format: "%.0f%%", percent: true) { v in
+                        model.compactRatio = v
+                        model.saveSettings()
+                    }
                 }
             }
 
-                SliderRow(label: L("收起态比例"), hint: L("只影响收起的小胶囊，展开面板不变"),
-                          value: model.compactRatio, range: 0.6...1.0, format: "%.0f%%", percent: true) { v in
-                    model.compactRatio = v
-                    model.saveSettings()
-                }
-                SliderRow(label: L("玻璃浓度"), hint: L("展开时下半液态玻璃的 tint 强度"),
+            SettingsCard(title: L("液态玻璃"), anchor: "a.glass") {
+                SliderRow(label: L("玻璃浓度"), hint: L("官方 glassEffect 的 tint：越大越压暗、越像深色玻璃；越小越清透"),
                           value: model.glassStrength, range: 0.0...0.6, format: "%.2f") { v in
                     model.glassStrength = v
                     model.saveSettings()
                 }
+            }
 
+            SettingsCard(title: L("当前尺寸"), anchor: "a.reset") {
                 HStack(spacing: 8) {
-                    Text(L("当前尺寸"))
-                        .font(.system(size: 11))
-                        .foregroundColor(.white.opacity(0.45))
-                    Spacer()
                     Text(currentSizeText)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundColor(.white.opacity(0.7))
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundColor(.white.opacity(0.42))
+                    Spacer()
+                    Button {
+                        model.panelWidth = 404
+                        model.panelScale = 1.0
+                        model.cornerRadius = 24
+                        model.compactRatio = 0.80
+                        model.glassStrength = 0.30
+                        model.compactTopInset = 5
+                        model.compactWidth = 180
+                        model.compactHeight = 36
+                        model.saveSettings()
+                    } label: {
+                        Text(L("恢复默认"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(Color(red: 0.45, green: 0.72, blue: 1.0))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .padding(.top, 2)
-
-                Button {
-                    model.panelWidth = 404
-                    model.panelScale = 1.0
-                    model.cornerRadius = 24
-                    model.compactRatio = 0.80
-                    model.glassStrength = 0.30
-                    model.compactTopInset = 5
-                    model.compactWidth = 180
-                    model.compactHeight = 36
-                    model.saveSettings()
-                } label: {
-                    Text(L("恢复默认"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(Color(red: 0.45, green: 0.72, blue: 1.0))
-                }
-                .buttonStyle(.plain)
             }
 
             SettingsCard(title: L("形态"), anchor: "a.form") {
@@ -1377,15 +1373,18 @@ struct WidgetsPage: View {
             }
 
             SettingsCard(title: L("天气"), anchor: "w.weather") {
-                HStack(spacing: 10) {
+                // 三个输入框同一行高、同一圆角，最后那个按钮跟卡片右边线对齐
+                HStack(spacing: 8) {
                     TextField(L("城市名（仅显示用）"), text: Binding(
                         get: { model.weatherCity }, set: { model.weatherCity = $0 }
                     ))
                     .textFieldStyle(.plain)
                     .font(.system(size: 11))
                     .foregroundColor(.white)
-                    .padding(6)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.07)))
+                    .padding(.horizontal, 8)
+                    .frame(height: 28)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.white.opacity(0.07)))
 
                     TextField(L("纬度"), value: Binding(
                         get: { model.weatherLat }, set: { model.weatherLat = $0 }
@@ -1393,9 +1392,11 @@ struct WidgetsPage: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundColor(.white)
-                    .frame(width: 70)
-                    .padding(6)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.07)))
+                    .multilineTextAlignment(.trailing)
+                    .padding(.horizontal, 8)
+                    .frame(width: 82, height: 28)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.white.opacity(0.07)))
 
                     TextField(L("经度"), value: Binding(
                         get: { model.weatherLon }, set: { model.weatherLon = $0 }
@@ -1403,16 +1404,27 @@ struct WidgetsPage: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundColor(.white)
-                    .frame(width: 70)
-                    .padding(6)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.07)))
+                    .multilineTextAlignment(.trailing)
+                    .padding(.horizontal, 8)
+                    .frame(width: 82, height: 28)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.white.opacity(0.07)))
 
-                    Button(L("应用并刷新")) {
+                    Button {
                         model.saveSettings()
                         model.refreshWeather()
+                    } label: {
+                        Text(L("应用并刷新"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(.white.opacity(0.9))
+                            .padding(.horizontal, 12)
+                            .frame(height: 28)
+                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.white.opacity(0.12)))
                     }
-                    .font(.system(size: 11))
+                    .buttonStyle(.plain)
                 }
+                .frame(maxWidth: .infinity)
                 Text(L("数据来自 Open-Meteo，无需 API key；沈阳默认 41.80 / 123.43"))
                     .font(.system(size: 9.5))
                     .foregroundColor(.white.opacity(0.3))
@@ -1816,7 +1828,7 @@ struct CloudAIPage: View {
     private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
                 // 聊天来源
                 SettingsCard(title: L("聊天用哪个"), anchor: "c.route") {
                     sourceRow(title: L("本地 llama（Ollama）"),

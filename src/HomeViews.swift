@@ -81,8 +81,9 @@ struct HomePanel: View {
         return trimmed
     }
 
-    private func miniWidth(_ total: CGFloat, _ weight: CGFloat) -> CGFloat {
-        max(0, (total - 4 * s) / 5.6 * weight)
+    /// 五个工具格等宽：宽度齐了，一排放下来才像一套，而不是「有的大有的小」
+    private func miniWidth(_ total: CGFloat) -> CGFloat {
+        max(0, (total - 4 * s) / 5)
     }
 
     private var systemOverview: some View {
@@ -110,43 +111,47 @@ struct HomePanel: View {
         ZStack(alignment: .top) {
         VStack(spacing: 8 * s) {
             // 第一排：环境、专注与机器状态。速记收进状态区，不再独占一整层。
-            HStack(spacing: 10 * s) {
-                WeatherCard(model: model)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // 三格同一个宽度，和第二排的等距节奏对上，整块主页才是一张规整的网格。
+            GeometryReader { geo in
+                HStack(spacing: 10 * s) {
+                    let w = max(0, (geo.size.width - 20 * s) / 3)
+                    WeatherCard(model: model)
+                        .frame(width: w, height: 124 * s)
 
-                PomodoroCard(model: model)
-                    .frame(width: 168 * s, height: 124 * s)
+                    PomodoroCard(model: model)
+                        .frame(width: w, height: 124 * s)
 
-                HomeGroup(scale: s) {
-                    VStack(spacing: 0) {
-                        NoteCard(model: model)
-                            .frame(height: 38 * s)
-                        homeRowDivider
-                        systemOverview
+                    HomeGroup(scale: s) {
+                        VStack(spacing: 0) {
+                            NoteCard(model: model)
+                                .frame(height: 38 * s)
+                            homeRowDivider
+                            systemOverview
+                        }
                     }
+                    .frame(width: w, height: 124 * s)
                 }
-                .frame(width: 196 * s, height: 124 * s)
             }
             .frame(height: 124 * s)
 
-            // 第二排：六个直接可用的工具。按内容分配宽度，不等宽硬挤。
+            // 第二排：五个直接可用的工具，等宽等距
             HomeGroup(scale: s) {
                 GeometryReader { geo in
                     HStack(spacing: 0) {
                         TodoMiniWidget(model: model)
-                            .frame(width: miniWidth(geo.size.width, 0.95), height: 100 * s)
+                            .frame(width: miniWidth(geo.size.width), height: 100 * s)
                         homeDivider
                         ClipboardMiniWidget(model: model)
-                            .frame(width: miniWidth(geo.size.width, 1.08), height: 100 * s)
+                            .frame(width: miniWidth(geo.size.width), height: 100 * s)
                         homeDivider
                         FilesMiniWidget(model: model)
-                            .frame(width: miniWidth(geo.size.width, 0.98), height: 100 * s)
+                            .frame(width: miniWidth(geo.size.width), height: 100 * s)
                         homeDivider
                         MusicMiniWidget(model: model)
-                            .frame(width: miniWidth(geo.size.width, 1.16), height: 100 * s)
+                            .frame(width: miniWidth(geo.size.width), height: 100 * s)
                         homeDivider
                         LauncherMiniWidget(model: model)
-                            .frame(width: miniWidth(geo.size.width, 1.43), height: 100 * s)
+                            .frame(width: miniWidth(geo.size.width), height: 100 * s)
                     }
                 }
             }
@@ -965,10 +970,10 @@ struct LauncherMiniWidget: View {
                     Spacer(minLength: 0)
                 }
 
-                HStack(spacing: 9 * s) {
+                HStack(spacing: 6 * s) {
                     ForEach(Self.apps, id: \.path) { app in
                         AppShortcut(path: app.path, name: app.name,
-                                    size: 22 * s, scale: s) { path in
+                                    size: 19 * s, scale: s) { path in
                             model.openApp(path: path)
                         }
                     }
