@@ -568,14 +568,18 @@ struct MusicPanel: View {
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 
-    /// 没在播放时给几个常用平台的入口，装了的才显示
+    /// 没在播放时给几个常用平台的入口：用 bundle id 查，App 装在外置盘也能找到
     private static var appCandidates: [(name: String, url: URL)] {
-        [
-            ("Apple Music", URL(fileURLWithPath: "/System/Applications/Music.app")),
-            ("QQ 音乐", URL(fileURLWithPath: "/Applications/QQMusic.app")),
-            ("汽水音乐", URL(fileURLWithPath: "/Applications/汽水音乐.app")),
-            ("Spotify", URL(fileURLWithPath: "/Applications/Spotify.app"))
-        ].filter { FileManager.default.fileExists(atPath: $1.path) }
+        let ids: [(String, String)] = [
+            ("Apple Music", "com.apple.Music"),
+            ("QQ 音乐", "com.tencent.QQMusicMac"),
+            ("汽水音乐", "com.soda.music"),
+            ("Spotify", "com.spotify.client")
+        ]
+        return ids.compactMap { name, id in
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return nil }
+            return (name, url)
+        }
     }
 }
 
