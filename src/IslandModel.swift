@@ -293,6 +293,40 @@ final class IslandModel: ObservableObject {
     @Published var screenScale: CGFloat = 1.1
     @Published var windowSize: CGSize = CGSize(width: 760, height: 480)
 
+    /// 岛背后那块壁纸的亮度（0 暗 – 1 亮）。亮壁纸才会给主页卡片压深色底，暗壁纸维持原样。
+    @Published var backdropLuma: Double = 0
+
+    /// 主页卡片的深色底强度：亮度 0.62 以下一律不加，越白压得越重，上限 0.72
+    var homeCardScrim: Double {
+        guard backdropLuma > 0.62 else { return 0 }
+        return min(0.72, (backdropLuma - 0.62) / 0.38 * 0.72)
+    }
+
+    private var backdropWatch: Timer?
+
+    /// 量一次岛背后那块壁纸的亮度；换壁纸、展开主页时调用
+    func refreshBackdropLuma() {
+        guard let screen = NSScreen.main else { return }
+        let band = CGRect(x: screen.frame.midX - 320, y: screen.frame.maxY - 360,
+                          width: 640, height: 300)
+        let value = BackdropTone.luma(behind: band, on: screen)
+        if abs(value - backdropLuma) > 0.01 { backdropLuma = value }
+    }
+
+    /// 主页露着的时候低频复查，换了壁纸不用重开 App
+    func startBackdropWatch() {
+        refreshBackdropLuma()
+        guard backdropWatch == nil else { return }
+        backdropWatch = Timer.scheduledTimer(withTimeInterval: 8, repeats: true) { [weak self] _ in
+            self?.refreshBackdropLuma()
+        }
+    }
+
+    func stopBackdropWatch() {
+        backdropWatch?.invalidate()
+        backdropWatch = nil
+    }
+
     // 顶部硬件适配（repositionIsland 时按当前屏幕写入）
     @Published var deviceKind: DeviceKind = .standard
     /// 顶部刘海/灵动岛的高度（屏幕逻辑点，未乘 screenScale）

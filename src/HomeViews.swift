@@ -14,10 +14,23 @@ extension EnvironmentValues {
     }
 }
 
+/// 亮壁纸下卡片底要压多深；0 = 不压，暗壁纸保持原来的样子
+private struct HomeCardScrimKey: EnvironmentKey {
+    static let defaultValue: Double = 0
+}
+
+extension EnvironmentValues {
+    var homeCardScrim: Double {
+        get { self[HomeCardScrimKey.self] }
+        set { self[HomeCardScrimKey.self] = newValue }
+    }
+}
+
 struct HomeCard<Content: View>: View {
     var scale: CGFloat
     var padding: CGFloat = 9
     @Environment(\.homeCardChrome) private var chrome
+    @Environment(\.homeCardScrim) private var scrim
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -26,8 +39,13 @@ struct HomeCard<Content: View>: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background {
                 if chrome {
-                    RoundedRectangle(cornerRadius: 16 * scale, style: .continuous)
-                        .fill(Color.white.opacity(0.045))
+                    ZStack {
+                        // 亮壁纸才有的深色底：把卡面压下去，白字才有对比
+                        RoundedRectangle(cornerRadius: 16 * scale, style: .continuous)
+                            .fill(Color.black.opacity(scrim))
+                        RoundedRectangle(cornerRadius: 16 * scale, style: .continuous)
+                            .fill(Color.white.opacity(0.045))
+                    }
                 }
             }
     }
@@ -36,14 +54,19 @@ struct HomeCard<Content: View>: View {
 /// 把三个小组件并成一块连续表面：只留一层底，组件之间用细线分隔。
 struct HomeGroup<Content: View>: View {
     var scale: CGFloat
+    @Environment(\.homeCardScrim) private var scrim
     @ViewBuilder var content: Content
 
     var body: some View {
         content
             .environment(\.homeCardChrome, false)
             .background(
-                RoundedRectangle(cornerRadius: 16 * scale, style: .continuous)
-                    .fill(Color.white.opacity(0.04))
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16 * scale, style: .continuous)
+                        .fill(Color.black.opacity(scrim))
+                    RoundedRectangle(cornerRadius: 16 * scale, style: .continuous)
+                        .fill(Color.white.opacity(0.04))
+                }
             )
     }
 }
@@ -175,11 +198,14 @@ struct HomePanel: View {
                 .transition(.scale(scale: 0.42, anchor: .topTrailing).combined(with: .opacity))
         }
         }
+        .environment(\.homeCardScrim, model.homeCardScrim)
         .onAppear {
+            model.startBackdropWatch()
             if ProcessInfo.processInfo.arguments.contains("--pomo-sheet") {
                 model.pomodoroSheet = true
             }
         }
+        .onDisappear { model.stopBackdropWatch() }
     }
 }
 
