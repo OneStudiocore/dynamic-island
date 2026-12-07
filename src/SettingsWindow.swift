@@ -1356,12 +1356,6 @@ struct WidgetsPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SettingsCard(title: L("主页组件"), anchor: "w.grid") {
-                Text(L("主页固定展示：天气、番茄钟、快速笔记、CPU/内存/磁盘、四个常用 App 入口。"))
-                    .font(.system(size: 11))
-                    .foregroundColor(.white.opacity(0.45))
-            }
-
             SettingsCard(title: L("卡片里显示几条"), anchor: "w.count") {
                 Text(L("卡片高度是固定的，条数调多会挤，1–4 条之间比较稳。"))
                     .font(.system(size: 11))
