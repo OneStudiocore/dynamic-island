@@ -12,6 +12,7 @@ swiftc -O \
   src/Core/*.swift \
   src/L10n.swift src/L10nEN.swift src/L10nJA.swift \
   src/Services/GuardianService.swift \
+  src/Services/MCPClient.swift \
   Tests/*.swift \
   -o "$OUT"
 

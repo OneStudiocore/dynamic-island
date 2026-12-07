@@ -343,6 +343,31 @@ check("思考阶段不算答案") {
     try expect(HelpIntent.hasAnswer("想一想\n</think>\n在「桌宠」页。"))
 }
 
+// MARK: - 10. MCP 工具审批门
+
+check("明确的只读工具可以直接放行") {
+    try expect(!MCPToolPolicy.requiresApproval(tool: "filesystem/read_file"))
+    try expect(!MCPToolPolicy.requiresApproval(tool: "github/list_issues"))
+    try expect(!MCPToolPolicy.requiresApproval(tool: "db/query"))
+}
+check("写文件与删数据必须审批") {
+    try expect(MCPToolPolicy.requiresApproval(tool: "filesystem/write_file"))
+    try expect(MCPToolPolicy.requiresApproval(tool: "filesystem/delete_file"))
+    try expect(MCPToolPolicy.requiresApproval(tool: "github/create_issue"))
+}
+check("命令执行必须审批") {
+    try expect(MCPToolPolicy.requiresApproval(tool: "demo/shell"))
+    try expect(MCPToolPolicy.requiresApproval(tool: "demo/run_command"))
+    try expect(MCPToolPolicy.requiresApproval(tool: "demo/exec"))
+}
+check("只读名字里夹写操作也不能漏过") {
+    try expect(MCPToolPolicy.requiresApproval(tool: "files/read_then_delete"))
+    try expect(MCPToolPolicy.requiresApproval(tool: "files/list_and_move"))
+}
+check("陌生工具默认先问") {
+    try expect(MCPToolPolicy.requiresApproval(tool: "demo/echo"))
+    try expect(MCPToolPolicy.requiresApproval(tool: "custom/do_something"))
+}
 // MARK: - 汇总
 
 try? FileManager.default.removeItem(at: tmpRoot)

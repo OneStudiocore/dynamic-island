@@ -753,6 +753,13 @@ final class IslandModel: ObservableObject {
     /// 当前挂着的审批单 / 盯批复的定时器
     private var pendingTicket: ApprovalTicket?
     private var approvalTimer: Timer?
+    /// MCP 调用被审批卡住时，把原来的工具循环挂在这里；批了以后从同一轮回填结果。
+    private struct PendingMCPCall {
+        let ticketID: String
+        let call: MCPToolSyntax.Call
+        let continuation: CheckedContinuation<String, Never>
+    }
+    private var pendingMCPCall: PendingMCPCall?
 
     // MARK: 云端 AI
     @Published var cloudProviders: [CloudProvider] = IslandModel.loadCloudProviders()
@@ -3070,10 +3077,14 @@ final class IslandModel: ObservableObject {
                 }
 
                 let result: String
-                do {
-                    result = try await MCPHub.shared.callTool(id: call.tool, argumentsJSON: call.argsJSON)
-                } catch {
-                    result = "工具调用失败：\(error.localizedDescription)"
+                if MCPToolPolicy.requiresApproval(tool: call.tool) {
+                    result = await requestMCPApproval(call, originalPrompt: prompt)
+                } else {
+                    do {
+                        result = try await MCPHub.shared.callTool(id: call.tool, argumentsJSON: call.argsJSON)
+                    } catch {
+                        result = "工具调用失败：\(error.localizedDescription)"
+                    }
                 }
 
                 extra.append(ChatMessage("assistant", MCPToolSyntax.strip(answer)))
@@ -3104,6 +3115,37 @@ final class IslandModel: ObservableObject {
             }
         }
         chatTask = task
+    }
+
+    /// 非只读 MCP 工具复用现有审批卡。工具循环在这里挂起，批准后才真正调用；
+    /// 拒绝也会作为工具结果回填给模型，不会偷偷执行，更不会把整轮聊天卡死。
+    private func requestMCPApproval(_ call: MCPToolSyntax.Call, originalPrompt: String) async -> String {
+        guard pendingMCPCall == nil else { return "已有另一个工具在等审批，这次调用没有执行。" }
+        let args = call.argsJSON.trimmingCharacters(in: .whitespacesAndNewlines)
+        let display = call.tool + (args.isEmpty || args == "{}" ? "" : "\n\(args)")
+        let step = ControlStep(action: .mcp, arg: display, intent: "调用 \(call.tool)")
+        let ticket = ApprovalTicket(
+            id: ApprovalBridge.newID(),
+            createdAt: ApprovalBridge.nowText(),
+            request: originalPrompt,
+            reason: "MCP 工具不是明确的只读操作",
+            steps: [ApprovalStep(action: ControlAction.mcp.rawValue, arg: display,
+                                 intent: step.intent, needsApproval: true)],
+            status: "pending")
+        pendingTicket = ticket
+        pendingApproval = [step]
+        approvalBrief = "这个外部工具可能写文件、改数据或执行命令，确认后再运行。"
+        approvalBriefLoading = false
+        ApprovalBridge.submit(ticket)
+        NotifyService.approvalPending(count: 1, reason: ticket.reason)
+        if let idx = chatTurns.indices.last {
+            chatTurns[idx].text = L("工具还没运行。先看下面审批卡里的工具名和参数，点「同意」我才继续。")
+        }
+        chatBusy = false
+        startApprovalWatch()
+        return await withCheckedContinuation { continuation in
+            pendingMCPCall = PendingMCPCall(ticketID: ticket.id, call: call, continuation: continuation)
+        }
     }
 
 
@@ -3211,6 +3253,27 @@ final class IslandModel: ObservableObject {
         pendingApproval.removeAll()
         approvalBrief = nil
         approvalBriefLoading = false
+
+        if let pending = pendingMCPCall, pending.ticketID == ticket.id {
+            pendingMCPCall = nil
+            ApprovalBridge.archive(id: ticket.id)
+            guard reply.approved else {
+                pending.continuation.resume(returning: "用户拒绝了这次 MCP 工具调用，工具没有执行。请直接说明未执行，并询问是否要换一种方式。")
+                return
+            }
+            chatBusy = true
+            Task {
+                let result: String
+                do {
+                    result = try await MCPHub.shared.callTool(id: pending.call.tool,
+                                                              argumentsJSON: pending.call.argsJSON)
+                } catch {
+                    result = "工具调用失败：\(error.localizedDescription)"
+                }
+                await MainActor.run { pending.continuation.resume(returning: result) }
+            }
+            return
+        }
 
         guard reply.approved else {
             appendAssistant("「\(reply.approver)」没批：\(reply.note.isEmpty ? "没写理由" : reply.note)。单子作废，电脑一下都没动。")
@@ -3506,6 +3569,9 @@ final class IslandModel: ObservableObject {
             stopCodingTask()
             appendCoding(.system, "已停止")
             return
+        }
+        if pendingMCPCall != nil {
+            cancelApproval()
         }
         chatTask?.cancel()
     }

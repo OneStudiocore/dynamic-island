@@ -32,7 +32,7 @@ struct EnhancePage: View {
 
             if hub.enabled {
                 ToggleRow(label: "让 AI 自动调用",
-                          hint: "关掉后只是把工具列在设置里，聊天时不动手",
+                          hint: "明确的只读工具直接调用；写文件、执行命令和陌生工具都会先弹审批卡",
                           isOn: hub.autoCall) { hub.autoCall = $0 }
 
                 HStack(spacing: 8) {

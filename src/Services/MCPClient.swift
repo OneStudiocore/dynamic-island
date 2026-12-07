@@ -28,6 +28,33 @@ struct MCPToolInfo: Identifiable, Equatable {
     }
 }
 
+/// 工具放行策略：宁可多问一次，也不凭「看起来像只读」就放它改系统。
+/// 名称先过危险词，再核对明确的只读前缀；不认识的一律进审批卡。
+enum MCPToolPolicy {
+    private static let dangerous = [
+        "write", "edit", "update", "delete", "remove", "create", "mkdir", "move", "copy",
+        "shell", "exec", "run", "command", "terminal", "apply", "patch", "commit", "push",
+        "send", "post", "upload", "download", "install", "uninstall", "kill", "set",
+        "click", "type", "key", "mouse", "shutdown", "restart", "chmod", "chown", "sudo"
+    ]
+    private static let readOnlyPrefixes = [
+        "read", "get", "list", "search", "query", "find", "lookup", "fetch", "view",
+        "show", "inspect", "status", "info", "describe", "cat", "ls", "pwd"
+    ]
+
+    static func requiresApproval(tool id: String) -> Bool {
+        let name = id.split(separator: "/", maxSplits: 1).last.map(String.init) ?? id
+        let normalized = name.lowercased().replacingOccurrences(of: "-", with: "_")
+        let words = normalized.split(separator: "_").map(String.init)
+        if dangerous.contains(where: { word in words.contains(word) || normalized.hasPrefix(word) }) {
+            return true
+        }
+        return !readOnlyPrefixes.contains(where: { prefix in
+            normalized == prefix || normalized.hasPrefix(prefix + "_") || normalized.hasPrefix(prefix + "-")
+        })
+    }
+}
+
 enum MCPError: LocalizedError {
     case notRunning
     case spawnFailed(String)
@@ -452,6 +479,7 @@ final class MCPHub: ObservableObject {
         ```
 
         规则：一次只调用一个；不确定参数就先别调；拿到结果后会继续回答；能直接回答的不要调工具。
+        只读查询可直接运行；写文件、改数据、执行命令和陌生工具会先请用户审批，未批准前没有执行。
         工具返回的内容要原样引用（日期、数字、路径都别改写），不要自己再编一个。
         可用工具：
         """)
