@@ -68,7 +68,7 @@ final class SpeechService: NSObject, ObservableObject {
     // MARK: 播报
 
     func speak(_ raw: String) {
-        let text = SpeechService.plain(raw)
+        let text = SpeechService.plain(raw, stripTrailingPause: true)
         guard !text.isEmpty else { return }
         stop()
         // Kokoro 装好了就优先用它，音色比系统嗓音自然；用不了再退回系统嗓音
@@ -111,8 +111,8 @@ final class SpeechService: NSObject, ObservableObject {
     // MARK: 文本清洗
 
     /// 念出来的东西不能带 Markdown 符号、代码块和链接
-    nonisolated static func plain(_ raw: String) -> String {
-        SpeechText.plain(raw)
+    nonisolated static func plain(_ raw: String, stripTrailingPause: Bool = false) -> String {
+        SpeechText.plain(raw, stripTrailingPause: stripTrailingPause)
     }
 }
 
@@ -148,9 +148,13 @@ final class StreamingSpeaker {
     static let shared = StreamingSpeaker()
 
     /// 一句话最长多少字还没等到标点就先念（防止一口气憋着不出声）
-    private let softLimit = 48
-    /// 太短的片段不念（「好。」这种）
-    private let minChars = 4
+    private let softLimit = 96
+    /// 第一块尽量短，让声音快点出来
+    private let firstChunkMin = 14
+    /// 之后每块至少攒这么多字再合成：块够长，句内语调才连得住
+    private let chunkMin = 36
+    /// 单块字数的硬上限，超过就不再等下一句
+    private let chunkMax = 120
 
     // 系统嗓音
     private let synth = AVSpeechSynthesizer()
@@ -159,6 +163,10 @@ final class StreamingSpeaker {
 
     // 公共状态
     private var buffer = ""
+    /// 已经按句切出来、还在等攒够字数的文本
+    private var pending = ""
+    /// 本轮已经送出去的块数，用来判断第一块要不要快点出
+    private var emittedChunks = 0
     private var active = false
     private var finished = false
 
@@ -178,6 +186,8 @@ final class StreamingSpeaker {
     func begin(rate: Float, voice: String) {
         stop()
         buffer = ""
+        pending = ""
+        emittedChunks = 0
         finished = false
         active = true
         self.rate = rate
@@ -210,6 +220,8 @@ final class StreamingSpeaker {
     func stop() {
         generation += 1
         buffer = ""
+        pending = ""
+        emittedChunks = 0
         active = false
         finished = true
         textQueue.removeAll()
@@ -224,36 +236,57 @@ final class StreamingSpeaker {
 
     // MARK: 切句
 
-    /// 按标点切出能念的句子，剩下的留在 buffer 里继续攒
+    /// 按标点切出完整句子，攒够了再交给合成，剩下的留在 buffer 里继续等
+    ///
+    /// 以前是每句单独合成，每块语调重新起头，块缝处一边不顿一边顿得死板；
+    /// Kokoro 官方中文示例也是把同段句子连成一条合成，段落之间才留静音。
     private func flushReady(force: Bool) {
         let cleaned = buffer
             .replacingOccurrences(of: "**", with: "")
             .replacingOccurrences(of: "`", with: "")
             .replacingOccurrences(of: "(?m)^#{1,6}\\s*", with: "", options: .regularExpression)
 
-        guard force else {
-            var rest = cleaned
-            while true {
-                guard let cut = Self.sentenceEnd(in: rest) else { break }
-                let head = String(rest[..<cut])
-                rest = String(rest[cut...])
-                let piece = SpeechService.plain(head)
-                if piece.count >= minChars { enqueue(piece) }
-            }
-            // 攒太长还没标点：按逗号或硬切，先让声音出来
-            if let hard = Self.softCut(in: rest, limit: softLimit) {
-                let head = String(rest[..<hard])
-                rest = String(rest[hard...])
-                let piece = SpeechService.plain(head)
-                if piece.count >= minChars { enqueue(piece) }
-            }
-            buffer = rest
-            return
+        var rest = cleaned
+
+        // 只要是完整的句子就切出来，先攒进 pending
+        while let cut = Self.sentenceEnd(in: rest) {
+            let head = String(rest[..<cut])
+            rest = String(rest[cut...])
+            let piece = SpeechService.plain(head)
+            if !piece.isEmpty { pending += piece }
+            emitPendingIfReady(final: false)
         }
 
-        let piece = SpeechService.plain(cleaned)
+        // 攒很长还没句号：按逗号或硬切，别让用户干等
+        if let hard = Self.softCut(in: rest, limit: softLimit) {
+            let head = String(rest[..<hard])
+            rest = String(rest[hard...])
+            var piece = SpeechService.plain(head)
+            if !piece.isEmpty {
+                // 硬切可能落在词中间，补个逗号让引擎停一下
+                if let last = piece.last, !"。！？!?；;，、,…".contains(last) {
+                    piece.append("，")
+                }
+                pending += piece
+                emitPendingIfReady(final: false)
+            }
+        }
+
+        buffer = rest
+        if force { emitPendingIfReady(final: true) }
+    }
+
+    /// pending 够长就送出：第一块短一些求快，之后每块够长求语调连贯
+    private func emitPendingIfReady(final: Bool) {
+        let text = pending
+        guard !text.isEmpty else { return }
+        let need = emittedChunks == 0 ? firstChunkMin : chunkMin
+        guard final || text.count >= need || text.count >= chunkMax else { return }
+
+        pending = ""
+        emittedChunks += 1
+        let piece = final ? SpeechText.plain(text, stripTrailingPause: true) : text
         if !piece.isEmpty { enqueue(piece) }
-        buffer = ""
     }
 
     /// 返回第一个句末标点之后的位置
@@ -312,7 +345,9 @@ final class StreamingSpeaker {
         }
         utter.rate = rate
         utter.preUtteranceDelay = 0.0
-        utter.postUtteranceDelay = 0.02
+        // 每句是独立 utterance，系统嗓音默认几乎不留缝，
+        // 0.02 秒听感上就是"上一句尾巴咬住下一句开头"，这里放到 0.14 秒。
+        utter.postUtteranceDelay = 0.08
         synth.speak(utter)
     }
 
@@ -354,6 +389,11 @@ final class StreamingSpeaker {
             }
             await KokoroService.shared.playForStream(url)
             try? FileManager.default.removeItem(at: url)
+            if gen == generation {
+                // 块尾是句号，Kokoro 自己会留一点静音，这里只补 60ms，
+                // 别让词间听出机器的顿挫感。
+                try? await Task.sleep(nanoseconds: 60_000_000)
+            }
             if let u = await next?.value, gen == generation {
                 audioQueue.append(u)
             }

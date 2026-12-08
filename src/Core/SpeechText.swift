@@ -2,7 +2,9 @@ import Foundation
 
 /// 语音播报前的纯文本清洗；不依赖音频服务，便于独立测试。
 enum SpeechText {
-    static func plain(_ raw: String) -> String {
+    /// - Parameter stripTrailingPause: 只在"整段说完"时去掉结尾逗号；
+    ///   分句朗读的中间块必须留着它，否则块尾和下一块开头会被念成连读。
+    static func plain(_ raw: String, stripTrailingPause: Bool = false) -> String {
         var s = raw
         // 代码块整段跳过，包括模型中途断流造成的未闭合代码块。
         while let a = s.range(of: "```") {
@@ -22,9 +24,17 @@ enum SpeechText {
         s = s.replacingOccurrences(of: "https?://\\S+", with: "", options: .regularExpression)
         s = s.replacingOccurrences(of: "\\n{2,}", with: "。", options: .regularExpression)
         s = s.replacingOccurrences(of: "\n", with: "，")
+        // Kokoro 的中文前端对顿号不敏感，念起来会直接连过去；
+        // 合成前统一成逗号，保证这里有停顿。
+        s = s.replacingOccurrences(of: "、", with: "，")
         s = s.replacingOccurrences(of: "\\s{2,}", with: " ", options: .regularExpression)
         s = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s.hasSuffix("，") { s.removeLast() }
+        if stripTrailingPause {
+            while s.hasSuffix("，") || s.hasSuffix(",") { s.removeLast() }
+        } else if s.hasSuffix(",") {
+            s.removeLast()
+            s.append("，")
+        }
         if s.count > 800 {
             let cut = s.index(s.startIndex, offsetBy: 800)
             s = String(s[..<cut]) + "……后面还有，看屏幕吧。"
