@@ -56,6 +56,7 @@ final class CodingAgentService: ObservableObject {
     func start(prompt: String,
                workspace: URL,
                config: CodingModelConfig,
+               temperature: Double = 0.2,
                onContext: @escaping (Double) -> Void = { _ in },
                onEvent: @escaping (Event) -> Void) {
         stop()
@@ -64,8 +65,8 @@ final class CodingAgentService: ObservableObject {
             guard let self else { return }
             do {
                 try await self.run(prompt: prompt, workspace: workspace,
-                                   config: config, onContext: onContext,
-                                   onEvent: onEvent)
+                                   config: config, temperature: temperature,
+                                   onContext: onContext, onEvent: onEvent)
             } catch is CancellationError {
                 onEvent(.status("已停止"))
             } catch {
@@ -87,6 +88,7 @@ final class CodingAgentService: ObservableObject {
     private func run(prompt: String,
                      workspace: URL,
                      config: CodingModelConfig,
+                     temperature: Double,
                      onContext: @escaping (Double) -> Void,
                      onEvent: @escaping (Event) -> Void) async throws {
         let tree = Self.treeSummary(workspace)
@@ -128,10 +130,10 @@ final class CodingAgentService: ObservableObject {
 
             let reply: ModelReply
             do {
-                reply = try await Self.requestStreaming(config: config, messages: messages, onEvent: onEvent)
+                reply = try await Self.requestStreaming(config: config, messages: messages, temperature: temperature, onEvent: onEvent)
             } catch CodingError.empty {
                 // 有些第三方兼容接口声称支持 SSE 但不发 delta；退回整段请求。
-                reply = try await Self.request(config: config, messages: messages)
+                reply = try await Self.request(config: config, messages: messages, temperature: temperature)
             }
             let raw = reply.content
             if raw.trimmingCharacters(in: .whitespacesAndNewlines) == lastRaw {
@@ -681,6 +683,7 @@ final class CodingAgentService: ObservableObject {
     @MainActor
     private static func requestStreaming(config: CodingModelConfig,
                                         messages: [[String: String]],
+                                        temperature: Double,
                                         onEvent: @escaping (Event) -> Void) async throws -> ModelReply {
         guard let url = endpoint(config.baseURL) else { throw CodingError.badURL }
         var req = URLRequest(url: url)
@@ -693,7 +696,7 @@ final class CodingAgentService: ObservableObject {
         }
         let msgs = messages.map { OutMessage(role: $0["role"] ?? "user", content: $0["content"] ?? "") }
         req.httpBody = try JSONEncoder().encode(
-            Body(model: config.model, messages: msgs, temperature: 0.2,
+            Body(model: config.model, messages: msgs, temperature: temperature,
                  max_tokens: 8192, stream: true)
         )
 
@@ -847,7 +850,8 @@ final class CodingAgentService: ObservableObject {
     }
 
     private static func request(config: CodingModelConfig,
-                                messages: [[String: String]]) async throws -> ModelReply {
+                                messages: [[String: String]],
+                                temperature: Double) async throws -> ModelReply {
         guard let url = endpoint(config.baseURL) else { throw CodingError.badURL }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -858,7 +862,7 @@ final class CodingAgentService: ObservableObject {
         }
         let msgs = messages.map { OutMessage(role: $0["role"] ?? "user", content: $0["content"] ?? "") }
         req.httpBody = try JSONEncoder().encode(
-            Body(model: config.model, messages: msgs, temperature: 0.2,
+            Body(model: config.model, messages: msgs, temperature: temperature,
                  max_tokens: 8192, stream: false)
         )
 

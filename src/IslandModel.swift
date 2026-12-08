@@ -2325,6 +2325,7 @@ final class IslandModel: ObservableObject {
         let workspace = URL(fileURLWithPath: codexWorkspace)
         codingPromptTokens = 0
         codingAgent.start(prompt: text, workspace: workspace, config: config,
+                          temperature: aiTemperature,
                           onContext: { [weak self] tokens in
             Task { @MainActor in self?.codingPromptTokens = tokens }
         }) { [weak self] event in

@@ -54,23 +54,24 @@ struct ContextOrb: View {
                 .offset(y: -0.6 * scale)
 
             // 缺口里四点：推理强度，Off 全灭，Max 全亮。
-            // 用 Canvas 一次画完，不靠 HStack 里几个独立 Circle 自动排版——
-            // 那样每个点落在不同的亚像素格上，描边抗锯齿不一样，看上去会「第一个大一点」。
+            // 两个坑都踩过：一、只改透明度时暗点的抗锯齿边缘会掉进看不见，看着比亮点小；
+            // 二、点排得太宽会伸进外弧的圆头收笔里，最左边那个被弧「糊」住显得又大又蓝。
+            // 所以：四点同色不同亮度，整排宽度收进缺口的净空区，用 Canvas 保证逐个等大。
             Canvas { ctx, size in
-                let d = 2.1 * scale
-                let gap = 1.6 * scale
+                let d = 2.3 * scale
+                let gap = 0.9 * scale
                 let total = d * 4 + gap * 3
                 let y = (size.height - d) / 2
                 var x = (size.width - total) / 2
                 for i in 0..<4 {
                     let rect = CGRect(x: x, y: y, width: d, height: d)
                     ctx.fill(Path(ellipseIn: rect),
-                             with: .color(.white.opacity(i < level ? 0.78 : 0.18)))
+                             with: .color(.white.opacity(i < level ? 0.95 : 0.50)))
                     x += d + gap
                 }
             }
             .frame(width: 26 * scale, height: 4.6 * scale)
-            .offset(y: 9.6 * scale)
+            .offset(y: 10.4 * scale)
         }
         .frame(width: 26 * scale, height: 26 * scale)
         .contentShape(Circle())
