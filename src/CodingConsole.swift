@@ -593,7 +593,7 @@ struct CodingConsoleView: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help("上下文 \(Int((model.codingContextTokens / max(1, Double(model.aiNumCtx)) * 100).rounded()))% · 推理强度 \(IslandModel.reasoningNames[min(model.reasoningIndex, 4)])")
+        .help("上下文 \(ContextMeter.percent(tokens: model.codingContextTokens, limit: Double(model.aiNumCtx)))% · 推理强度 \(IslandModel.reasoningNames[min(model.reasoningIndex, 4)])")
         .accessibilityLabel(L("推理强度") + " · " + IslandModel.reasoningNames[min(model.reasoningIndex, 4)])
     }
 

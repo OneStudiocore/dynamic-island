@@ -53,14 +53,23 @@ struct ContextOrb: View {
                 .frame(width: 17 * scale)
                 .offset(y: -0.6 * scale)
 
-            // 缺口里四点：推理强度，Off 全灭，Max 全亮
-            HStack(spacing: 1.6 * scale) {
-                ForEach(0..<4, id: \.self) { i in
-                    Circle()
-                        .fill(Color.white.opacity(i < level ? 0.78 : 0.18))
-                        .frame(width: 2.1 * scale, height: 2.1 * scale)
+            // 缺口里四点：推理强度，Off 全灭，Max 全亮。
+            // 用 Canvas 一次画完，不靠 HStack 里几个独立 Circle 自动排版——
+            // 那样每个点落在不同的亚像素格上，描边抗锯齿不一样，看上去会「第一个大一点」。
+            Canvas { ctx, size in
+                let d = 2.1 * scale
+                let gap = 1.6 * scale
+                let total = d * 4 + gap * 3
+                let y = (size.height - d) / 2
+                var x = (size.width - total) / 2
+                for i in 0..<4 {
+                    let rect = CGRect(x: x, y: y, width: d, height: d)
+                    ctx.fill(Path(ellipseIn: rect),
+                             with: .color(.white.opacity(i < level ? 0.78 : 0.18)))
+                    x += d + gap
                 }
             }
+            .frame(width: 26 * scale, height: 4.6 * scale)
             .offset(y: 9.6 * scale)
         }
         .frame(width: 26 * scale, height: 26 * scale)

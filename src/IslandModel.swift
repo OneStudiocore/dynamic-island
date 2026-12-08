@@ -657,6 +657,8 @@ final class IslandModel: ObservableObject {
     @Published var codingStatus = ""
     /// 控制台里的对话 / 命令 / 文件变更
     @Published var codingTurns: [CodingEntry] = []
+    /// 编码会话这一轮真正发给模型的提示词 tokens（由 CodingAgentService 每步回报）
+    @Published var codingPromptTokens: Double = 0
     /// 左侧执行进度
     @Published var codingSteps: [CodingStep] = []
     /// 模型先给出的执行计划；有它时左栏优先显示真实计划
@@ -1456,18 +1458,17 @@ final class IslandModel: ObservableObject {
         UserDefaults.standard.set(aiTemperature, forKey: "ai.temperature")
     }
 
-    /// 粗估当前对话占了多少 token（中文约两字一 token，折中按 2 字符算）
+    /// 粗估当前对话占了多少 token：有真实用量就用真实用量，没有就按中英混排折算
     var chatContextTokens: Double {
         if measuredContextTokens > 0 { return measuredContextTokens }
-        // 还没有真实用量时先估：中文约 1.3 字/token，这里取保守的 1.5 字/token
-        let chars = chatTurns.reduce(0.0) { $0 + Double($1.text.count + $1.thought.count) }
-        return chars / 1.5
+        return ContextMeter.tokens(in: chatTurns.flatMap { [$0.text, $0.thought] })
     }
 
-    /// 控制台上下文占用：按已跑的编码会话字符数估（中文约 1.5 字/token）
+    /// 控制台上下文占用：用这一轮真正发出去的提示词（系统提示 + 任务 + 目录树 + 观测结果），
+    /// 不再只数界面上那几行字——那样会出现「一条消息 1%、两条消息 2%」的假数字。
     var codingContextTokens: Double {
-        let chars = codingTurns.reduce(0.0) { $0 + Double($1.text.count) }
-        return chars / 1.5
+        if codingPromptTokens > 0 { return codingPromptTokens }
+        return ContextMeter.tokens(in: codingTurns.map { $0.text })
     }
 
     var effectiveAccent: Color {
@@ -2155,7 +2156,7 @@ final class IslandModel: ObservableObject {
         let changed = codexWorkspace != target
         codexWorkspace = target
         UserDefaults.standard.set(target, forKey: "codex.workspace")
-        if changed { codingTurns.removeAll() }
+        if changed { codingTurns.removeAll(); codingPromptTokens = 0 }
         codingSteps.removeAll()
         codingThought = ""
         codingThoughtDone = false
@@ -2322,7 +2323,11 @@ final class IslandModel: ObservableObject {
         codingTurns.append(.init(kind: .system, text: "模型：\(config.displayName) · 目录：\(codexWorkspaceName)"))
 
         let workspace = URL(fileURLWithPath: codexWorkspace)
-        codingAgent.start(prompt: text, workspace: workspace, config: config) { [weak self] event in
+        codingPromptTokens = 0
+        codingAgent.start(prompt: text, workspace: workspace, config: config,
+                          onContext: { [weak self] tokens in
+            Task { @MainActor in self?.codingPromptTokens = tokens }
+        }) { [weak self] event in
             guard let self else { return }
             switch event {
             case .status(let s):

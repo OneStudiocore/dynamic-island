@@ -56,6 +56,7 @@ final class CodingAgentService: ObservableObject {
     func start(prompt: String,
                workspace: URL,
                config: CodingModelConfig,
+               onContext: @escaping (Double) -> Void = { _ in },
                onEvent: @escaping (Event) -> Void) {
         stop()
         running = true
@@ -63,7 +64,8 @@ final class CodingAgentService: ObservableObject {
             guard let self else { return }
             do {
                 try await self.run(prompt: prompt, workspace: workspace,
-                                   config: config, onEvent: onEvent)
+                                   config: config, onContext: onContext,
+                                   onEvent: onEvent)
             } catch is CancellationError {
                 onEvent(.status("已停止"))
             } catch {
@@ -85,6 +87,7 @@ final class CodingAgentService: ObservableObject {
     private func run(prompt: String,
                      workspace: URL,
                      config: CodingModelConfig,
+                     onContext: @escaping (Double) -> Void,
                      onEvent: @escaping (Event) -> Void) async throws {
         let tree = Self.treeSummary(workspace)
         let system = Self.systemPrompt(workspace: workspace)
@@ -119,6 +122,9 @@ final class CodingAgentService: ObservableObject {
                 return
             }
             if step > 0 { onEvent(.status("思考中")) }
+
+            // 上下文环要的是「这一轮实际喂给模型多少」，不是界面上显示了几行字
+            onContext(Self.promptTokens(messages))
 
             let reply: ModelReply
             do {
@@ -229,6 +235,11 @@ final class CodingAgentService: ObservableObject {
     }
 
     // MARK: - 动作执行
+
+    /// 把这一轮要发出去的 messages 全文折算成 token（中文 1.5 字/token，代码 4 字/token）
+    private static func promptTokens(_ messages: [[String: String]]) -> Double {
+        ContextMeter.tokens(in: messages.map { $0["content"] ?? "" })
+    }
 
     private static func execute(action: Action,
                                 workspace: URL,

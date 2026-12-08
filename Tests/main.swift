@@ -431,10 +431,20 @@ check("播报去掉代码、Markdown 与链接但保留正文") {
     }
 }
 check("未闭合代码块不念，超长回复有收尾提示") {
-    try expectEqual(SpeechText.plain("正常回答\n```swift\nlet x = 1"), "正常回答")
+    try expectEqual(SpeechText.plain("正常回答\n```swift\nlet x = 1", stripTrailingPause: true), "正常回答")
     let long = SpeechText.plain(String(repeating: "甲", count: 850))
     try expect(long.hasSuffix("……后面还有，看屏幕吧。"))
     try expect(long.count < 850)
+}
+check("分句朗读中间块保留停顿标点，整段收尾才去掉结尾逗号") {
+    // 中间块留着逗号，引擎才会在块尾停一下，否则块尾字会和下一块开头连读
+    try expectEqual(SpeechText.plain("先说一句，"), "先说一句，")
+    try expectEqual(SpeechText.plain("先说一句,"), "先说一句，")
+    // 整段说完不需要悬空逗号
+    try expectEqual(SpeechText.plain("先说一句，", stripTrailingPause: true), "先说一句")
+    try expectEqual(SpeechText.plain("先说一句，然后。", stripTrailingPause: true), "先说一句，然后。")
+    // 顿号在 Kokoro 前端念不出停顿，合成前统一成逗号
+    try expectEqual(SpeechText.plain("苹果、香蕉、橘子"), "苹果，香蕉，橘子")
 }
 
 // MARK: - 14. 本地记忆检索计分
@@ -455,6 +465,34 @@ check("词频加分、长文档归一化、30 天后不再有时间加成") {
     try expectEqual(MemoryRanker.applyingRecency(to: 10, ageInDays: 0), 11.5)
     try expectEqual(MemoryRanker.applyingRecency(to: 10, ageInDays: 30), 10)
     try expectEqual(MemoryRanker.applyingRecency(to: 10, ageInDays: 90), 10)
+}
+
+// MARK: - 15. 上下文占用换算
+
+check("中文按 1.5 字/token、代码按 4 字/token，代码不再被虚高") {
+    let han = ContextMeter.tokens(in: String(repeating: "汉", count: 150))
+    try expect(abs(han - 100) < 0.5, "150 个汉字应约 100 token，实际 \(han)")
+    let latin = ContextMeter.tokens(in: String(repeating: "a", count: 400))
+    try expect(abs(latin - 100) < 0.5, "400 个 ASCII 应约 100 token，实际 \(latin)")
+    // 同样的字符数，汉字比 ASCII 占更多 token；旧的「字数/1.5」把两者当一回事
+    let sameLengthLatin = ContextMeter.tokens(in: String(repeating: "a", count: 150))
+    try expect(han > sameLengthLatin, "150 汉字应多于 150 个 ASCII 字符的 token 数")
+}
+check("系统提示与目录树都计入，不再只数界面上那几行") {
+    let visible = ContextMeter.tokens(in: "改一下登录页")
+    let system = ContextMeter.tokens(in: String(repeating: "You are a coding agent. ", count: 40))
+    let tree = ContextMeter.tokens(in: String(repeating: "src/Services/SomeFile.swift\n", count: 60))
+    let full = ContextMeter.tokens(in: ["改一下登录页",
+                                        String(repeating: "You are a coding agent. ", count: 40),
+                                        String(repeating: "src/Services/SomeFile.swift\n", count: 60)])
+    try expect(full > visible * 3, "整段提示词远大于可见文字")
+    try expect(abs(full - (visible + system + tree)) < 0.5)
+}
+check("百分比夹在 0…100，窗口未知时不显示假数") {
+    try expectEqual(ContextMeter.percent(tokens: 0, limit: 4096), 0)
+    try expectEqual(ContextMeter.percent(tokens: 2048, limit: 4096), 50)
+    try expectEqual(ContextMeter.percent(tokens: 9000, limit: 4096), 100)
+    try expectEqual(ContextMeter.percent(tokens: 500, limit: 0), 0)
 }
 
 // MARK: - 汇总
