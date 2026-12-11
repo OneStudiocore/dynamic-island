@@ -895,6 +895,8 @@ final class IslandModel: ObservableObject {
     struct ImageTurn: Identifiable, Equatable {
         var id = UUID()
         var prompt: String
+        /// 这一轮什么时候开跑的：进度卡上的「已用多少秒」要真实
+        var startedAt = Date()
         /// 成片落地的本地路径；还在跑或失败了就是 nil
         var path: String?
         var failed: String?

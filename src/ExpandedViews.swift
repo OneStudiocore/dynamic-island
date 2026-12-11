@@ -2528,7 +2528,7 @@ struct LlamaPanel: View {
 
     /// 长边固定，短边按画幅收——换比例时卡片大小不会忽大忽小得没谱
     private func imageCardBox(_ aspect: CGFloat) -> CGSize {
-        let long: CGFloat = 178 * s
+        let long: CGFloat = 232 * s
         if aspect >= 1 { return CGSize(width: long, height: long / aspect) }
         return CGSize(width: long * aspect, height: long)
     }
@@ -2588,54 +2588,46 @@ struct LlamaPanel: View {
         }
     }
 
-    /// 生成中只给一张空照片（画幅跟着这一轮的选择走）：中间往下是百分比和进度条，
-    /// 不写「思考中 / 生成中」这类字——进度本身就说明它在跑。
+    /// 生成中外壳：照 ChatGPT 出图那一段的状态卡做——左上角是不断换词的短语，
+    /// 中间一整片点阵从中心向外点亮，右下角一枚「42%」小胶囊，没有进度条也没有转圈。
     private func imageProgressCard(_ turn: IslandModel.ImageTurn) -> some View {
         let pct = min(1, max(0, model.imageProgress))
         let box = imageCardBox(turn.aspect)
-        let barW = box.width - 26 * s
-        return ZStack {
+        let matrixW = box.width - 22 * s
+        let matrixH = box.height - 48 * s
+        return ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 14 * s, style: .continuous)
-                .fill(LinearGradient(colors: [Color.white.opacity(0.10), Color.white.opacity(0.025)],
-                                     startPoint: .top, endPoint: .bottom))
+                .fill(Color(white: 0.030))
+                .overlay(
+                    // 深黑底，只留一点点从右上角漫下去的微光，不是死黑也不糊点
+                    RoundedRectangle(cornerRadius: 14 * s, style: .continuous)
+                        .fill(LinearGradient(colors: [Color.white.opacity(0.055), Color.white.opacity(0.012), .clear],
+                                             startPoint: .topTrailing, endPoint: .bottomLeading))
+                )
 
-            // 一点点聚光，让空框看着像「正在显影」，而不是一块死灰
-            RoundedRectangle(cornerRadius: 14 * s, style: .continuous)
-                .fill(RadialGradient(colors: [model.effectiveAccent.opacity(0.30), .clear],
-                                     center: .init(x: 0.5, y: 0.62),
-                                     startRadius: 1 * s,
-                                     endRadius: box.width * 0.85))
-                .blur(radius: 7 * s)
-                .clipShape(RoundedRectangle(cornerRadius: 14 * s, style: .continuous))
+            VStack(alignment: .leading, spacing: 0) {
+                LiveStatusLine(progress: pct, modelName: turn.model.chip,
+                               steps: turn.steps, startedAt: turn.startedAt, scale: s)
 
-            // 细点聚成的一小团光：数量与范围跟着真实进度走，代替「转圈」这类假动画
-            GenerationDots(progress: pct, tint: model.effectiveAccent)
-                .frame(width: box.width, height: box.height)
+                Spacer(minLength: 2 * s)
 
-            VStack(spacing: 0) {
-                Spacer(minLength: 0)
+                ZStack(alignment: .bottomTrailing) {
+                    // 点阵覆盖度跟显示百分比走：百分比 42% 时只点亮中间一小条，
+                    // 到 90% 上下几乎铺满、只剩边上零星几点——跟视频的节奏一致。
+                    DotMatrixProgress(progress: DotMatrixProgress.coverage(progress: pct),
+                                      tint: model.effectiveAccent)
+                        .frame(width: matrixW, height: matrixH)
 
-                Text("\(Int((pct * 100).rounded()))%")
-                    .font(.system(size: 20 * s, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundColor(.white.opacity(0.94))
-                    .shadow(color: model.effectiveAccent.opacity(0.55), radius: 9 * s)
-                    .contentTransition(.numericText(value: pct))
-
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.14))
-                    Capsule()
-                        .fill(LinearGradient(colors: [model.effectiveAccent.opacity(0.65),
-                                                      model.effectiveAccent],
-                                             startPoint: .leading, endPoint: .trailing))
-                        .frame(width: max(2 * s, barW * pct))
-                        .shadow(color: model.effectiveAccent.opacity(0.6), radius: 3 * s)
+                    PercentPill(percent: DotMatrixProgress.displayedPercent(pct), scale: s)
+                        .offset(x: 2 * s, y: -2 * s)
                 }
-                .frame(width: barW, height: 3 * s)
-                .padding(.top, 7 * s)
-                .padding(.bottom, 12 * s)
-                .animation(.easeInOut(duration: 0.65), value: pct)
+                .frame(maxWidth: .infinity, alignment: .center)
+
+                Spacer(minLength: 2 * s)
             }
+            .padding(.horizontal, 11 * s)
+            .padding(.top, 10 * s)
+            .padding(.bottom, 9 * s)
         }
         .frame(width: box.width, height: box.height)
         .overlay(
@@ -3434,6 +3426,222 @@ struct GenerationDots: View {
         }
         .allowsHitTesting(false)
         .drawingGroup()
+    }
+}
+
+/// 出图进度点阵：整幅等大的密点，蓝的是一片一片「亮起来」的区域——不是球，也不放大。
+/// 三条决定了它不像手搓：点的大小完全一致、边界是连成一片推过去的波前、灰点整幅静止。
+/// 场用平滑值噪声（格子哈希 + smoothstep 双线性插值），时间层之间再插值，所以逐帧连续、不闪。
+struct DotMatrixProgress: View {
+    var progress: Double
+    var tint: Color
+
+    /// 录屏/逐帧渲染时把时间钉住，离线也能逐帧对齐；正常运行时是 nil
+    nonisolated(unsafe) static var frozenTime: Double?
+
+    static let cols = 26
+
+    /// 服务回调的进度是一步一步蹦的（1%、2% 地跳），直接喂进去点阵会一格一格突进。
+    /// 这里先做一次时间上的指数低通，肉眼看到的是连续推进。
+    final class Smoother {
+        private var target: Double = 0
+        private var value: Double = 0
+        private var lastT: Double = -1
+        func step(to v: Double, at t: Double) -> Double {
+            if lastT < 0 { lastT = t; target = v; value = v; return v }
+            let dt = min(0.12, max(0, t - lastT))
+            lastT = t
+            target = v
+            let k = 1 - exp(-dt / 0.14)   // 时间常数 0.14s：够快不拖，台阶又看不出来
+            value += (target - value) * k
+            return value
+        }
+    }
+    nonisolated(unsafe) static let smoother = Smoother()
+
+    /// 真实进度 → 显示百分比，按流水线阶段分段给数：
+    /// 采样 2→92（每步都往前走），解码 92→95，进超分就顶到 98 并一直挂着，
+    /// 直到成片落盘——后半程看得见「卡在 98」的等待感，而不是一路匀着涨。
+    static func displayedPercent(_ p: Double) -> Int {
+        let x = min(1, max(0, p))
+        if x < 0.012 { return 2 }
+        if x < 0.86 {                       // 采样：数字和画面里的水线同速，别跑在前面
+            return max(2, min(93, Int((x * 100).rounded())))
+        }
+        if x < 0.94 {                       // 解码 / 超分起步
+            return 93 + Int((x - 0.86) / 0.08 * 4)   // 93 → 97
+        }
+        return 98                           // 超分 + 写盘：一直挂 98，直到落盘
+    }
+
+    /// 真实进度 → 水线位置。用连续值算，不经过整数百分比，所以不会一格一格跳。
+    /// 位置按参考视频对过表：42% 时在四成处、85% 时七成、98% 时几乎铺满——
+    /// 所以数字和画面不是同步走的，后半程数字顶住 98，水线还在慢慢吞掉剩下的。
+    static func coverage(progress p: Double) -> Double {
+        let x = min(1, max(0, p))
+        let pts: [(Double, Double)] = [
+            (0.00, -0.06), (0.30, 0.26), (0.42, 0.40), (0.62, 0.565),
+            (0.85, 0.705), (0.94, 0.865), (0.98, 0.985), (1.00, 1.06)
+        ]
+        if x <= pts[0].0 { return pts[0].1 }
+        for i in 1..<pts.count where x <= pts[i].0 {
+            let (x0, y0) = pts[i - 1], (x1, y1) = pts[i]
+            var u = (x - x0) / max(0.0001, x1 - x0)
+            u = u * u * (3 - 2 * u)          // 段内也走 smoothstep，接头处不出折角
+            return y0 + (y1 - y0) * u
+        }
+        return pts[pts.count - 1].1
+    }
+
+    // MARK: - 平滑值噪声
+
+    @inline(__always)
+    static func rand2(_ x: Int, _ y: Int, _ z: Int) -> Double {
+        var h = UInt32(truncatingIfNeeded: x &* 374_761_393)
+        h = h &+ UInt32(truncatingIfNeeded: y &* 668_265_263)
+        h = h &+ UInt32(truncatingIfNeeded: z &* 2_246_822_519)
+        h = h &* 1_664_525 &+ 1_013_904_223
+        h ^= h >> 15
+        h = h &* 2_246_822_519
+        h ^= h >> 13
+        return Double(h) / 4_294_967_295.0
+    }
+
+    /// 双线性 + smoothstep：相邻点之间只差一点点，画出来是一整片，不是撒盐。
+    @inline(__always)
+    static func noise(_ x: Double, _ y: Double, _ z: Int) -> Double {
+        let xf = floor(x), yf = floor(y)
+        let xi = Int(xf), yi = Int(yf)
+        let fx = x - xf, fy = y - yf
+        let sx = fx * fx * (3 - 2 * fx)
+        let sy = fy * fy * (3 - 2 * fy)
+        let a = rand2(xi, yi, z), b = rand2(xi + 1, yi, z)
+        let c = rand2(xi, yi + 1, z), d = rand2(xi + 1, yi + 1, z)
+        let ab = a + (b - a) * sx
+        let cd = c + (d - c) * sx
+        return ab + (cd - ab) * sy
+    }
+
+    /// 两层低频叠加：团块大约占画面三分之一宽，边缘带一点毛，但不碎。
+    @inline(__always)
+    static func fbm(_ nx: Double, _ ny: Double, _ z: Int) -> Double {
+        let a = noise(nx * 1.7, ny * 2.2, z)
+        let b = noise(nx * 3.6 + 17, ny * 4.6 - 9, z &+ 91)
+        let c = noise(nx * 7.8 - 5, ny * 8.4 + 3, z &+ 173)
+        return 0.54 * a + 0.31 * b + 0.15 * c
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { ctx in
+            let t = Self.frozenTime ?? ctx.date.timeIntervalSinceReferenceDate
+            Canvas { g, size in
+                let p = Self.smoother.step(to: min(1, max(0, progress)), at: t)
+
+                let cols = Self.cols
+                let pitch = size.width / CGFloat(cols)
+                let rows = max(1, Int(round(CGFloat(cols) * size.height / max(1, size.width))))
+                let rad = pitch * 0.150
+                let top = (size.height - pitch * CGFloat(rows)) / 2
+
+                // 前缘：一条从左往右推的「水线」。位置由 coverage 查表给出，
+                // p=0 时在左边界外（整幅灰），p=1 时越过右边界（整幅蓝）。
+                let front = p
+
+                // 时间层：每 10 秒挪一格，两层之间插值，水线在轻微起伏而不是死的直线
+                let zf = t * 0.10
+                let z0 = Int(floor(zf))
+                let fz = zf - Double(z0)
+
+                for r in 0..<rows {
+                    for c in 0..<cols {
+                        let x = pitch * (CGFloat(c) + 0.5)
+                        let y = top + pitch * (CGFloat(r) + 0.5)
+                        let rect = CGRect(x: x - rad, y: y - rad, width: rad * 2, height: rad * 2)
+                        let dot = Path(ellipseIn: rect)
+
+                        let nx = Double(x / max(1, size.width))
+                        let ny = Double(y / max(1, size.height))
+                        let f0 = Self.fbm(nx, ny, z0)
+                        let f1 = Self.fbm(nx, ny, z0 &+ 1)
+                        let raw = f0 + (f1 - f0) * fz        // 空间连续，但集中在 0.5 附近
+                        let nz = min(1, max(0, (raw - 0.5) * 2.5 + 0.5))   // 拉开到 0…1
+
+                        // 每点一个固定抖动（不随时间变，所以不闪），前缘才有一两颗零散的淡蓝
+                        let jitter = (Self.rand2(c, r, 3) - 0.5) * 0.07
+                        let warped = nx + 0.30 * (nz - 0.5) * 2
+                            + 0.04 * sin(ny * 5.0 + 1.3 + t * 0.25) + jitter
+                        // 前缘带 0.20 宽，里面是连续亮度：不给档位，直接用算出来的值
+                        var soft = min(1, max(0, (front - warped) / 0.22))
+                        soft = soft * soft * (3 - 2 * soft)   // S 形缓动，进出都不突然
+
+                        let hole = Self.rand2(c, r, 9) < 0.03 && soft < 0.92
+                        if soft > 0 && !hole {
+                            // 每颗点各自一个 opacity，0.40 → 1.00 连续取值，没有台阶
+                            g.fill(dot, with: .color(tint.opacity(0.14 + 0.86 * soft)))
+                        } else {
+                            // 灰点同样连续：按位置哈希取 0.075…0.150，静止不动
+                            g.fill(dot, with: .color(Color.white.opacity(0.075 + 0.075 * Self.rand2(c, r, 5))))
+                        }
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .drawingGroup()
+    }
+}
+
+/// 右下角那枚小胶囊：只有百分数，没有条。数字用等宽数字，跳动时不抖位。
+struct PercentPill: View {
+    var percent: Int
+    var scale: CGFloat
+
+    var body: some View {
+        Text("\(percent)%")
+            .font(.system(size: 10 * scale, weight: .medium, design: .rounded))
+            .monospacedDigit()
+            .foregroundColor(.white.opacity(0.86))
+            .padding(.horizontal, 7 * scale)
+            .padding(.vertical, 3.5 * scale)
+            .background(
+                Capsule().fill(Color.white.opacity(0.10))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.6))
+            )
+            .contentTransition(.numericText(value: Double(percent)))
+            .animation(.easeInOut(duration: 0.35), value: percent)
+    }
+}
+
+/// 左上角那行字不再抄参考视频：按这一轮真实的状态拼出来——
+/// 采样到第几步、已经跑了多少秒、现在在解码还是超分，都是实时的。
+struct LiveStatusLine: View {
+    var progress: Double
+    var modelName: String
+    var steps: Int
+    var startedAt: Date
+    var scale: CGFloat
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            let elapsed = max(0, Int(ctx.date.timeIntervalSince(startedAt)))
+            Text(Self.text(progress: progress, modelName: modelName, steps: steps, elapsed: elapsed))
+                .font(.system(size: 9.5 * scale))
+                .foregroundColor(.white.opacity(0.50))
+                .lineLimit(1)
+                .monospacedDigit()
+        }
+    }
+
+    static func text(progress: Double, modelName: String, steps: Int, elapsed: Int) -> String {
+        let p = min(1, max(0, progress))
+        if p <= 0.012 { return "准备 \(modelName)" }
+        if p < 0.80 {
+            let step = min(steps, max(1, Int((p / 0.80 * Double(steps)).rounded())))
+            return "\(step)/\(steps)步·\(elapsed)s"
+        }
+        if p < 0.86 { return "解码·\(elapsed)s" }
+        if p < 0.96 { return "超分·\(elapsed)s" }
+        return "写盘·马上好"
     }
 }
 

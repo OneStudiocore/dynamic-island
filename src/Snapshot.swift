@@ -280,6 +280,45 @@ struct SnapshotScene: View {
 
 /// AI 面板专用预览：文字对话 / 点亮图片开关后的空态 / 出图中的 9:16 进度卡。
 /// 面板比常规快照的格子高得多，这里按原始尺寸竖排，免得被裁掉下半截。
+enum ProgressSeqMode {
+    @MainActor
+    static func run(dir: String, frames: Int, fps: Double) {
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let model = IslandModel()
+        model.screenScale = 1.0
+        model.windowSize = CGSize(width: 760, height: 470)
+        model.pinned = true
+        model.panel = .chat
+        model.forceExpanded = true
+        model.hovered = true
+        model.llamaConnected = true
+        model.llamaHealthChecked = true
+        model.imageMode = true
+        model.imageBusy = true
+
+        let start = Date()
+        var turn = IslandModel.ImageTurn(prompt: "生成纽约无人机视角夜景", steps: 10)
+        let cycle = 13.0
+
+        for i in 0..<frames {
+            let t = Double(i) / fps
+            let v = min(1, t / cycle)
+            DotMatrixProgress.frozenTime = t
+            turn.startedAt = Date().addingTimeInterval(-t)
+            model.imageTurns = [turn]
+            model.imageProgress = v
+            let image = SnapshotMode.render(model)
+            if let tiff = image.tiffRepresentation,
+               let rep = NSBitmapImageRep(data: tiff),
+               let png = rep.representation(using: .png, properties: [:]) {
+                let path = String(format: "%@/f_%04d.png", dir, i)
+                try? png.write(to: URL(fileURLWithPath: path))
+            }
+        }
+        DotMatrixProgress.frozenTime = nil
+    }
+}
+
 enum ChatPreviewMode {
     @MainActor
     static func run(outputPath: String) {

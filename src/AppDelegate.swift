@@ -444,6 +444,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.pinned = true
         }
 
+        // 自检/录屏用：直接把出图进度卡展开并让进度自己跑，方便录动效
+        if CommandLine.arguments.contains("--demo-image-progress") {
+            model.panel = .chat
+            model.forceExpanded = true
+            model.hovered = true
+            model.pinned = true
+            model.imageMode = true
+            model.imageBusy = true
+            model.imageProgress = 0
+            model.imageTurns = [.init(prompt: "生成纽约无人机视角夜景", steps: 10)]
+            let cycle = 24.0
+            var elapsed = 0.0
+            let target = model
+            Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { _ in
+                elapsed += 1.0 / 30.0
+                if elapsed > cycle { elapsed = 0 }
+                let v = min(1, elapsed / cycle)
+                Task { @MainActor in target.imageProgress = v }
+            }
+        }
+
         // 自检用：直接展开自绘模型下拉，核对浮层渲染
         if CommandLine.arguments.contains("--layout-audit") {
             // 走 stderr：`open -a` 启动时 stdout 会被丢掉，重定向到文件时 stderr 也不缓冲

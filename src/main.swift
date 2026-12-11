@@ -21,6 +21,17 @@ if let index = CommandLine.arguments.firstIndex(of: "--preview-chat") {
     exit(0)
 }
 
+if let index = CommandLine.arguments.firstIndex(of: "--progress-seq") {
+    let a = CommandLine.arguments
+    let dir = a.count > index + 1 ? a[index + 1] : "/tmp/island-seq"
+    let frames = a.count > index + 2 ? (Int(a[index + 2]) ?? 300) : 300
+    let fps = a.count > index + 3 ? (Double(a[index + 3]) ?? 30) : 30
+    MainActor.assumeIsolated {
+        ProgressSeqMode.run(dir: dir, frames: frames, fps: fps)
+    }
+    exit(0)
+}
+
 if let index = CommandLine.arguments.firstIndex(of: "--snapshot") {
     let output = CommandLine.arguments.count > index + 1
         ? CommandLine.arguments[index + 1]
