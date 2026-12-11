@@ -2593,8 +2593,8 @@ struct LlamaPanel: View {
     private func imageProgressCard(_ turn: IslandModel.ImageTurn) -> some View {
         let pct = min(1, max(0, model.imageProgress))
         let box = imageCardBox(turn.aspect)
-        let matrixW = box.width - 22 * s
-        let matrixH = box.height - 48 * s
+        // 顶部让给状态文字的那一条：点阵铺满整张卡，只有这一条不带点
+        let textBand = 34 * s
         return ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 14 * s, style: .continuous)
                 .fill(Color(white: 0.030))
@@ -2605,29 +2605,41 @@ struct LlamaPanel: View {
                                              startPoint: .topTrailing, endPoint: .bottomLeading))
                 )
 
+            // 点阵铺满整幅卡片，一直顶到圆角边上——成片接管时尺寸完全一致，接缝看不出来。
+            // 顶部用一层渐变把点擦掉，文字压在自己干净的底上，点不压字。
+            DotMatrixProgress(progress: DotMatrixProgress.coverage(progress: pct),
+                              tint: model.effectiveAccent)
+                .frame(width: box.width, height: box.height)
+                .mask(
+                    LinearGradient(stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .clear, location: max(0.001, (textBand - 10 * s) / box.height)),
+                        .init(color: .white, location: min(0.999, textBand / box.height))
+                    ], startPoint: .top, endPoint: .bottom)
+                )
+                .overlay(alignment: .top) {
+                    // 文字底下垫一层极淡的黑，压住从下面透上来的光点
+                    LinearGradient(colors: [Color(white: 0.030).opacity(0.96), .clear],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(height: textBand * 1.05)
+                        .allowsHitTesting(false)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 14 * s, style: .continuous))
+
             VStack(alignment: .leading, spacing: 0) {
                 LiveStatusLine(progress: pct, modelName: turn.model.chip,
                                steps: turn.steps, startedAt: turn.startedAt, scale: s)
-
-                Spacer(minLength: 2 * s)
-
-                ZStack(alignment: .bottomTrailing) {
-                    // 点阵覆盖度跟显示百分比走：百分比 42% 时只点亮中间一小条，
-                    // 到 90% 上下几乎铺满、只剩边上零星几点——跟视频的节奏一致。
-                    DotMatrixProgress(progress: DotMatrixProgress.coverage(progress: pct),
-                                      tint: model.effectiveAccent)
-                        .frame(width: matrixW, height: matrixH)
-
-                    PercentPill(percent: DotMatrixProgress.displayedPercent(pct), scale: s)
-                        .offset(x: 2 * s, y: -2 * s)
-                }
-                .frame(maxWidth: .infinity, alignment: .center)
-
-                Spacer(minLength: 2 * s)
+                    .frame(height: textBand - 10 * s, alignment: .top)
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, 11 * s)
             .padding(.top, 10 * s)
-            .padding(.bottom, 9 * s)
+
+            PercentPill(percent: DotMatrixProgress.displayedPercent(pct), scale: s,
+                        onDark: true)
+                .padding(.trailing, 9 * s)
+                .padding(.bottom, 9 * s)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
         }
         .frame(width: box.width, height: box.height)
         .overlay(
@@ -3439,7 +3451,7 @@ struct DotMatrixProgress: View {
     /// 录屏/逐帧渲染时把时间钉住，离线也能逐帧对齐；正常运行时是 nil
     nonisolated(unsafe) static var frozenTime: Double?
 
-    static let cols = 26
+    static let cols = 34
 
     /// 服务回调的进度是一步一步蹦的（1%、2% 地跳），直接喂进去点阵会一格一格突进。
     /// 这里先做一次时间上的指数低通，肉眼看到的是连续推进。
@@ -3540,7 +3552,7 @@ struct DotMatrixProgress: View {
                 let cols = Self.cols
                 let pitch = size.width / CGFloat(cols)
                 let rows = max(1, Int(round(CGFloat(cols) * size.height / max(1, size.width))))
-                let rad = pitch * 0.150
+                let rad = pitch * 0.175
                 let top = (size.height - pitch * CGFloat(rows)) / 2
 
                 // 前缘：一条从左往右推的「水线」。位置由 coverage 查表给出，
@@ -3595,6 +3607,8 @@ struct DotMatrixProgress: View {
 struct PercentPill: View {
     var percent: Int
     var scale: CGFloat
+    /// 压在点阵上时用深底，数字才不会被脚下的光点糊掉
+    var onDark: Bool = false
 
     var body: some View {
         Text("\(percent)%")
@@ -3604,8 +3618,9 @@ struct PercentPill: View {
             .padding(.horizontal, 7 * scale)
             .padding(.vertical, 3.5 * scale)
             .background(
-                Capsule().fill(Color.white.opacity(0.10))
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.6))
+                Capsule()
+                    .fill(onDark ? Color(white: 0.045).opacity(0.92) : Color.white.opacity(0.10))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(onDark ? 0.16 : 0.20), lineWidth: 0.6))
             )
             .contentTransition(.numericText(value: Double(percent)))
             .animation(.easeInOut(duration: 0.35), value: percent)
