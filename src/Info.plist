@@ -15,9 +15,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.4</string>
+	<string>1.5</string>
 	<key>CFBundleVersion</key>
-	<string>1.4</string>
+	<string>1.5</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>LSUIElement</key>
@@ -40,6 +40,8 @@
 			</dict>
 		</dict>
 	</dict>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>灵动岛会读取蓝牙设备的连接状态，用于在顶部提示耳机是否连上。</string>
 	<key>NSCameraUsageDescription</key>
 	<string>灵动岛需要使用摄像头，作为镜子实时预览画面。</string>
 	<key>NSHighResolutionCapable</key>
@@ -50,7 +52,5 @@
 	<string>灵动岛的 Siri 光带需要读取麦克风电平，语音听写也会用麦克风把你说的话转成文字。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>灵动岛需要把你在输入框里说的话实时转成文字。</string>
-	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>灵动岛会读取蓝牙设备的连接状态，用于在顶部提示耳机是否连上。</string>
 </dict>
 </plist>
