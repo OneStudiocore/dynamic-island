@@ -125,28 +125,36 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
         return list
     }
 
-    private func probe(_ done: @escaping ([(URL, TimeInterval, Int64, Bool)]) -> Void) {
+    /// 探针：真拉一小段（256KB）来测速，光看延迟会被“连得上但不给数据”的镜像骗到。
+    private func probe(_ done: @escaping ([(URL, TimeInterval, Double, Int64, Bool)]) -> Void) {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 6
-        cfg.timeoutIntervalForResource = 9
+        cfg.timeoutIntervalForResource = 8
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         let s = URLSession(configuration: cfg)
         let group = DispatchGroup()
         let q = DispatchQueue(label: "island.update.probe")
-        var out: [(URL, TimeInterval, Int64, Bool)] = []
+        var out: [(URL, TimeInterval, Double, Int64, Bool)] = []
         for url in candidates {
             group.enter()
             var req = URLRequest(url: url)
-            req.httpMethod = "HEAD"
-            req.setValue("IslandUpdater/1.6", forHTTPHeaderField: "User-Agent")
+            req.setValue("bytes=0-262143", forHTTPHeaderField: "Range")
+            req.setValue("IslandUpdater/1.7", forHTTPHeaderField: "User-Agent")
             let t0 = Date()
-            s.dataTask(with: req) { _, resp, _ in
+            s.dataTask(with: req) { data, resp, _ in
                 defer { group.leave() }
-                guard let http = resp as? HTTPURLResponse, (200..<400).contains(http.statusCode) else { return }
-                let size = http.expectedContentLength > 0 ? http.expectedContentLength : 0
-                let ranges = (http.value(forHTTPHeaderField: "Accept-Ranges") ?? "").lowercased().contains("bytes")
-                let ms = Date().timeIntervalSince(t0)
-                q.sync { out.append((url, ms, size, ranges)) }
+                let cost = Date().timeIntervalSince(t0)
+                guard let http = resp as? HTTPURLResponse, http.statusCode == 206 else { return }
+                let got = Int64(data?.count ?? 0)
+                guard got > 0 else { return }
+                // 从 Content-Range: bytes 0-262143/12474153 里拿总长
+                var total: Int64 = 0
+                if let cr = http.value(forHTTPHeaderField: "Content-Range"),
+                   let slash = cr.lastIndex(of: "/") {
+                    total = Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces)) ?? 0
+                }
+                let speed = Double(got) / max(cost, 0.05)
+                q.sync { out.append((url, cost, speed, total, true)) }
             }.resume()
         }
         group.notify(queue: .main) { [weak self] in
@@ -156,7 +164,7 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
         }
     }
 
-    private func applyProbe(_ results: [(URL, TimeInterval, Int64, Bool)], declaredSize: Int64) {
+    private func applyProbe(_ results: [(URL, TimeInterval, Double, Int64, Bool)], declaredSize: Int64) {
         guard !results.isEmpty else {
             // 探测全挂：退回原始线路单连，至少还能下
             let url = candidates[0]
@@ -168,20 +176,22 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
             return
         }
         for row in results {
-            sizes[row.0] = row.2 > 0 ? row.2 : declaredSize
-            rangeOK[row.0] = row.3
+            sizes[row.0] = row.3 > 0 ? row.3 : declaredSize
+            rangeOK[row.0] = row.4
         }
-        let sorted = results.sorted { $0.1 < $1.1 }
-        candidates = sorted.map { $0.0 }
         if expectedTotal <= 0 { expectedTotal = declaredSize }
-        // 只让「长度跟发布页完全一致」的线路参与并行，
-        // 长度对不上的镜像很可能给的是别的版本，混着拉会把文件拼坏。
-        usable = sorted.filter { row in
-            guard row.3 else { return false }
-            let len = row.2
-            return expectedTotal <= 0 || len == expectedTotal
+        // 按实测速度排，快的先上
+        let sorted = results.sorted { $0.2 > $1.2 }
+        candidates = sorted.map { $0.0 }
+        // 只有「真给数据、支持分段、长度跟发布页一致」的线路才参与并行，
+        // 长度对不上的镜像可能给的是别的版本，混着拉会把文件拼坏。
+        let minSpeed = 40.0 * 1024
+        var picked = sorted.filter { row in
+            guard row.4, row.2 >= minSpeed else { return false }
+            return expectedTotal <= 0 || row.3 == expectedTotal
         }.map { $0.0 }
-        if usable.isEmpty { usable = [candidates[0]] }
+        if picked.isEmpty { picked = [sorted[0].0] }
+        usable = Array(picked.prefix(3))
         startAttempt()
     }
 
