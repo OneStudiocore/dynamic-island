@@ -206,6 +206,19 @@ final class UpdatePageModel: ObservableObject {
         downloader.start(dmg)
     }
 
+    /// 真的往这个目录里写一个探针文件，能写才算能就地替换。
+    static func canWriteInto(_ dir: URL) -> Bool {
+        let probe = dir.appendingPathComponent(".island-writetest-\(getpid())")
+        do {
+            try Data("ok".utf8).write(to: probe, options: .atomic)
+            try? FileManager.default.removeItem(at: probe)
+            return true
+        } catch {
+            try? FileManager.default.removeItem(at: probe)
+            return false
+        }
+    }
+
     static func sha256(_ url: URL) -> String? {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
         let digest = SHA256.hash(data: data)
@@ -220,8 +233,12 @@ final class UpdatePageModel: ObservableObject {
         let target = Bundle.main.bundleURL
         let parent = target.deletingLastPathComponent()
 
-        // 装在自己的位置上需要能写它的父目录；不能写（比如从只读卷、DMG 里直接跑）就退回打开安装包
-        guard FileManager.default.isWritableFile(atPath: parent.path) else {
+        // 装在自己的位置上，得真的能往父目录里写。
+        // isWritableFile 对「桌面 / 文稿 / 下载」这类受系统保护的目录会误报可写，
+        // 所以这里直接试写一个探针文件——写过才算过。
+        guard Self.canWriteInto(parent) else {
+            installing = false
+            phase = .failed(L("灵动岛现在放在受系统保护的文件夹里（桌面、文稿、下载这类），系统不允许我直接替换它。把它拖到「应用程序」文件夹再点更新，就能全自动装好。"))
             NSWorkspace.shared.open(dmg)
             return
         }
@@ -233,18 +250,24 @@ final class UpdatePageModel: ObservableObject {
         #!/bin/bash
         # 由灵动岛自己写下并执行：等旧进程退出 → 挂载 DMG → 替换 .app → 去隔离 → 重新打开
         PID="$1"; DMG="$2"; TARGET="$3"
+        LOG=/tmp/island-update.log
+        exec >>"$LOG" 2>&1
+        echo "=== $(date) 开始安装 $TARGET ==="
         for _ in $(seq 1 150); do
           kill -0 "$PID" 2>/dev/null || break
           sleep 0.2
         done
         sleep 0.5
-        MNT="$(mktemp -d /tmp/island-upd.XXXXXX)" || exit 2
+        MNT="$(mktemp -d /tmp/island-upd.XXXXXX)" || { echo "mktemp 失败"; exit 2; }
         if ! hdiutil attach "$DMG" -nobrowse -noverify -readonly -mountpoint "$MNT" >/dev/null 2>&1; then
-          rmdir "$MNT" 2>/dev/null; exit 3
+          echo "挂载失败 $DMG"
+          rmdir "$MNT" 2>/dev/null; open "$DMG"; exit 3
         fi
+        echo "已挂载到 $MNT"
         SRC="$MNT/灵动岛.app"
         if [ ! -x "$SRC/Contents/MacOS/DynamicIsland" ]; then
-          hdiutil detach "$MNT" -quiet >/dev/null 2>&1; rmdir "$MNT" 2>/dev/null; exit 4
+          echo "安装包里没有可执行文件：$SRC"
+          hdiutil detach "$MNT" -quiet >/dev/null 2>&1; rmdir "$MNT" 2>/dev/null; open "$DMG"; exit 4
         fi
         OLD="$(dirname "$TARGET")/.island-old-$$.app"
         rm -rf "$OLD"
@@ -254,7 +277,9 @@ final class UpdatePageModel: ObservableObject {
           xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null
           rm -rf "$OLD"
           OK=1
+          echo "替换完成"
         else
+          echo "ditto 失败，回滚"
           rm -rf "$TARGET"
           [ -d "$OLD" ] && mv "$OLD" "$TARGET"
         fi
