@@ -152,6 +152,15 @@ final class UpdatePageModel: ObservableObject {
                 self.phase = .failed(err.localizedDescription)
             }
         }
+        // 拼包前先验内容：不对就让下载器退回单线路重下一遍，而不是把坏包推给安装
+        downloader.validator = { url in
+            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+            guard dmg.size <= 0 || size == dmg.size else { return false }
+            if let digest = dmg.digest, digest.hasPrefix("sha256:") {
+                return UpdatePageModel.sha256(url) == String(digest.dropFirst(7)).lowercased()
+            }
+            return true
+        }
         downloader.start(dmg)
     }
 

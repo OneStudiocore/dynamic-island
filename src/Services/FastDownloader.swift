@@ -4,6 +4,7 @@ enum FastDownloadError: LocalizedError {
     case noSource
     case incomplete(Int64, Int64)
     case stalled
+    case badPayload
 
     var errorDescription: String? {
         switch self {
@@ -13,6 +14,8 @@ enum FastDownloadError: LocalizedError {
             return "下载不完整（收到 \(got) / 共 \(all) 字节）"
         case .stalled:
             return "这条线路一直不动，先停一下，过会儿再试"
+        case .badPayload:
+            return "下载回来的包校验没通过，可能线路给的包不对"
         }
     }
 }
@@ -31,7 +34,12 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
         var tries: Int
     }
 
-    private static let maxConnections = 8
+    private static let dbgFD: Int32 = {
+        guard ProcessInfo.processInfo.environment["ISLAND_DL_DEBUG"] != nil else { return -1 }
+        return Darwin.open("/tmp/island-dl.log", O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+    }()
+
+    private static let maxConnections = 4
     private static let chunkFloor: Int64 = 1 << 20
     private static let stallSeconds: TimeInterval = 10
     private static let slowBytesPerSec: Double = 380 * 1024
@@ -66,6 +74,12 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
     private var lastData = Date()
     private var rate: Double = 0
     private var watchdog: DispatchSourceTimer?
+    /// 单连接一路的任务号，只有它能按顺序写文件
+    private var singleID: Int?
+    /// 并行下完校验不过时，允许退回单线路重下一次
+    private var retriedSingle = false
+    /// 下完之后的校验（长度 + sha256），返回 false 就重下
+    var validator: ((URL) -> Bool)?
 
     // MARK: - 启动
 
@@ -192,6 +206,7 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
         }.map { $0.0 }
         if picked.isEmpty { picked = [sorted[0].0] }
         usable = Array(picked.prefix(3))
+        candidates = usable
         startAttempt()
     }
 
@@ -272,8 +287,10 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
         let s = makeSession()
         session = s
         var req = URLRequest(url: url)
-        req.setValue("IslandUpdater/1.6", forHTTPHeaderField: "User-Agent")
-        s.dataTask(with: req).resume()
+        req.setValue("IslandUpdater/1.7", forHTTPHeaderField: "User-Agent")
+        let task = s.dataTask(with: req)
+        singleID = task.taskIdentifier
+        task.resume()
         startWatchdog()
     }
 
@@ -326,22 +343,28 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         let id = dataTask.taskIdentifier
         lock.lock()
-        let index = active[id]
-        var offset: UInt64
-        if let index, index < plan.count {
+        var offset: UInt64?
+        if let index = active[id], index < plan.count {
             offset = UInt64(plan[index].start + plan[index].filled)
             plan[index].filled += Int64(data.count)
-        } else {
+        } else if singleID == id, !plan.isEmpty || remaining == 0 {
             offset = UInt64(got)
         }
-        got += Int64(data.count)
+        if offset != nil { got += Int64(data.count) }
         lock.unlock()
+
+        // 不属于这一轮下载的残余任务，数据直接丢掉，写进去只会把包拼坏
+        guard let offset else { return }
 
         if let h = handle {
             try? h.seek(toOffset: offset)
             try? h.write(contentsOf: data)
         }
         lastData = Date()
+        if Self.dbgFD >= 0 {
+            let line = "\(Date().timeIntervalSince1970) \(id) \(data.count)\n"
+            line.withCString { _ = Darwin.write(Self.dbgFD, $0, strlen($0)) }
+        }
         reportProgress()
     }
 
@@ -349,7 +372,8 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
         if cancelled || finished { return }
         let id = task.taskIdentifier
         guard let index = active[id] else {
-            // 单线程那一路
+            // 单线程那一路；其余来历不明的任务直接忽略
+            guard singleID == id else { return }
             if let error, (error as NSError).code != NSURLErrorCancelled {
                 switchIfPossible()
             } else {
@@ -401,7 +425,46 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
             switchIfPossible()
             return
         }
+        // 并行拼出来的包再验一遍内容，不对就退回单线路老老实实下一遍
+        if let validator, !validator(destination) {
+            if !retriedSingle {
+                retriedSingle = true
+                restartSingle()
+            } else {
+                finish(.failure(FastDownloadError.badPayload))
+            }
+            return
+        }
         finish(.success(destination))
+    }
+
+    /// 并行拼包校验不过时：清干净，改用第一条线路单连接重下
+    private func restartSingle() {
+        watchdog?.cancel()
+        watchdog = nil
+        session?.invalidateAndCancel()
+        session = nil
+        try? handle?.close()
+        handle = nil
+        if let destination { try? FileManager.default.removeItem(at: destination) }
+        lock.lock()
+        got = 0
+        plan = []
+        active = [:]
+        segURL = [:]
+        remaining = 0
+        singleID = nil
+        lock.unlock()
+        switching = false
+        lastData = Date()
+        attemptStart = Date()
+        guard let url = candidates.first else {
+            finish(.failure(FastDownloadError.noSource))
+            return
+        }
+        routeLabel = "\(describe(url)) · 单线程补下"
+        onRoute?(routeLabel)
+        startSingle(url: url)
     }
 
     /// 整体太慢或者卡住：换下一条线路重下
@@ -479,9 +542,10 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
                 }
                 return
             }
-            // 跑了一会儿还是明显偏慢，就换线路；已经是最后一条就认了
+            // 明显偏慢时只有在还有别的可用线路时才换线；只剩一条就老老实实下完，
+            // 不然会陷入「刚下一会儿就重来」的死循环，平均速度永远上不去
             let elapsed = Date().timeIntervalSince(self.attemptStart)
-            if elapsed > 7, self.attemptIndex + 1 < self.candidates.count {
+            if elapsed > 8, self.attemptIndex + 1 < self.candidates.count {
                 let avg = Double(self.got) / elapsed
                 if avg < ReleaseDownloader.slowBytesPerSec {
                     self.switchIfPossible()
