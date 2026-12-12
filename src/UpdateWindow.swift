@@ -115,6 +115,7 @@ final class UpdatePageModel: ObservableObject {
     @Published var expected: Int64 = 0
     @Published var eta: TimeInterval?
     @Published var requesting = false
+    @Published var installing = false
     @Published var autoOn = UserDefaults.standard.object(forKey: "update.auto") as? Bool ?? true
     @Published var includePrerelease = UserDefaults.standard.bool(forKey: "update.prerelease")
     @Published var deferred = false
@@ -201,6 +202,84 @@ final class UpdatePageModel: ObservableObject {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
         let digest = SHA256.hash(data: data)
         return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 点「立即更新」：不再让用户自己去开安装包。
+    /// 起一个脱离本进程的安装脚本，等自己被关掉之后再挂 DMG、换掉 .app、去隔离、重新打开。
+    /// 本进程直接退出——换掉一个正在运行的 bundle 时，先退再换最稳。
+    func installNow(_ info: UpdateInfo, dmg: URL) {
+        guard !installing else { return }
+        let target = Bundle.main.bundleURL
+        let parent = target.deletingLastPathComponent()
+
+        // 装在自己的位置上需要能写它的父目录；不能写（比如从只读卷、DMG 里直接跑）就退回打开安装包
+        guard FileManager.default.isWritableFile(atPath: parent.path) else {
+            NSWorkspace.shared.open(dmg)
+            return
+        }
+        installing = true
+
+        let scriptURL = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("island-installer-\(getpid()).sh")
+        let script = """
+        #!/bin/bash
+        # 由灵动岛自己写下并执行：等旧进程退出 → 挂载 DMG → 替换 .app → 去隔离 → 重新打开
+        PID="$1"; DMG="$2"; TARGET="$3"
+        for _ in $(seq 1 150); do
+          kill -0 "$PID" 2>/dev/null || break
+          sleep 0.2
+        done
+        sleep 0.5
+        MNT="$(mktemp -d /tmp/island-upd.XXXXXX)" || exit 2
+        if ! hdiutil attach "$DMG" -nobrowse -noverify -readonly -mountpoint "$MNT" >/dev/null 2>&1; then
+          rmdir "$MNT" 2>/dev/null; exit 3
+        fi
+        SRC="$MNT/灵动岛.app"
+        if [ ! -x "$SRC/Contents/MacOS/DynamicIsland" ]; then
+          hdiutil detach "$MNT" -quiet >/dev/null 2>&1; rmdir "$MNT" 2>/dev/null; exit 4
+        fi
+        OLD="$(dirname "$TARGET")/.island-old-$$.app"
+        rm -rf "$OLD"
+        [ -d "$TARGET" ] && mv "$TARGET" "$OLD"
+        OK=0
+        if ditto "$SRC" "$TARGET"; then
+          xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null
+          rm -rf "$OLD"
+          OK=1
+        else
+          rm -rf "$TARGET"
+          [ -d "$OLD" ] && mv "$OLD" "$TARGET"
+        fi
+        hdiutil detach "$MNT" -quiet >/dev/null 2>&1
+        rmdir "$MNT" 2>/dev/null
+        if [ "$OK" = "1" ]; then
+          open "$TARGET"
+        else
+          open "$DMG"
+        fi
+        rm -f "$0"
+        """
+
+        do {
+            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/bash")
+            p.arguments = [scriptURL.path, String(getpid()), dmg.path, target.path]
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try p.run()
+        } catch {
+            installing = false
+            phase = .failed(L("更新脚本没跑起来，试试手动打开安装包"))
+            NSWorkspace.shared.open(dmg)
+            return
+        }
+
+        // 让安装脚本先离开本进程，再关掉自己
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            NSApplication.shared.terminate(nil)
+        }
     }
 
     var progressFraction: Double {
@@ -412,26 +491,41 @@ struct SoftwareUpdateView: View {
 
             case .done(let url):
                 VStack(spacing: 0) {
-                    Text(L("已下载完成，打开安装包即可替换当前版本。"))
+                    Text(model.installing
+                         ? L("正在关掉自己、替换旧版本，几秒后自动重开…")
+                         : L("已下载并校验通过，点一下就会替换当前版本并自动重开。"))
                         .font(.system(size: 10.5))
                         .foregroundColor(.white.opacity(0.45))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.bottom, 9)
                     Button {
-                        NSWorkspace.shared.open(url)
+                        model.installNow(info, dmg: url)
                     } label: {
-                        Text(L("打开安装包"))
+                        Text(model.installing ? L("正在更新…") : L("立即更新"))
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(.white)
                             .frame(maxWidth: .infinity)
                             .frame(height: 34)
-                            .background(Capsule().fill(blue))
+                            .background(Capsule().fill(blue.opacity(model.installing ? 0.55 : 1)))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.installing)
+
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    } label: {
+                        Text(L("在访达中看一下安装包"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(blue)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 9)
+                            .padding(.bottom, 4)
                     }
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
-                .padding(.bottom, 12)
+                .padding(.bottom, 8)
 
             case .upToDate:
                 HStack(spacing: 5) {
