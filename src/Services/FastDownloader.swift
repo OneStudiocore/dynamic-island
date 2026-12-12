@@ -34,11 +34,6 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
         var tries: Int
     }
 
-    private static let dbgFD: Int32 = {
-        guard ProcessInfo.processInfo.environment["ISLAND_DL_DEBUG"] != nil else { return -1 }
-        return Darwin.open("/tmp/island-dl.log", O_WRONLY | O_CREAT | O_TRUNC, 0o644)
-    }()
-
     private static let maxConnections = 4
     private static let chunkFloor: Int64 = 1 << 20
     private static let stallSeconds: TimeInterval = 10
@@ -361,10 +356,6 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
             try? h.write(contentsOf: data)
         }
         lastData = Date()
-        if Self.dbgFD >= 0 {
-            let line = "\(Date().timeIntervalSince1970) \(id) \(data.count)\n"
-            line.withCString { _ = Darwin.write(Self.dbgFD, $0, strlen($0)) }
-        }
         reportProgress()
     }
 
