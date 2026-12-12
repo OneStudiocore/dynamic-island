@@ -1,7 +1,7 @@
 cask "dynamicisland" do
-  version "1.4"
+  version "1.5.1"
   # 发版后把 Tools/make-dmg.sh 打印的 sha256 填到这里，:no_check 只是临时占位
-  sha256 :no_check
+  sha256 "cce5c3f75f54f0cb2f90e9fdc540b947c4ad72916396e167d1a145b6d5a1570c"
 
   url "https://github.com/OneStudiocore/dynamic-island/releases/download/v#{version}/DynamicIsland-#{version}.dmg"
   name "灵动岛"

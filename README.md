@@ -34,7 +34,7 @@ brew install --cask ./Casks/dynamicisland.rb   # 本地 cask 文件
 | 芯片 | Apple Silicon 实测；**Intel 未测**，不保证能启动 |
 | 平台 | 只有 macOS，**没有 Windows / Linux / iOS 版本** |
 | 签名 | ad-hoc，未公证；首次启动要手动去 quarantine，或 `brew install` 后按 caveats 执行 |
-| 更新 | 应用内「检查更新…」只提示并打开下载页，**不自动替换 App** |
+| 更新 | 应用内「检查更新…」下载、校验、替换、重开全自动；下载走多线路多线程，慢线自动剔除 |
 
 更细的用法、排障和隐私说明见 [docs/usage.md](docs/usage.md)、[docs/faq.md](docs/faq.md)、[docs/privacy.md](docs/privacy.md)。
 
@@ -56,6 +56,8 @@ brew install --cask ./Casks/dynamicisland.rb   # 本地 cask 文件
 | 本地记忆 | 对话与笔记在本地检索，相关片段注入后续问题；可关闭、可清空 |
 | 电脑操作 | 动电脑前先弹审批卡：规则拼的「动作 + 参数」在上，0.5B 一句话摘要在下，只给「取消 / 同意」 |
 | 外部会话 | 扫本机 Claude Code / Codex / DSH / Gemini / Qwen / OpenCode 等 CLI 的会话，一键跳回终端或编辑器 |
+| 屏幕框选 | 点一下岛就收回、光标变十字，拖一个框，松手自动把这块画面送进对话 |
+| 自动更新 | 更新页多线路多线程下载（GitHub 直连 + 镜像并行、慢线自动换），落地前做长度 + sha256 + 镜像三重校验，通过后自动替换并重开 |
 
 ### AI：本机优先，云端可选
 
@@ -99,14 +101,19 @@ CI 在 macOS 26 上跑同一套测试再出包；打 `v*` tag 会自动发 Relea
 
 ## 目录
 
+仓库共 **203 个受版本控制的文件**，其中 **104 个 Swift 源文件 + 1 个测试文件，约 4.49 万行**。
+
 ```
-src/                  AppKit 宿主 + SwiftUI 面板 + 服务层（AI / 出图 / 任务 / 音乐…）
-src/Core/             纯逻辑：路径守卫、审批文案、SSE、剪贴板、窗口几何、设置快照、版本比较
-Tests/                逻辑测试（swiftc 直接编，不依赖 XCTest）
-assets/               图标、品牌标识、壁纸、README 素材
-Casks/                Homebrew cask
-docs/                 使用指南、FAQ、隐私、扩展 API、第三方声明
-Tools/                测试、打 DMG、生成图标、桌宠与天气渲染脚本
+src/                 104 个 Swift：AppKit 宿主 + SwiftUI 面板 + 服务层
+  src/Services/       42 个服务（AI、出图、下载、语音、MCP、记忆、审批…）
+  src/Core/           10 个纯逻辑（路径守卫、审批文案、SSE、版本比较…）
+  src/Pet/            8 个（桌宠渲染与交互）
+  src/Welcome/        8 个（开箱向导、安装流程卡片）
+Tests/                1 个 Swift 文件，逻辑测试入口（swiftc 直接编，不依赖 XCTest）
+assets/               70 个：图标、品牌标识、壁纸、README 截图与动图
+docs/                 5 篇：使用指南、FAQ、隐私、扩展 API、第三方声明
+Tools/                6 个脚本：测试、打 DMG、生成图标、桌宠与天气渲染
+Casks/                1 个 Homebrew cask
 build.sh              SwiftPM / swiftc 编译 + 签名 → .app
 ```
 
@@ -118,7 +125,7 @@ build.sh              SwiftPM / swiftc 编译 + 签名 → .app
 - 外部会话只识别有本地会话目录的 CLI；没留记录的代理不会出现在列表里。
 - 出图依赖本机 ComfyUI 与对应权重，权重不进仓库；权重名硬编码在 `ImageGenService`。
 - 图像生成单任务串行、无队列；切模型会先卸载上一套权重（内存压在 10 GB 以下）。
-- 「检查更新」只读 GitHub 公开接口，下载与替换交给用户。
+- 「检查更新」只读 GitHub 公开接口；镜像线路是第三方公益服务，偶尔会限速或给错包，所以落地前一定过长度 + sha256 + 镜像校验。
 
 ## 许可证
 
@@ -130,4 +137,4 @@ MIT，见 [LICENSE](LICENSE)。品牌图标归各厂商所有，仅用于界面�
 
 A native macOS Dynamic Island: hover to expand, with weather, Pomodoro, app launcher, file shelf, music, clipboard, todos, notes, and an AI panel that talks to local Ollama, 13 cloud providers, and a local ComfyUI for image generation and editing (FLUX 3 Klein / Qwen 2.1 Turbo / Mage-Flow Turbo).
 
-Built with AppKit + SwiftUI and macOS 26's native `glassEffect` — no Electron, no Xcode project, no background daemon. Requires macOS 26+. MIT licensed.
+Built with AppKit + SwiftUI and macOS 26's native `glassEffect` — no Electron, no Xcode project, no background daemon. Updates are fully automatic: a multi-route, multi-threaded downloader picks whichever mirror actually delivers bytes, verifies size + sha256 + the disk image itself, then swaps and relaunches the app. Requires macOS 26+. MIT licensed.
