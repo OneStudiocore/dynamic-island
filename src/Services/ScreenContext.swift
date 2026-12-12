@@ -184,6 +184,58 @@ enum ScreenContext {
         }
     }
 
+    // MARK: 框选一块
+
+    /// 交给系统自己框：鼠标变十字，按住左键拖出范围，松手就抓这一块；Esc 取消。
+    /// 不做任何自绘遮罩——用户要的就是 macOS 原生的那个框选。
+    static func captureRegion(completion: @escaping (NSImage?) -> Void) {
+        let path = NSTemporaryDirectory() + "di_region_\(Int(Date().timeIntervalSince1970 * 1000)).png"
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        p.arguments = ["-i", "-x", "-r", "-t", "png", path]
+        p.standardError = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+
+        // 只回调一次：正常松手、Esc 取消、超时兜底三条路都走这里
+        let lock = NSLock()
+        var finished = false
+        func finish(_ image: NSImage?) {
+            lock.lock()
+            if finished { lock.unlock(); return }
+            finished = true
+            lock.unlock()
+            DispatchQueue.main.async { completion(image) }
+        }
+
+        p.terminationHandler = { _ in
+            // 取消（Esc / 右键）时根本不会生成文件
+            defer { try? FileManager.default.removeItem(atPath: path) }
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+                  !data.isEmpty, let image = NSImage(data: data) else {
+                finish(nil)
+                return
+            }
+            finish(image)
+        }
+        do {
+            try p.run()
+        } catch {
+            finish(nil)
+            return
+        }
+
+        // 兜底：框选界面卡住（锁屏、权限没给）时三分钟强制收手，别让岛一直缩着回不来
+        DispatchQueue.global().asyncAfter(deadline: .now() + 180) {
+            lock.lock()
+            let done = finished
+            lock.unlock()
+            guard !done else { return }
+            if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+            try? FileManager.default.removeItem(atPath: path)
+            finish(nil)
+        }
+    }
+
     // MARK: OCR
 
     static func recognizeText(in image: NSImage, completion: @escaping (String) -> Void) {

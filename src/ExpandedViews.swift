@@ -3247,25 +3247,21 @@ struct LlamaPanel: View {
                 .accessibilityLabel(L("发图片给 AI"))
             }
 
-            // 屏幕感知：抓一眼当前窗口（App、标题、选中文字、OCR）
+            // 取屏：点一下岛缩回去，鼠标变十字框一块画面，松手就连图带回来
             if !model.codingMode && !model.imageMode {
                 Button {
-                    if model.screenContextBlock == nil {
-                        model.attachScreenContext()
-                    } else {
-                        model.clearScreenContext()
-                    }
+                    model.captureScreenRegion()
                 } label: {
-                    Image(systemName: model.screenContextBlock == nil ? "viewfinder" : "viewfinder.circle.fill")
+                    Image(systemName: model.regionSelecting ? "viewfinder.circle.fill" : "viewfinder")
                         .font(.system(size: 11 * s, weight: .semibold))
-                        .foregroundColor(model.screenContextBlock == nil ? .white.opacity(0.45) : model.effectiveAccent)
+                        .foregroundColor(model.regionSelecting ? model.effectiveAccent : .white.opacity(0.45))
                         .frame(width: 20 * s, height: 24 * s)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .hoverBoost("chat-screen", scale: 1.10, lift: 0, glow: 0.2)
-                .help(L("带上当前屏幕的上下文"))
-                .accessibilityLabel(L("屏幕上下文"))
+                .help(L("框选屏幕上的一块发给 AI"))
+                .accessibilityLabel(L("框选屏幕"))
             }
 
             TextField("", text: draftBinding)

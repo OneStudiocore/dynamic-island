@@ -732,6 +732,8 @@ final class IslandModel: ObservableObject {
     @Published var showAttachMenu = false
     /// 发图时若当前模型不带视觉，会自动换成视觉模型，这里留一句说明给界面
     @Published var visionNotice: String?
+    /// 正在系统框选取屏：这段时间鼠标怎么晃都不展开岛，免得挡画面
+    @Published var regionSelecting = false
 
     /// ANE 跑不起来时给用户看的原因（不静默吞掉）
     @Published var aneFallbackNotice: String = ""
@@ -1804,6 +1806,8 @@ final class IslandModel: ObservableObject {
 
     func setHover(_ inside: Bool) {
         cursorInside = inside
+        // 框选进行中：岛必须一直收着，鼠标扫过来也不许弹出来遮挡选框
+        if regionSelecting { return }
         if inside {
             collapseWork?.cancel()
             collapseWork = nil
@@ -3002,6 +3006,59 @@ final class IslandModel: ObservableObject {
     func clearScreenContext() {
         screenSnapshot = nil
         screenContextBlock = nil
+    }
+
+    // MARK: 框选取屏
+
+    /// 点一下取屏键：岛先缩回去让出画面 → 系统十字框选 → 松手就抓这一块 → 岛带着截图回来。
+    /// 截图走 pendingImages，和手动附件同一条多模态通道。
+    func captureScreenRegion() {
+        guard !regionSelecting else { return }
+        regionSelecting = true
+        let wasLocked = locked
+        if wasLocked { locked = false }
+
+        // 1. 收岛：鼠标手离开的收起逻辑要先让开，不然收一半又弹回来
+        collapseWork?.cancel()
+        collapseWork = nil
+        expandWork?.cancel()
+        expandWork = nil
+        withAnimation(Self.spring) {
+            hovered = false
+            pinned = false
+            showAttachMenu = false
+        }
+
+        // 2. 等岛缩完再起框选，否则会把自己正在缩小的样子截进去
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { [weak self] in
+            ScreenContext.captureRegion { [weak self] image in
+                guard let self else { return }
+                self.regionSelecting = false
+
+                // 3. 松手就回来：岛先展开，再挂图
+                self.collapseWork?.cancel()
+                self.collapseWork = nil
+                withAnimation(Self.spring) {
+                    self.panel = self.preferredPanel()
+                    self.hovered = true
+                    self.pinned = true
+                }
+                self.locked = wasLocked
+
+                guard let image else {
+                    self.visionNotice = "没框到东西：Esc 取消过，或者「灵动岛」还没拿到屏幕录制权限"
+                    return
+                }
+                if let dataURL = ChatImage.dataURL(from: image) {
+                    self.appendPendingImage(dataURL)
+                    let w = Int(image.size.width.rounded())
+                    let h = Int(image.size.height.rounded())
+                    self.visionNotice = "已框选 \(w)×\(h) 的一块屏幕，跟这条一起发给 AI"
+                } else {
+                    self.visionNotice = "框到了，但转不成图片，再框一次试试"
+                }
+            }
+        }
     }
 
     /// 发完这条就把屏幕上下文撤掉，别让它污染后面几轮
