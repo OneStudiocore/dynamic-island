@@ -1763,20 +1763,25 @@ final class IslandModel: ObservableObject {
         pollNowPlaying()
 
         // 不再单开 4Hz 定时器：挂到全 App 唯一的时钟上，每 5 帧跑一次（20Hz ÷ 5 = 250ms）
-        PointerClock.shared.addEvery(frames: 5) { [weak self] in
-            MainActor.assumeIsolated { self?.tick() }
+        PointerClock.shared.addEvery(frames: 5) { [weak self] dt in
+            MainActor.assumeIsolated { self?.tick(dt: dt) }
         }
     }
 
-    private func tick() {
+    private func tick(dt: TimeInterval = 0.25) {
         tickCount += 1
+        // 用真实经过时长扣倒计时：鼠标静止时时钟会降频，
+        // 固定扣 0.25 秒会让番茄钟跟着变慢。
+        let elapsed = min(2, max(0.05, dt))
 
         if timer.running {
-            timer.remaining = max(0, timer.remaining - 0.25)
+            timer.remaining = max(0, timer.remaining - elapsed)
             if timer.remaining <= 0 { finishTimer() }
         }
         if tickCount % 2 == 0 { refreshVolume() }
-        if tickCount % 4 == 0 { pollNowPlaying() }
+        // 音乐没在放、也没开着音乐面板时，没必要每秒去问一遍 MediaRemote / QuickTime（AX 遍历不便宜）
+        let musicHot = (nowPlaying?.isPlaying ?? false) || panel == .music || !lyricLines.isEmpty
+        if tickCount % (musicHot ? 4 : 12) == 0 { pollNowPlaying() }
         if tickCount % 4 == 0 { refreshStats() }
         if tickCount % 4 == 0 { healCodingState() }
         if tickCount % 240 == 0 { refreshWeather() }
@@ -4545,6 +4550,8 @@ final class IslandModel: ObservableObject {
 
     // MARK: - 系统状态
 
+    private var statsPass = 0
+
     func refreshStats() {
         // 数值没变就不赋值：这几个 @Published 一赋值就会把整个岛重算一遍，
         // 每秒白刷 5 次正是桌宠偶发掉一帧的来源之一
@@ -4552,8 +4559,12 @@ final class IslandModel: ObservableObject {
         if abs(newCPU - cpu) > 0.005 { cpu = newCPU }
         let newMem = SystemStats.shared.memoryUsage()
         if abs(newMem - memory) > 0.005 { memory = newMem }
-        let newDisk = SystemStats.shared.diskFree()
-        if newDisk != diskFree { diskFree = newDisk }
+        // 磁盘可用空间几秒内不会变（statfs 也是次次真跑），降到 4 秒一次
+        statsPass += 1
+        if statsPass % 4 == 1 {
+            let newDisk = SystemStats.shared.diskFree()
+            if newDisk != diskFree { diskFree = newDisk }
+        }
 
         NetworkStats.shared.sample()
         let nd = NetworkStats.pretty(NetworkStats.shared.downPerSec)

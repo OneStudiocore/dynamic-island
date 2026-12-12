@@ -885,12 +885,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func startActivityMonitor() {
         let masks: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .rightMouseDown,
                                            .keyDown, .scrollWheel]
+        // 全局鼠标移动在高刷新率鼠标下能到 120Hz：每一下都跨线程跳主线程纯属浪费。
+        // 这里只做两件事，各自节流：50ms 内最多 poke 一次时钟（保证悬停跟手），
+        // 1s 内最多记一次久坐复位（久坐计时本来就是分钟级）。
+        var lastPoke: TimeInterval = 0
+        var lastMark: TimeInterval = 0
         NSEvent.addGlobalMonitorForEvents(matching: masks) { [weak self] event in
+            let stamp = event.timestamp
+            if stamp - lastPoke > 0.05 {
+                lastPoke = stamp
+                PointerClock.shared.poke()
+            }
+            guard stamp - lastMark > 1.0 else { return }
+            lastMark = stamp
             MainActor.assumeIsolated {
                 self?.model.markUserActivity()
             }
         }
         NSEvent.addLocalMonitorForEvents(matching: masks) { [weak self] event in
+            PointerClock.shared.poke()
             MainActor.assumeIsolated { self?.model.markUserActivity() }
             return event
         }

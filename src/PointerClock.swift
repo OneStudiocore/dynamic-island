@@ -16,6 +16,10 @@ final class PointerClock {
     /// 鼠标静止一会儿后降到 8Hz：静止时没人需要 20Hz，
     /// 但也不能太慢，否则用户把鼠标甩进来要等下一拍才发现。
     static let idleInterval: TimeInterval = 0.125
+    /// 静止超过 20 秒再降到 4Hz；超过 2 分钟降到 2Hz。
+    /// 真实移动事件会立刻 `poke()` 把节拍提回 20Hz，所以跟手感不受影响。
+    static let deepIdleInterval: TimeInterval = 0.25
+    static let sleepInterval: TimeInterval = 0.5
 
     /// (屏幕坐标, 这一帧鼠标是否移动过)
     typealias Handler = (CGPoint, Bool) -> Void
@@ -24,7 +28,7 @@ final class PointerClock {
     private var handlers: [Handler] = []
     /// 分频订阅：每 N 帧叫一次。注意帧率会随空闲降频（20Hz → 8Hz），
     /// 所以按「每 N 次移动帧」的订阅在静止时会被无限推迟。
-    private var dividers: [(every: Int, count: Int, handler: () -> Void)] = []
+    private var dividers: [(every: Int, count: Int, lastAt: CFTimeInterval, handler: (TimeInterval) -> Void)] = []
     /// 需要按时触发的低频订阅：与空闲降频无关，按墙上时间触发
     private var timed: [(interval: TimeInterval, last: CFTimeInterval, handler: () -> Void)] = []
     private(set) var location: CGPoint = NSEvent.mouseLocation
@@ -53,9 +57,18 @@ final class PointerClock {
 
     /// 按帧数分频订阅：把原来那些 250ms / 1s 的独立 Timer 并到位，
     /// 主线程上就只剩这一条时钟在醒来。
-    func addEvery(frames: Int, _ handler: @escaping () -> Void) {
-        dividers.append((max(1, frames), 0, handler))
+    /// 回调带上「距上次触发过了多少秒」：帧率会随空闲降频，
+    /// 订阅者按时长自己算进度，才不会出现「鼠标一停倒计时就变慢」。
+    func addEvery(frames: Int, _ handler: @escaping (TimeInterval) -> Void) {
+        dividers.append((max(1, frames), 0, CACurrentMediaTime(), handler))
         start()
+    }
+
+    /// 真实输入进来时叫一下：把节拍立刻提回 20Hz，并马上补一帧判定悬停。
+    /// 全局鼠标事件在 120Hz 下很密，调用方负责节流。
+    func poke() {
+        stillSince = nil
+        if let t = timer, t.fireDate > Date() { t.fireDate = Date() }
     }
 
     /// 按真实间隔订阅：空闲降频时也准时触发（全屏检测这类必须按时到的事走这里）
@@ -70,14 +83,16 @@ final class PointerClock {
         let moved = (lastEmitted != p)
         lastEmitted = p
         for h in handlers { h(p, moved) }
+        let now = CACurrentMediaTime()
         for i in dividers.indices {
             dividers[i].count += 1
             if dividers[i].count >= dividers[i].every {
                 dividers[i].count = 0
-                dividers[i].handler()
+                let dt = now - dividers[i].lastAt
+                dividers[i].lastAt = now
+                dividers[i].handler(dt)
             }
         }
-        let now = CACurrentMediaTime()
         for i in timed.indices where now - timed[i].last >= timed[i].interval {
             timed[i].last = now
             timed[i].handler()
@@ -90,7 +105,16 @@ final class PointerClock {
             stillSince = Date()
         }
         let stillFor = stillSince.map { Date().timeIntervalSince($0) } ?? 0
-        let delay = (moved || stillFor < 1.0) ? Self.interval : Self.idleInterval
+        let delay: TimeInterval
+        if moved || stillFor < 1.0 {
+            delay = Self.interval
+        } else if stillFor < 20 {
+            delay = Self.idleInterval
+        } else if stillFor < 120 {
+            delay = Self.deepIdleInterval
+        } else {
+            delay = Self.sleepInterval
+        }
         timer?.fireDate = Date().addingTimeInterval(delay)
     }
 }

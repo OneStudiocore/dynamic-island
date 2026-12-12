@@ -196,6 +196,18 @@ struct WeatherBackdrop: View {
         }
     }
 
+    /// 逐帧重绘该跑多快：雨雪雷要靠 24fps 才不跳步，晴/多云/阴/雾里动的只有
+    /// 太阳呼吸（周期 21 秒）和云漂（0.055 rad/s，每秒才挪 1.5pt），24fps 纯属重复劳动，
+    /// 4fps 每帧步进 0.37pt，肉眼分辨不出。晴夜有星光闪烁（最快 ~4 rad/s）必须留高帧率。
+    /// 实测展开态：24fps 10.4% → 8fps 8.0% → 3fps 4.5%（M4，24GB）。
+    private var frameInterval: Double {
+        switch kind {
+        case .rain, .snow, .storm: return 1.0 / 24.0
+        case .clear: return night ? 1.0 / 20.0 : 1.0 / 4.0
+        case .partly, .cloudy, .fog: return night ? 1.0 / 12.0 : 1.0 / 4.0
+        }
+    }
+
     /// 调试：离线渲染时用它锁定时间相位，方便逐帧挑流星/闪电
     var phaseOverride: CGFloat? = nil
 
@@ -213,7 +225,7 @@ struct WeatherBackdrop: View {
                     paint(&c, size: size, t: fixed)
                 }
             } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: Self.reduceMotion || paused)) { ctx in
+                TimelineView(.animation(minimumInterval: frameInterval, paused: Self.reduceMotion || paused)) { ctx in
                     let phase = CGFloat(ctx.date.timeIntervalSinceReferenceDate
                         .truncatingRemainder(dividingBy: 3600))
                     Canvas { c, size in
