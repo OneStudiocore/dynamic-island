@@ -191,6 +191,14 @@ final class UpdatePageModel: ObservableObject {
                     }
                 }
                 self.phase = .done(info, url)
+                // 下载并校验通过就直接装：用户点过一次「现在更新」就够了，
+                // 不再让他回来点第二次。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+                    guard let self, !self.installing else { return }
+                    if case .done(_, let ready) = self.phase {
+                        self.installNow(info, dmg: ready)
+                    }
+                }
             case .failure(let err):
                 self.phase = .failed(err.localizedDescription)
             }
@@ -492,24 +500,24 @@ struct SoftwareUpdateView: View {
             case .done(let url):
                 VStack(spacing: 0) {
                     Text(model.installing
-                         ? L("正在关掉自己、替换旧版本，几秒后自动重开…")
-                         : L("已下载并校验通过，点一下就会替换当前版本并自动重开。"))
+                         ? L("正在替换旧版本，几秒后自动重开…")
+                         : L("已下载并校验通过，马上自动替换当前版本并重开…"))
                         .font(.system(size: 10.5))
                         .foregroundColor(.white.opacity(0.45))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.bottom, 9)
-                    Button {
-                        model.installNow(info, dmg: url)
-                    } label: {
-                        Text(model.installing ? L("正在更新…") : L("立即更新"))
+                    HStack(spacing: 7) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .scaleEffect(0.65)
+                            .frame(width: 12, height: 12)
+                        Text(model.installing ? L("正在更新…") : L("正在安装…"))
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 34)
-                            .background(Capsule().fill(blue.opacity(model.installing ? 0.55 : 1)))
+                            .foregroundColor(.white.opacity(0.9))
+                        Spacer()
                     }
-                    .buttonStyle(.plain)
-                    .disabled(model.installing)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 34)
 
                     Button {
                         NSWorkspace.shared.activateFileViewerSelecting([url])
