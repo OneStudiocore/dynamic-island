@@ -2,101 +2,6 @@ import SwiftUI
 import AppKit
 import CryptoKit
 
-// MARK: - 下载器
-
-/// 边下边报进度：已收字节、总字节、估算剩余秒数。不计算百分比文案。
-final class ReleaseDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    var onProgress: ((_ received: Int64, _ expected: Int64, _ eta: TimeInterval?) -> Void)?
-    var onFinish: ((Result<URL, Error>) -> Void)?
-
-    private var session: URLSession!
-    private var startedAt: Date?
-    private var lastSampleAt: Date?
-    private var lastSampleBytes: Int64 = 0
-    private var smoothedRate: Double = 0
-    private var destination: URL?
-
-    func start(_ asset: ReleaseAsset) {
-        let dest = ReleaseDownloader.uniqueDestination(named: asset.name)
-        destination = dest
-        let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 20
-        cfg.timeoutIntervalForResource = 600
-        session = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
-        let task = session.downloadTask(with: asset.url)
-        startedAt = Date()
-        task.resume()
-    }
-
-    func cancel() {
-        session?.invalidateAndCancel()
-    }
-
-    private static func uniqueDestination(named name: String) -> URL {
-        let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        var url = dir.appendingPathComponent(name)
-        var i = 2
-        while FileManager.default.fileExists(atPath: url.path) {
-            let base = (name as NSString).deletingPathExtension
-            let ext = (name as NSString).pathExtension
-            url = dir.appendingPathComponent(ext.isEmpty ? "\(base) \(i)" : "\(base) \(i).\(ext)")
-            i += 1
-        }
-        return url
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
-                    didWriteData bytesWritten: Int64,
-                    totalBytesWritten: Int64,
-                    totalBytesExpectedToWrite: Int64) {
-        let now = Date()
-        let expected = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : 0
-        if let last = lastSampleAt {
-            let dt = now.timeIntervalSince(last)
-            if dt >= 0.4 {
-                let db = Double(totalBytesWritten - lastSampleBytes)
-                let rate = db / dt
-                smoothedRate = smoothedRate == 0 ? rate : smoothedRate * 0.7 + rate * 0.3
-                lastSampleAt = now
-                lastSampleBytes = totalBytesWritten
-            }
-        } else {
-            lastSampleAt = now
-            lastSampleBytes = totalBytesWritten
-        }
-        var eta: TimeInterval?
-        if expected > 0, smoothedRate > 1 {
-            eta = max(0, Double(expected - totalBytesWritten) / smoothedRate)
-        }
-        DispatchQueue.main.async { [weak self] in
-            self?.onProgress?(totalBytesWritten, expected, eta)
-        }
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
-                    didFinishDownloadingTo location: URL) {
-        guard let destination else { return }
-        do {
-            try FileManager.default.moveItem(at: location, to: destination)
-            DispatchQueue.main.async { [weak self] in
-                self?.onFinish?(.success(destination))
-            }
-        } catch {
-            DispatchQueue.main.async { [weak self] in
-                self?.onFinish?(.failure(error))
-            }
-        }
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let error else { return }
-        DispatchQueue.main.async { [weak self] in
-            self?.onFinish?(.failure(error))
-        }
-    }
-}
-
 // MARK: - 页面状态
 
 @MainActor
@@ -119,8 +24,15 @@ final class UpdatePageModel: ObservableObject {
     @Published var autoOn = UserDefaults.standard.object(forKey: "update.auto") as? Bool ?? true
     @Published var includePrerelease = UserDefaults.standard.bool(forKey: "update.prerelease")
     @Published var deferred = false
+    /// 现在走的哪条线路、开了几个线程；没下载时是 nil
+    @Published var routeText: String?
+    /// 实时速度（字节/秒）
+    @Published var speed: Double = 0
+    @Published var fastOn = UserDefaults.standard.object(forKey: "update.fast") as? Bool ?? true
 
     private let downloader = ReleaseDownloader()
+    private var lastSpeedAt: Date?
+    private var lastSpeedBytes: Int64 = 0
     private var preset: UpdateInfo?
     private let demo: Bool
 
@@ -132,6 +44,11 @@ final class UpdatePageModel: ObservableObject {
     func setAuto(_ on: Bool) {
         autoOn = on
         UserDefaults.standard.set(on, forKey: "update.auto")
+    }
+
+    func setFast(_ on: Bool) {
+        fastOn = on
+        UserDefaults.standard.set(on, forKey: "update.fast")
     }
 
     func load() async {
@@ -169,7 +86,15 @@ final class UpdatePageModel: ObservableObject {
         received = 0
         expected = dmg.size
         eta = nil
+        routeText = nil
+        speed = 0
+        lastSpeedAt = Date()
+        lastSpeedBytes = 0
         phase = .downloading(info)
+        downloader.onRoute = { [weak self] route in
+            guard let self else { return }
+            self.routeText = route
+        }
         downloader.onProgress = { [weak self] got, total, eta in
             guard let self else { return }
             self.requesting = false
@@ -177,6 +102,17 @@ final class UpdatePageModel: ObservableObject {
             self.received = got
             if total > 0 { self.expected = total }
             self.eta = eta
+            // 速度自己再平滑一遍，界面上的数字别抖
+            let now = Date()
+            if let last = self.lastSpeedAt {
+                let dt = now.timeIntervalSince(last)
+                if dt >= 0.5 {
+                    let inst = Double(got - self.lastSpeedBytes) / dt
+                    self.speed = self.speed == 0 ? inst : self.speed * 0.55 + inst * 0.45
+                    self.lastSpeedAt = now
+                    self.lastSpeedBytes = got
+                }
+            }
         }
         downloader.onFinish = { [weak self] result in
             guard let self else { return }
@@ -320,6 +256,12 @@ final class UpdatePageModel: ObservableObject {
         return min(1, max(0, Double(received) / Double(expected)))
     }
 
+    var speedText: String? {
+        guard speed > 2048 else { return nil }
+        if speed >= 1024 * 1024 { return String(format: "%.1f MB/s", speed / (1024 * 1024)) }
+        return String(format: "%.0f KB/s", speed / 1024)
+    }
+
     var etaText: String? {
         guard let eta else { return nil }
         if eta < 5 { return L("马上就好") }
@@ -377,6 +319,13 @@ struct SoftwareUpdateView: View {
                 model.setAuto(!model.autoOn)
             } label: {
                 rowLabel(L("自动更新"), value: model.autoOn ? L("打开") : L("关闭"))
+            }
+            .buttonStyle(.plain)
+            Divider().overlay(Color.white.opacity(0.07)).padding(.leading, 12)
+            Button {
+                model.setFast(!model.fastOn)
+            } label: {
+                rowLabel(L("加速下载"), value: model.fastOn ? L("多线程") : L("关闭"))
             }
             .buttonStyle(.plain)
             Divider().overlay(Color.white.opacity(0.07)).padding(.leading, 12)
@@ -668,7 +617,20 @@ struct SoftwareUpdateView: View {
                 Text(model.requesting ? L("正在请求更新…") : L("正在下载…"))
                     .font(.system(size: 10.5))
                     .foregroundColor(.white.opacity(0.5))
-                Spacer()
+                if !model.requesting, let route = model.routeText {
+                    Text(route)
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.white.opacity(0.32))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 6)
+                if !model.requesting, let speed = model.speedText {
+                    Text(speed)
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.white.opacity(0.5))
+                        .monospacedDigit()
+                }
                 if let eta = model.etaText, !model.requesting {
                     Text(eta)
                         .font(.system(size: 10.5))
