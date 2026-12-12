@@ -119,12 +119,25 @@ final class UpdatePageModel: ObservableObject {
             switch result {
             case .success(let url):
                 self.eta = nil
+                // 下载完先自己验一遍，别把一个坏包推到安装环节
+                let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+                if dmg.size > 0, size != dmg.size {
+                    try? FileManager.default.removeItem(at: url)
+                    self.phase = .failed(L("安装包长度不对（\(size) / 应为 \(dmg.size)），这次下载已丢弃，重试一次通常就好"))
+                    return
+                }
                 if let digest = dmg.digest, digest.hasPrefix("sha256:") {
                     let expectedHex = String(digest.dropFirst(7)).lowercased()
-                    if let hash = Self.sha256(url), hash != expectedHex {
-                        self.phase = .failed(L("安装包校验没通过，建议去发布页重新下载"))
+                    guard let hash = Self.sha256(url), hash == expectedHex else {
+                        try? FileManager.default.removeItem(at: url)
+                        self.phase = .failed(L("安装包校验没通过，已丢弃这次下载，稍后重试或去发布页手动下"))
                         return
                     }
+                }
+                guard Self.dmgLooksIntact(url) else {
+                    try? FileManager.default.removeItem(at: url)
+                    self.phase = .failed(L("安装镜像本身校验不通过，已丢弃，稍后重试或去发布页手动下"))
+                    return
                 }
                 self.phase = .done(info, url)
                 // 下载并校验通过就直接装：用户点过一次「现在更新」就够了，
@@ -151,6 +164,22 @@ final class UpdatePageModel: ObservableObject {
             return true
         } catch {
             try? FileManager.default.removeItem(at: probe)
+            return false
+        }
+    }
+
+    /// 用系统自己的 hdiutil 验一下镜像有没有坏，坏包不往下走
+    static func dmgLooksIntact(_ url: URL) -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+        p.arguments = ["verify", "-quiet", url.path]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do {
+            try p.run()
+            p.waitUntilExit()
+            return p.terminationStatus == 0
+        } catch {
             return false
         }
     }
@@ -197,13 +226,17 @@ final class UpdatePageModel: ObservableObject {
         MNT="$(mktemp -d /tmp/island-upd.XXXXXX)" || { echo "mktemp 失败"; exit 2; }
         if ! hdiutil attach "$DMG" -nobrowse -noverify -readonly -mountpoint "$MNT" >/dev/null 2>&1; then
           echo "挂载失败 $DMG"
-          rmdir "$MNT" 2>/dev/null; open "$DMG"; exit 3
+          rmdir "$MNT" 2>/dev/null
+          [ -d "$TARGET" ] && open "$TARGET"
+          open "$DMG"; exit 3
         fi
         echo "已挂载到 $MNT"
         SRC="$MNT/灵动岛.app"
         if [ ! -x "$SRC/Contents/MacOS/DynamicIsland" ]; then
           echo "安装包里没有可执行文件：$SRC"
-          hdiutil detach "$MNT" -quiet >/dev/null 2>&1; rmdir "$MNT" 2>/dev/null; open "$DMG"; exit 4
+          hdiutil detach "$MNT" -quiet >/dev/null 2>&1; rmdir "$MNT" 2>/dev/null
+          [ -d "$TARGET" ] && open "$TARGET"
+          open "$DMG"; exit 4
         fi
         OLD="$(dirname "$TARGET")/.island-old-$$.app"
         rm -rf "$OLD"
@@ -224,6 +257,8 @@ final class UpdatePageModel: ObservableObject {
         if [ "$OK" = "1" ]; then
           open "$TARGET"
         else
+          echo "替换失败，已回滚"
+          [ -d "$TARGET" ] && open "$TARGET"
           open "$DMG"
         fi
         rm -f "$0"

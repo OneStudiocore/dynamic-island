@@ -3,6 +3,7 @@ import Foundation
 enum FastDownloadError: LocalizedError {
     case noSource
     case incomplete(Int64, Int64)
+    case stalled
 
     var errorDescription: String? {
         switch self {
@@ -10,22 +11,30 @@ enum FastDownloadError: LocalizedError {
             return "所有下载线路都没连上，稍后再试或者去发布页手动下"
         case .incomplete(let got, let all):
             return "下载不完整（收到 \(got) / 共 \(all) 字节）"
+        case .stalled:
+            return "这条线路一直不动，先停一下，过会儿再试"
         }
     }
 }
 
-/// 参考 Motrix / aria2 的思路做更新包下载：
-/// 先把原始地址和几个国内可用的镜像一起探测一遍，挑延迟最低的那条，
-/// 再把文件切成多段并行拉；某条线路卡住不动就自动换下一条重来。
+/// 参考 Motrix / aria2 的做法：先把原始地址和几个国内镜像并行探一遍，
+/// 能分段的线路各领几段，把整个文件同时从多条线路拉下来；某段卡住就换线补这一段。
 final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     var onProgress: ((_ received: Int64, _ expected: Int64, _ eta: TimeInterval?) -> Void)?
     var onFinish: ((Result<URL, Error>) -> Void)?
-    /// 告诉界面现在用的是哪条线路、开了几个线程
     var onRoute: ((String) -> Void)?
 
-    private static let connections = 8
+    private struct Segment {
+        var start: Int64
+        var length: Int64
+        var filled: Int64
+        var tries: Int
+    }
+
+    private static let maxConnections = 8
     private static let chunkFloor: Int64 = 1 << 20
-    private static let stallSeconds: TimeInterval = 12
+    private static let stallSeconds: TimeInterval = 10
+    private static let slowBytesPerSec: Double = 380 * 1024
 
     private var session: URLSession?
     private var destination: URL?
@@ -37,17 +46,23 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
     private var switching = false
     private let lock = NSLock()
 
-    private var segments: [Int: (start: Int64, length: Int64)] = [:]
-    private var written: [Int: Int64] = [:]
+    private var plan: [Segment] = []
+    private var active: [Int: Int] = [:]
+    private var segURL: [Int: URL] = [:]
     private var remaining = 0
 
+    /// 发布页上写的真实长度，作为唯一可信的总长
+    private var expectedTotal: Int64 = 0
     private var candidates: [URL] = []
+    private var usable: [URL] = []
     private var sizes: [URL: Int64] = [:]
     private var rangeOK: [URL: Bool] = [:]
     private var attemptIndex = 0
+    private var routeLabel = ""
 
     private var lastTick = Date()
     private var lastTickBytes: Int64 = 0
+    private var attemptStart = Date()
     private var lastData = Date()
     private var rate: Double = 0
     private var watchdog: DispatchSourceTimer?
@@ -56,18 +71,24 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
 
     func start(_ asset: ReleaseAsset) {
         destination = ReleaseDownloader.uniqueDestination(named: asset.name)
-        total = max(0, asset.size)
+        expectedTotal = max(0, asset.size)
+        total = expectedTotal
         got = 0
         finished = false
         cancelled = false
-        segments = [:]
-        written = [:]
+        switching = false
+        plan = []
+        active = [:]
+        segURL = [:]
+        sizes = [:]
+        rangeOK = [:]
         remaining = 0
         attemptIndex = 0
+        rate = 0
         lastTick = Date()
         lastTickBytes = 0
+        attemptStart = Date()
         lastData = Date()
-        rate = 0
 
         let fast = UserDefaults.standard.object(forKey: "update.fast") as? Bool ?? true
         candidates = fast ? ReleaseDownloader.routes(asset.url) : [asset.url]
@@ -80,6 +101,7 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
         } else {
             sizes[asset.url] = asset.size
             rangeOK[asset.url] = asset.size > 0
+            usable = [asset.url]
             startAttempt()
         }
     }
@@ -91,7 +113,7 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
 
     // MARK: - 线路
 
-    /// 只对 GitHub 的资源加镜像，别的域名原样走。
+    /// 只给 GitHub 的资源加镜像，别的域名原样走。
     private static func routes(_ original: URL) -> [URL] {
         let host = original.host ?? ""
         guard host.contains("github") || host.contains("githubusercontent") else { return [original] }
@@ -116,7 +138,7 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
             group.enter()
             var req = URLRequest(url: url)
             req.httpMethod = "HEAD"
-            req.setValue("IslandUpdater/1.5", forHTTPHeaderField: "User-Agent")
+            req.setValue("IslandUpdater/1.6", forHTTPHeaderField: "User-Agent")
             let t0 = Date()
             s.dataTask(with: req) { _, resp, _ in
                 defer { group.leave() }
@@ -136,91 +158,103 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
 
     private func applyProbe(_ results: [(URL, TimeInterval, Int64, Bool)], declaredSize: Int64) {
         guard !results.isEmpty else {
-            // 探测全挂了，退回原始线路单连接，至少还能下
+            // 探测全挂：退回原始线路单连，至少还能下
             let url = candidates[0]
             candidates = [url]
             sizes[url] = declaredSize
             rangeOK[url] = false
+            usable = [url]
             startAttempt()
             return
         }
-        var sorted = results.sorted { $0.1 < $1.1 }
-        for row in sorted {
+        for row in results {
             sizes[row.0] = row.2 > 0 ? row.2 : declaredSize
             rangeOK[row.0] = row.3
         }
-        // 原线路不是慢太多就优先用原线路，没必要绕第三方
-        if let idx = sorted.firstIndex(where: { $0.0 == candidates[0] }), idx > 0 {
-            let original = sorted[idx]
-            if sorted[0].1 > 0, original.1 <= sorted[0].1 * 1.35 {
-                sorted.remove(at: idx)
-                sorted.insert(original, at: 0)
-            }
-        }
+        let sorted = results.sorted { $0.1 < $1.1 }
         candidates = sorted.map { $0.0 }
+        if expectedTotal <= 0 { expectedTotal = declaredSize }
+        // 只让「长度跟发布页完全一致」的线路参与并行，
+        // 长度对不上的镜像很可能给的是别的版本，混着拉会把文件拼坏。
+        usable = sorted.filter { row in
+            guard row.3 else { return false }
+            let len = row.2
+            return expectedTotal <= 0 || len == expectedTotal
+        }.map { $0.0 }
+        if usable.isEmpty { usable = [candidates[0]] }
         startAttempt()
     }
 
     private func describe(_ url: URL) -> String {
         let host = url.host ?? ""
-        if host.contains("ghfast") { return "镜像 · ghfast" }
-        if host.contains("gh-proxy") { return "镜像 · gh-proxy" }
-        if host.contains("ghproxy") { return "镜像 · ghproxy" }
-        return "GitHub 直连"
+        if host.contains("ghfast") { return "ghfast" }
+        if host.contains("gh-proxy") { return "gh-proxy" }
+        if host.contains("ghproxy") { return "ghproxy" }
+        return "GitHub"
     }
 
     private func startAttempt() {
         guard !cancelled else { return }
-        guard attemptIndex < candidates.count else {
-            finish(.failure(FastDownloadError.noSource))
-            return
-        }
-        let url = candidates[attemptIndex]
-        let size = sizes[url] ?? total
+        let url = attemptIndex < candidates.count ? candidates[attemptIndex] : (candidates.first ?? URL(string: "https://github.com")!)
+        let size = expectedTotal > 0 ? expectedTotal : (sizes[url] ?? total)
         total = size
         let ranged = (rangeOK[url] ?? false) && size > 2 * Self.chunkFloor
-        onRoute?(ranged ? "\(describe(url)) · \(Self.connections) 线程" : "\(describe(url)) · 单线程")
+        attemptStart = Date()
         if ranged {
-            startRanged(url: url, size: size)
+            let sources = usable.isEmpty ? [url] : usable
+            routeLabel = sources.map { describe($0) }.joined(separator: " + ") + " · \(Self.maxConnections) 线程"
+            onRoute?(routeLabel)
+            startRanged(size: size, sources: sources)
         } else {
+            onRoute?("\(describe(url)) · 单线程")
             startSingle(url: url)
         }
     }
 
-    // MARK: - 两种下载方式
+    // MARK: - 分段多线路
 
     private func makeSession() -> URLSession {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 25
         cfg.timeoutIntervalForResource = 900
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        cfg.httpMaximumConnectionsPerHost = ReleaseDownloader.connections + 2
+        cfg.httpMaximumConnectionsPerHost = ReleaseDownloader.maxConnections + 2
         return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
     }
 
-    private func startRanged(url: URL, size: Int64) {
+    private func startRanged(size: Int64, sources: [URL]) {
         guard openFile(size: size) else {
             finish(.failure(FastDownloadError.incomplete(0, size)))
             return
         }
-        let wanted = min(Int64(ReleaseDownloader.connections), max(1, size / Self.chunkFloor))
-        let count = Int(max(1, wanted))
+        let count = Int(min(Int64(Self.maxConnections), max(1, size / Self.chunkFloor)))
         let step = size / Int64(count)
+        plan = (0..<count).map { i in
+            let start = Int64(i) * step
+            let length = i == count - 1 ? size - start : step
+            return Segment(start: start, length: length, filled: 0, tries: 0)
+        }
         let s = makeSession()
         session = s
         remaining = count
         for i in 0..<count {
-            let start = Int64(i) * step
-            let end = i == count - 1 ? size - 1 : start + step - 1
-            var req = URLRequest(url: url)
-            req.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
-            req.setValue("IslandUpdater/1.5", forHTTPHeaderField: "User-Agent")
-            let task = s.dataTask(with: req)
-            segments[task.taskIdentifier] = (start, end - start + 1)
-            written[task.taskIdentifier] = 0
-            task.resume()
+            segURL[i] = sources[i % sources.count]
+            spawn(i)
         }
         startWatchdog()
+    }
+
+    private func spawn(_ index: Int) {
+        guard let s = session, index < plan.count else { return }
+        let seg = plan[index]
+        let url = segURL[index] ?? candidates[0]
+        var req = URLRequest(url: url)
+        let end = seg.start + seg.length - 1
+        req.setValue("bytes=\(seg.start + seg.filled)-\(end)", forHTTPHeaderField: "Range")
+        req.setValue("IslandUpdater/1.6", forHTTPHeaderField: "User-Agent")
+        let task = s.dataTask(with: req)
+        active[task.taskIdentifier] = index
+        task.resume()
     }
 
     private func startSingle(url: URL) {
@@ -228,7 +262,7 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
         let s = makeSession()
         session = s
         var req = URLRequest(url: url)
-        req.setValue("IslandUpdater/1.5", forHTTPHeaderField: "User-Agent")
+        req.setValue("IslandUpdater/1.6", forHTTPHeaderField: "User-Agent")
         s.dataTask(with: req).resume()
         startWatchdog()
     }
@@ -270,23 +304,23 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
                     didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         if let http = response as? HTTPURLResponse,
-           segments[dataTask.taskIdentifier] != nil, http.statusCode != 206 {
-            // 服务器不认 Range，硬塞整个文件会写坏，直接换线路
+           active[dataTask.taskIdentifier] != nil, http.statusCode != 206 {
+            // 服务器不认 Range，硬写会写坏文件，换下一条线路补这一段
             completionHandler(.cancel)
-            restartWithNextCandidate(reason: "服务器不支持分段")
+            retrySegment(id: dataTask.taskIdentifier)
             return
         }
         completionHandler(.allow)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        lock.lock()
         let id = dataTask.taskIdentifier
+        lock.lock()
+        let index = active[id]
         var offset: UInt64
-        if let seg = segments[id] {
-            let cur = written[id] ?? 0
-            offset = UInt64(seg.start + cur)
-            written[id] = cur + Int64(data.count)
+        if let index, index < plan.count {
+            offset = UInt64(plan[index].start + plan[index].filled)
+            plan[index].filled += Int64(data.count)
         } else {
             offset = UInt64(got)
         }
@@ -304,17 +338,44 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if cancelled || finished { return }
         let id = task.taskIdentifier
-        let isSegment = segments[id] != nil
-        if let error, (error as NSError).code != NSURLErrorCancelled {
-            restartWithNextCandidate(reason: error.localizedDescription)
+        guard let index = active[id] else {
+            // 单线程那一路
+            if let error, (error as NSError).code != NSURLErrorCancelled {
+                switchIfPossible()
+            } else {
+                completeFile()
+            }
             return
         }
-        if isSegment {
-            remaining -= 1
-            if remaining <= 0 { completeFile() }
-        } else {
-            completeFile()
+        active.removeValue(forKey: id)
+        if let error, (error as NSError).code != NSURLErrorCancelled {
+            retrySegment(id: id, index: index)
+            return
         }
+        remaining -= 1
+        if remaining <= 0 { completeFile() }
+    }
+
+    /// 某一段断了：换一条线路把这剩余部分补上
+    private func retrySegment(id: Int, index: Int? = nil) {
+        lock.lock()
+        let idx = index ?? active[id]
+        active.removeValue(forKey: id)
+        if let idx, idx < plan.count { plan[idx].tries += 1 }
+        let tries = idx.map { plan[$0].tries } ?? 3
+        lock.unlock()
+        guard let idx, idx < plan.count else { return }
+        if tries > 3 {
+            switchIfPossible()
+            return
+        }
+        let pool = usable.isEmpty ? candidates : usable
+        if let current = segURL[idx], let pos = pool.firstIndex(of: current) {
+            segURL[idx] = pool[(pos + 1) % pool.count]
+        } else {
+            segURL[idx] = pool.first ?? candidates[0]
+        }
+        spawn(idx)
     }
 
     // MARK: - 收尾 / 换线
@@ -324,15 +385,17 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
         try? handle?.close()
         handle = nil
         guard let destination else { return }
-        let written = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? 0
-        if total > 0, written != total {
-            restartWithNextCandidate(reason: "长度对不上")
+        let size = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? 0
+        let expect = expectedTotal > 0 ? expectedTotal : total
+        if expect > 0, size != expect {
+            switchIfPossible()
             return
         }
         finish(.success(destination))
     }
 
-    private func restartWithNextCandidate(reason: String) {
+    /// 整体太慢或者卡住：换下一条线路重下
+    private func switchIfPossible() {
         lock.lock()
         if finished || cancelled || switching {
             lock.unlock()
@@ -340,7 +403,6 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
         }
         switching = true
         lock.unlock()
-        _ = reason
 
         watchdog?.cancel()
         watchdog = nil
@@ -352,13 +414,15 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
 
         attemptIndex += 1
         got = 0
-        segments = [:]
-        written = [:]
+        plan = []
+        active = [:]
+        segURL = [:]
         remaining = 0
         lastData = Date()
+        attemptStart = Date()
 
         guard attemptIndex < candidates.count else {
-            finish(.failure(FastDownloadError.noSource))
+            finish(.failure(FastDownloadError.stalled))
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -366,6 +430,28 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
             self.switching = false
             self.startAttempt()
         }
+    }
+
+    /// 最后一条线路卡住时不再整体重来，只把没下完的分段重新挂上，已经下来的部分保留
+    private func retryRemaining() {
+        lock.lock()
+        if finished || cancelled || switching { lock.unlock(); return }
+        switching = true
+        lock.unlock()
+        session?.invalidateAndCancel()
+        session = nil
+        active = [:]
+        let s = makeSession()
+        session = s
+        var left = 0
+        for i in 0..<plan.count where plan[i].filled < plan[i].length {
+            plan[i].tries = 0
+            left += 1
+            spawn(i)
+        }
+        remaining = left
+        DispatchQueue.main.async { [weak self] in self?.switching = false }
+        if left == 0 { completeFile() }
     }
 
     private func startWatchdog() {
@@ -376,7 +462,20 @@ final class ReleaseDownloader: NSObject, URLSessionDataDelegate, @unchecked Send
             guard let self, !self.finished, !self.cancelled else { return }
             if Date().timeIntervalSince(self.lastData) > ReleaseDownloader.stallSeconds {
                 self.lastData = Date()
-                self.restartWithNextCandidate(reason: "卡住不动")
+                if self.attemptIndex + 1 < self.candidates.count {
+                    self.switchIfPossible()
+                } else {
+                    self.retryRemaining()
+                }
+                return
+            }
+            // 跑了一会儿还是明显偏慢，就换线路；已经是最后一条就认了
+            let elapsed = Date().timeIntervalSince(self.attemptStart)
+            if elapsed > 7, self.attemptIndex + 1 < self.candidates.count {
+                let avg = Double(self.got) / elapsed
+                if avg < ReleaseDownloader.slowBytesPerSec {
+                    self.switchIfPossible()
+                }
             }
         }
         timer.resume()
