@@ -3,12 +3,12 @@
 #
 # 用法：
 #   ./Tools/make-dmg.sh                # 版本号取 src/Info.plist
-#   ./Tools/make-dmg.sh 1.5.2          # 指定版本号
+#   ./Tools/make-dmg.sh 1.6.0          # 指定版本号
 #
 # 可选（有开发者证书时才需要，普通用户不用管）：
 #   SIGN_IDENTITY="Developer ID Application: xxx (TEAMID)" \
 #   NOTARY_PROFILE="island-notary" \
-#   ./Tools/make-dmg.sh 1.5.2
+#   ./Tools/make-dmg.sh 1.6.0
 #
 #   NOTARY_PROFILE 是 `xcrun notarytool store-credentials` 存好的钥匙串配置名。
 set -euo pipefail
