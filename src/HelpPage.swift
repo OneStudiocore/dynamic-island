@@ -10,6 +10,19 @@ final class HelpCenter: ObservableObject {
 
     enum ModelState { case unknown, checking, ready, missing, offline, pulling }
 
+    /// 对话模式：自动按问题判断，或手动固定为「找功能 / 排障」
+    enum HelpMode: String, CaseIterable {
+        case auto, guide, diagnose
+
+        var label: String {
+            switch self {
+            case .auto: return L("智能识别")
+            case .guide: return L("找功能")
+            case .diagnose: return L("排障")
+            }
+        }
+    }
+
     struct Bubble: Identifiable {
         let id = UUID()
         var role: String          // "user" / "assistant" / "note"
@@ -25,6 +38,11 @@ final class HelpCenter: ObservableObject {
     @Published var busy = false
     @Published var status = ""
     @Published var modelState: ModelState = .unknown
+    @Published var mode: HelpMode = {
+        HelpMode(rawValue: UserDefaults.standard.string(forKey: "help.mode") ?? "") ?? .auto
+    }() {
+        didSet { UserDefaults.standard.set(mode.rawValue, forKey: "help.mode") }
+    }
     @Published var checks: [HelpCheck] = []
     @Published var reportText = ""
     @Published var draft = ""
@@ -132,12 +150,20 @@ final class HelpCenter: ObservableObject {
             return
         }
 
-        // 这一页只干排障：先体检，再把结果和源码片段交给模型给修法
-        let byRule = true
-        status = L("先做一次体检…")
-        await refreshChecks()
-        let prompt = diagnosticContext(for: q)
-        status = L("对照源码排查中…")
+        // 模式：手动指定优先；智能模式下明显的故障描述直接进排障流程，别让 1.5B 猜位置
+        let byRule: Bool
+        switch mode {
+        case .diagnose: byRule = true
+        case .guide: byRule = false
+        case .auto: byRule = HelpIntent.looksLikeTrouble(q)
+        }
+        var prompt = q
+        if byRule {
+            status = L("先做一次体检…")
+            await refreshChecks()
+            prompt = diagnosticContext(for: q)
+            status = L("对照源码排查中…")
+        }
 
         var history: [ChatMessage] = [ChatMessage("system", byRule ? diagnoseSystem : guideSystem)]
         for b in messages.dropLast().suffix(6) where b.role != "note" && !b.thinking {
@@ -507,6 +533,7 @@ struct HelpPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
+            modeBar
             chatCard
         }
         .task {
@@ -524,7 +551,7 @@ struct HelpPage: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Text(L("排障"))
+            Text(L("排查与帮助"))
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(.white.opacity(0.9))
             Spacer()
@@ -561,6 +588,35 @@ struct HelpPage: View {
                     .monospacedDigit()
             }
         }
+    }
+
+    // MARK: 模式切换
+
+    private var modeBar: some View {
+        HStack(spacing: 6) {
+            ForEach(HelpCenter.HelpMode.allCases, id: \.self) { m in
+                modeChip(m.label, on: center.mode == m) {
+                    guard !center.busy else { return }
+                    center.mode = m
+                }
+            }
+            Spacer()
+        }
+        .opacity(center.busy ? 0.55 : 1)
+        .allowsHitTesting(!center.busy)
+    }
+
+    private func modeChip(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 10.5, weight: on ? .semibold : .medium))
+                .foregroundColor(.white.opacity(on ? 0.92 : 0.45))
+                .padding(.horizontal, 9)
+                .frame(height: 22)
+                .background(Capsule().fill(Color.white.opacity(on ? 0.14 : 0.04)))
+                .overlay(Capsule().strokeBorder(Color.white.opacity(on ? 0.10 : 0), lineWidth: 0.6))
+        }
+        .buttonStyle(.plain)
     }
 
     private var dotColor: Color {
@@ -622,24 +678,49 @@ struct HelpPage: View {
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.035)))
     }
 
+    private var introCopy: (title: String, desc: String, examples: [String]) {
+        switch center.mode {
+        case .guide:
+            return (L("想找哪个功能，直接问"),
+                    L("告诉你它在哪一页、点哪个开关；需要时可以直接帮你跳过去。"),
+                    [L("剪贴板历史在哪看？"), L("怎么设置开机自动启动？"), L("外观和圆角在哪调？")])
+        case .diagnose:
+            return (L("哪里不对劲，直接说"),
+                    L("先说现象，再给修法：会先跑一遍体检，再对照当前源码找出最可能的原因，给出可以照着做的几步。"),
+                    [L("展开面板后鼠标移动会卡一下"), L("岛收不起来，一直悬在顶上"), L("朗读没声音")])
+        case .auto:
+            return (L("找功能，或直接说故障"),
+                    L("问功能在哪会带你跳页；描述崩溃、卡顿、没反应这类问题时，会先体检再对照源码给修法。"),
+                    [L("剪贴板历史在哪看？"), L("点开设置就闪退"), L("展开面板后鼠标移动会卡一下")])
+        }
+    }
+
+    private var placeholderText: String {
+        switch center.mode {
+        case .guide: return L("想找哪个功能？比如：剪贴板历史在哪开")
+        case .diagnose: return L("说说哪里不对劲，比如：点开设置就闪退")
+        case .auto: return L("找功能，或描述故障，比如：点开设置就闪退")
+        }
+    }
+
     private var intro: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let copy = introCopy
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "sparkles")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.white.opacity(0.4))
-                Text(L("哪里不对劲，直接说"))
+                Text(copy.title)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.white.opacity(0.75))
             }
-            Text(L("先说现象，再给修法：会先跑一遍体检，再对照当前源码找出最可能的原因，给出可以照着做的几步。"))
+            Text(copy.desc)
                 .font(.system(size: 10.5))
                 .foregroundColor(.white.opacity(0.42))
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(alignment: .leading, spacing: 6) {
-                ForEach([L("展开面板后鼠标移动会卡一下"), L("岛收不起来，一直悬在顶上"),
-                         L("朗读没声音")], id: \.self) { q in
+                ForEach(copy.examples, id: \.self) { q in
                     Button {
                         Task { send(q) }
                     } label: {
@@ -674,7 +755,7 @@ struct HelpPage: View {
                 .frame(height: 30)
                 .overlay(alignment: .leading) {
                     if center.draft.isEmpty {
-                        Text(L("说说哪里不对劲，比如：点开设置就闪退"))
+                        Text(placeholderText)
                             .font(.system(size: 12))
                             .foregroundColor(.white.opacity(0.25))
                             .padding(.leading, 12)
@@ -745,7 +826,7 @@ struct HelpPage: View {
                 if b.thinking {
                     HStack(spacing: 5) {
                         ProgressView().controlSize(.mini)
-                        Text(center.status.isEmpty ? L("正在对照源码…") : center.status)
+                        Text(center.status.isEmpty ? L("正在想…") : center.status)
                             .font(.system(size: 10.5))
                             .foregroundColor(.white.opacity(0.34))
                     }
