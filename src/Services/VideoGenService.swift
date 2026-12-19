@@ -150,37 +150,24 @@ final class VideoGenService {
         p.standardError = pipe
 
         let baselineSwap = Self.swapUsedMB()
-        var tail = ""
-        // LTX-2 是两段采样：先半分辨率去噪，再放大精修。两段的 "4/8" 都会从 0 重数，
-        // 所以得自己分段，否则进度条会往回跳。
-        var stage = 0
-        var pushed = 0.0
+        let logURL = URL(fileURLWithPath: root + "/logs/app-\(stamp).log")
+        let output = ProcessOutput(logURL: logURL)
 
         pipe.fileHandleForReading.readabilityHandler = { h in
             let data = h.availableData
             guard !data.isEmpty, let s = String(data: data, encoding: .utf8) else { return }
-            tail = String((tail + s).suffix(4000))
-
-            var cursor = s.startIndex
-            while let m = s.range(of: #"(\d+)/(\d+)"#, options: .regularExpression,
-                                  range: cursor..<s.endIndex) {
-                cursor = m.upperBound
-                let parts = String(s[m]).split(separator: "/")
-                guard parts.count == 2,
-                      let a = Double(parts[0]), let b = Double(parts[1]), b > 1 else { continue }
-                let f = min(1, max(0, a / b))
-                if f < 0.2, pushed > 0.35 { stage = min(stage + 1, 2) }   // 新一段又从头数
-                let base = stage == 0 ? 0.0 : (stage == 1 ? 0.5 : 0.82)
-                let span = stage == 0 ? 0.5 : (stage == 1 ? 0.32 : 0.08)
-                let overall = min(0.9, max(pushed, base + f * span))
-                if overall - pushed > 0.002 {
-                    pushed = overall
-                    DispatchQueue.main.async { onProgress(overall) }
-                }
+            if let progress = output.ingest(s) {
+                DispatchQueue.main.async { onProgress(progress) }
             }
         }
 
-        try p.run()
+        do {
+            try p.run()
+        } catch {
+            process = nil
+            pipe.fileHandleForReading.readabilityHandler = nil
+            throw GenError.failed("视频进程启动失败：\(error.localizedDescription)")
+        }
         process = p
         DispatchQueue.main.async { onProgress(0.02) }
 
@@ -213,7 +200,8 @@ final class VideoGenService {
             throw GenError.cancelled
         }
         guard p.terminationStatus == 0 else {
-            throw GenError.failed(Self.lastMeaningfulLine(tail))
+            throw GenError.failed(Self.friendlyFailure(exitCode: p.terminationStatus,
+                                                       tail: output.recentTail))
         }
         guard FileManager.default.fileExists(atPath: outURL.path) else {
             throw GenError.emptyResult
@@ -272,6 +260,92 @@ final class VideoGenService {
             $0.localizedCaseInsensitiveContains("error") || $0.localizedCaseInsensitiveContains("traceback")
         }
         return (errs.last ?? lines.last ?? "").suffix(180).description
+    }
+
+    /// 把子进程的英文报错归类成中文原因和可操作建议；识别不了时保留最后一条原始关键行，方便排查。
+    static func friendlyFailure(exitCode: Int32, tail: String) -> String {
+        let lower = tail.lowercased()
+        let raw = lastMeaningfulLine(tail)
+        let hint: String
+        if lower.contains("out of memory") || lower.contains("oom")
+            || lower.contains("cannot allocate memory") || lower.contains("failed to allocate") {
+            hint = "统一内存不够，生成被系统拦下了。关掉其他占内存的 App，或把分辨率、帧数调低后再试。"
+        } else if lower.contains("modulenotfounderror") || lower.contains("importerror")
+                    || lower.contains("no module named") {
+            hint = "视频运行环境缺依赖或已损坏，需要重新安装运行时（venv）。"
+        } else if lower.contains("permission denied") {
+            hint = "没有执行或写入权限。检查外置盘是否已挂载，并允许 App 访问该磁盘。"
+        } else if lower.contains("repository not found") || lower.contains("entry not found")
+                    || (lower.contains("no such file")
+                        && (lower.contains("model") || lower.contains(".safetensors") || lower.contains(".gguf")))
+                    || (lower.contains("does not exist") && lower.contains("model")) {
+            hint = "模型文件缺失或没下完整。到视频模型设置里核对外置盘上的模型目录，必要时重新下载。"
+        } else if lower.contains("timed out") || lower.contains("connection")
+                    || lower.contains("huggingface") || lower.contains("network is unreachable") {
+            hint = "下载模型或依赖时网络连接失败。检查网络或代理后重试，已下载的权重不会丢失。"
+        } else {
+            hint = "生成进程异常退出（退出码 \(exitCode)）。"
+        }
+        guard !raw.isEmpty else { return hint }
+        return hint + "\n" + raw
+    }
+
+    /// 子进程进度输出解析。readabilityHandler 在后台队列回调，
+    /// tail / 分段状态都在锁内读写，避免并发捕获可变变量。
+    private final class ProcessOutput: @unchecked Sendable {
+        private let lock = NSLock()
+        private var tail = ""
+        // LTX-2 是两段采样：先半分辨率去噪，再放大精修。两段的 "4/8" 都会从 0 重数，
+        // 所以得自己分段，否则进度条会往回跳。
+        private var stage = 0
+        private var pushed = 0.0
+        private let logHandle: FileHandle?
+
+        init(logURL: URL) {
+            try? FileManager.default.createDirectory(at: logURL.deletingLastPathComponent(),
+                                                     withIntermediateDirectories: true)
+            if !FileManager.default.fileExists(atPath: logURL.path) {
+                FileManager.default.createFile(atPath: logURL.path, contents: nil)
+            }
+            logHandle = try? FileHandle(forWritingTo: logURL)
+        }
+
+        deinit { try? logHandle?.close() }
+
+        func ingest(_ chunk: String) -> Double? {
+            lock.lock()
+            defer { lock.unlock() }
+            tail = String((tail + chunk).suffix(4000))
+            if let data = chunk.data(using: .utf8) {
+                try? logHandle?.write(contentsOf: data)
+            }
+
+            var cursor = chunk.startIndex
+            var advanced: Double?
+            while let m = chunk.range(of: #"(\d+)/(\d+)"#, options: .regularExpression,
+                                      range: cursor..<chunk.endIndex) {
+                cursor = m.upperBound
+                let parts = String(chunk[m]).split(separator: "/")
+                guard parts.count == 2,
+                      let a = Double(parts[0]), let b = Double(parts[1]), b > 1 else { continue }
+                let f = min(1, max(0, a / b))
+                if f < 0.2, pushed > 0.35 { stage = min(stage + 1, 2) }   // 新一段又从头数
+                let base = stage == 0 ? 0.0 : (stage == 1 ? 0.5 : 0.82)
+                let span = stage == 0 ? 0.5 : (stage == 1 ? 0.32 : 0.08)
+                let overall = min(0.9, max(pushed, base + f * span))
+                if overall - pushed > 0.002 {
+                    pushed = overall
+                    advanced = overall
+                }
+            }
+            return advanced
+        }
+
+        var recentTail: String {
+            lock.lock()
+            defer { lock.unlock() }
+            return tail
+        }
     }
 }
 

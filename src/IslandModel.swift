@@ -324,7 +324,8 @@ final class IslandModel: ObservableObject {
         refreshBackdropLuma()
         guard backdropWatch == nil else { return }
         backdropWatch = Timer.scheduledTimer(withTimeInterval: 8, repeats: true) { [weak self] _ in
-            self?.refreshBackdropLuma()
+            // Timer 挂在主 RunLoop；显式回主线程调用 MainActor 方法，消除跨 actor 调用。
+            Task { @MainActor [weak self] in self?.refreshBackdropLuma() }
         }
     }
 
@@ -4048,13 +4049,17 @@ final class IslandModel: ObservableObject {
                     self.videoBusy = false
                     self.videoStatus = ""
                 }
+            } catch is CancellationError {
+                // 用户主动停止：卡片已由 stopVideoGen 收起，不再弹错误
             } catch {
+                if let genError = error as? VideoGenService.GenError,
+                   case .cancelled = genError { return }
                 await MainActor.run {
                     guard let self else { return }
                     self.videoBusy = false
                     self.videoProgress = 0
                     self.videoStatus = ""
-                    let msg = (error as? LocalizedError)?.errorDescription ?? "出片失败"
+                    let msg = (error as? LocalizedError)?.errorDescription ?? "出片失败：\(error.localizedDescription)"
                     if index < self.videoTurns.count {
                         self.videoTurns[index].failed = msg
                     }
@@ -5301,7 +5306,7 @@ final class IslandModel: ObservableObject {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
             proc.arguments = ["-c", "-k", "--sequesterRsrc", file.path, out.path]
-            let ok = self.runProc(proc)
+            let ok = Self.runProc(proc)
             DispatchQueue.main.async {
                 self.finishOp(ok: ok, out: out,
                               okMsg: "已压缩：\(out.lastPathComponent)",
@@ -5326,7 +5331,7 @@ final class IslandModel: ObservableObject {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/usr/bin/sips")
                 p.arguments = ["-s", "format", sipsFmt, file.path, "--out", out.path]
-                let ok = self.runProc(p)
+                let ok = Self.runProc(p)
                 DispatchQueue.main.async {
                     self.finishOp(ok: ok, out: out,
                                   okMsg: "已转成 \(ext.uppercased())：\(out.lastPathComponent)",
@@ -5379,8 +5384,9 @@ final class IslandModel: ObservableObject {
     /// ffmpeg 编码：用 `-progress pipe:1` 读 out_time，配合探到的时长算真实进度和剩余
     private func runFFmpeg(_ ffmpeg: URL, file: StashedFile, out: URL,
                            extraArgs: [String], phase: String) {
-        let duration = Self.probeDuration(ffmpeg, file: file)
         DispatchQueue.global(qos: .userInitiated).async {
+            // 探时长本身也要起一次 ffmpeg，一并放后台，别阻塞主线程
+            let duration = Self.probeDuration(ffmpeg, file: file)
             let p = Process()
             p.executableURL = ffmpeg
             var args: [String] = ["-y", "-i", file.path]
@@ -5430,7 +5436,9 @@ final class IslandModel: ObservableObject {
         }
     }
 
-    private func runProc(_ proc: Process) -> Bool {
+    /// 同步等待一个命令跑完；纯进程操作、不碰界面状态，所以设为 nonisolated，
+    /// 允许在后台队列直接调用。
+    nonisolated private static func runProc(_ proc: Process) -> Bool {
         do {
             try proc.run()
             proc.waitUntilExit()
@@ -5440,7 +5448,7 @@ final class IslandModel: ObservableObject {
         }
     }
 
-    private static func parseTimestamp(_ hhmmss: String) -> Double {
+    nonisolated private static func parseTimestamp(_ hhmmss: String) -> Double {
         let parts = hhmmss.split(separator: ":")
         guard parts.count == 3 else { return 0 }
         guard let h = Double(parts[0]), let m = Double(parts[1]),
@@ -5449,7 +5457,7 @@ final class IslandModel: ObservableObject {
     }
 
     /// 用 ffmpeg -i 探源文件时长（秒）；探不到返回 0，进度就走 indeterminate
-    private static func probeDuration(_ ffmpeg: URL, file: StashedFile) -> Double {
+    nonisolated private static func probeDuration(_ ffmpeg: URL, file: StashedFile) -> Double {
         let p = Process()
         p.executableURL = ffmpeg
         p.arguments = ["-i", file.path]
@@ -5465,7 +5473,8 @@ final class IslandModel: ObservableObject {
         return parseTimestamp(String(tail))
     }
 
-    private func updateProgress(duration: Double, outTime: Double, startSec: Double) {
+    /// 进度数值计算是纯逻辑，可在 ffmpeg 后台读取线程调用；只有写 @Published 时回主线程。
+    nonisolated private func updateProgress(duration: Double, outTime: Double, startSec: Double) {
         guard duration > 0 else { return }
         let pct = min(1.0, outTime / duration)
         let elapsedSec = Date().timeIntervalSince1970 - startSec
@@ -5483,7 +5492,7 @@ final class IslandModel: ObservableObject {
         }
     }
 
-    private static func formatETA(_ seconds: Double) -> String {
+    nonisolated private static func formatETA(_ seconds: Double) -> String {
         guard seconds > 1 else { return "" }
         let total = Int(seconds.rounded())
         return String(format: "%02d:%02d", total / 60, total % 60)
