@@ -780,6 +780,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 用全局 flagsChanged 监听：全局键盘事件需要系统「输入监控」权限，没有就申请一次。
     /// 诊断：把输入监控权限与事件到达情况写一行日志，方便判断"监听失效"是权限还是逻辑
     private func peekLog(_ s: String) {
+        // 输入监控排障日志默认关闭；需要排查双击 Shift 唤出时，用
+        // ISLAND_PEEK_DEBUG=1 启动 App，日志写到 /tmp/di_peek.log。
+        guard ProcessInfo.processInfo.environment["ISLAND_PEEK_DEBUG"] != nil else { return }
         let line = "\(Date().timeIntervalSince1970) \(s)\n"
         let url = URL(fileURLWithPath: "/tmp/di_peek.log")
         if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); try? h.close() }

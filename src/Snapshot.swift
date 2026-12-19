@@ -296,7 +296,6 @@ enum ProgressSeqMode {
         model.imageMode = true
         model.imageBusy = true
 
-        let start = Date()
         var turn = IslandModel.ImageTurn(prompt: "生成纽约无人机视角夜景", steps: 10)
         let cycle = 13.0
 

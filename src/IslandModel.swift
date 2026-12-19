@@ -1856,7 +1856,7 @@ final class IslandModel: ObservableObject {
                     h = PanelMetrics.homeHeight                              // 276，底边贴住第二排
                 case .clipboard:
                     h = PanelMetrics.height(PanelMetrics.Content.clipboard(rows: clipboardItems.count))
-                case .music, .timer:
+                case .timer:
                     h = PanelMetrics.height(PanelMetrics.Content.standard)   // 192
                 }
             }

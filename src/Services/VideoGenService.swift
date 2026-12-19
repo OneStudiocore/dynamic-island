@@ -116,7 +116,7 @@ final class VideoGenService {
         }
         let frames = job.frames
 
-        var args = ["generate",
+        let args = ["generate",
                     "--model", root + "/models/ltx-2.3-mlx-q4",
                     "--gemma", root + "/models/gemma-3-12b-it-4bit",
                     "--prompt", job.prompt,
