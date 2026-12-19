@@ -1,11 +1,10 @@
 cask "dynamicisland" do
-  version "1.5.1"
-  # 发版后把 Tools/make-dmg.sh 打印的 sha256 填到这里，:no_check 只是临时占位
-  sha256 "cce5c3f75f54f0cb2f90e9fdc540b947c4ad72916396e167d1a145b6d5a1570c"
+  version "1.5.2"
+  sha256 "4c479daefcec2277c2511c22feddec54fd405817f7f12549e6adf2e39e66a860"
 
   url "https://github.com/OneStudiocore/dynamic-island/releases/download/v#{version}/DynamicIsland-#{version}.dmg"
   name "灵动岛"
-  desc "macOS 顶部灵动岛：天气、番茄钟、文件暂存、剪贴板与本地/云端 AI 面板"
+  desc "macOS 顶部灵动岛：天气、番茄钟、文件暂存与压缩转换工作台、剪贴板、本地/云端 AI"
   homepage "https://github.com/OneStudiocore/dynamic-island"
 
   livecheck do
