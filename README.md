@@ -111,7 +111,7 @@ cd dynamic-island
 open 灵动岛.app
 ```
 
-只需要 Command Line Tools，不需要 Xcode.app。打 DMG：`./Tools/make-dmg.sh 1.6.0`，会打印 sha256；有证书时带上 `SIGN_IDENTITY` / `NOTARY_PROFILE` 走签名与公证。
+只需要 Command Line Tools，不需要 Xcode.app。打 DMG：`./Tools/make-dmg.sh 1.5.2`，会打印 sha256；有证书时带上 `SIGN_IDENTITY` / `NOTARY_PROFILE` 走签名与公证。
 
 CI 在 macOS 26 上跑同一套测试再出包；打 `v*` tag 会自动发 Release（`.github/workflows/release.yml`）。
 

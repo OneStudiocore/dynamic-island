@@ -101,7 +101,7 @@
 ```bash
 ./build.sh          # 编译成 灵动岛.app（增量走 SwiftPM，失败退回全量 swiftc）
 ./Tools/run-tests.sh  # 纯逻辑测试：验签、路径守卫、审批文案、SSE、剪贴板、窗口几何、设置快照
-./Tools/make-dmg.sh 1.6.0  # 打 DMG，输出 sha256
+./Tools/make-dmg.sh 1.5.2  # 打 DMG，输出 sha256
 ```
 
 有 Developer ID 证书时可以带签名和公证：
