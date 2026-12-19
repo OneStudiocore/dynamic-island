@@ -944,16 +944,19 @@ struct LlamaPanel: View {
                     if model.imageMode {
                         imageConversation
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    } else if model.videoMode {
+                        videoConversation
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     } else {
                         conversation
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
 
-                    if model.showAttachMenu && !model.imageMode { attachMenuRow }
+                    if model.showAttachMenu && !model.imageMode && !model.videoMode { attachMenuRow }
 
-                    if !model.pendingImages.isEmpty && !model.imageMode { pendingImagesRow }
+                    if !model.pendingImages.isEmpty && !model.imageMode && !model.videoMode { pendingImagesRow }
 
-                    if !model.imageMode {
+                    if !model.imageMode && !model.videoMode {
                         if !model.followUps.isEmpty && !model.chatBusy {
                             followUpRow
                         } else if model.followUpsLoading && !model.chatBusy {
@@ -963,7 +966,7 @@ struct LlamaPanel: View {
 
                     if model.imageMode && model.imageRefPath != nil { imageRefRow }
 
-                    if !model.pendingApproval.isEmpty && !model.imageMode { approvalBar }
+                    if !model.pendingApproval.isEmpty && !model.imageMode && !model.videoMode { approvalBar }
 
                     inputRow
                 }
@@ -1814,6 +1817,12 @@ struct LlamaPanel: View {
             Button(session.archived ? L("取消归档") : L("归档")) {
                 model.toggleChatArchive(session.id)
             }
+            Divider()
+            Button(role: .destructive) {
+                model.deleteChat(session.id)
+            } label: {
+                Text(L("删除"))
+            }
         }
     }
 
@@ -1987,16 +1996,24 @@ struct LlamaPanel: View {
                     .transition(.opacity)
             }
 
-            if model.imageMode { imageChip } else { modelSelector }
+            if model.imageMode { imageChip } else if !model.videoMode { modelSelector }
 
-            if !model.imageMode && !model.usingCloudChat
+            if !model.imageMode && !model.videoMode && !model.usingCloudChat
                 && ane.aneAvailable(for: model.llamaModel) {
                 aneChip
             }
 
             imageToggle
 
-            if !model.imageMode { codexChip }
+            videoToggle
+
+            if model.videoMode {
+                videoBackendChip
+                videoRatioChip
+                videoTierChip
+            }
+
+            if !model.imageMode && !model.videoMode { codexChip }
 
             if model.imageMode {
                 imageRatioChip
@@ -2126,6 +2143,39 @@ struct LlamaPanel: View {
         .animation(.spring(response: 0.24, dampingFraction: 0.7), value: on)
         .help(on ? L("回到文字对话") : L("跟图片模型对话"))
         .accessibilityLabel(L("图片生成"))
+        .accessibilityAddTraits(on ? [.isSelected] : [])
+    }
+
+    /// 视频开关：点亮之后这一句话交给外置盘上的本机视频模型去出片。
+    /// 放在图片开关右边——同一排都是「这一次产什么」，图片挨着视频最顺。
+    /// 图标用场记板：一眼看出是片子，不会跟拍照的图片键混。
+    private var videoToggle: some View {
+        let on = model.videoMode
+        let hot = HoverState.shared.key == "chat-video"
+        return Button {
+            model.toggleVideoMode()
+        } label: {
+            Image(systemName: on ? "movieclapper.fill" : "movieclapper")
+                .font(.system(size: (hot ? 11 : 10) * s, weight: .semibold))
+                .foregroundColor(on ? .white.opacity(0.95) : .white.opacity(hot ? 0.9 : 0.45))
+                .frame(width: 24 * s, height: 20 * s)
+                .background(
+                    Capsule().fill(on ? model.effectiveAccent.opacity(0.26)
+                                      : Color.white.opacity(hot ? 0.16 : 0))
+                )
+                .overlay(
+                    Capsule().strokeBorder(on ? model.effectiveAccent.opacity(0.55) : .clear,
+                                           lineWidth: 0.7)
+                )
+                .shadow(color: on ? model.effectiveAccent.opacity(0.35) : .clear,
+                        radius: on ? 6 * s : 0)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .hoverBoost("chat-video", scale: 1.06, lift: 0, glow: 0.15)
+        .animation(.spring(response: 0.24, dampingFraction: 0.7), value: on)
+        .help(on ? L("回到文字对话") : L("跟视频模型对话，本机出片"))
+        .accessibilityLabel(L("视频生成"))
         .accessibilityAddTraits(on ? [.isSelected] : [])
     }
 
@@ -2728,6 +2778,224 @@ struct LlamaPanel: View {
         .padding(.bottom, 10 * s)
     }
 
+    // MARK: 视频模式（本机出片）
+
+    /// 片子卡片的框：跟图片一样长边钉死，按画幅算另一条边
+    private func videoCardBox(_ aspect: CGFloat) -> CGSize {
+        let long: CGFloat = 232 * s
+        if aspect >= 1 { return CGSize(width: long, height: long / aspect) }
+        return CGSize(width: long * aspect, height: long)
+    }
+
+    /// 后端切换：LTX-2 int4（质量）↔ FastMetal 5B（草稿）
+    private var videoBackendChip: some View {
+        let hot = HoverState.shared.key == "chat-videobackend"
+        return Button {
+            withAnimation(IslandModel.menuSpring) {
+                model.videoBackend = model.videoBackend == .ltx ? .fast : .ltx
+            }
+        } label: {
+            HStack(spacing: 3.5 * s) {
+                Image(systemName: "film.stack")
+                    .font(.system(size: 8.5 * s, weight: .semibold))
+                Text(model.videoBackend.chip)
+                    .font(.system(size: 9.5 * s, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundColor(.white.opacity(hot ? 0.9 : 0.62))
+            .padding(.horizontal, 7 * s)
+            .frame(height: 20 * s)
+            .background(Capsule().fill(Color.white.opacity(hot ? 0.16 : 0.09)))
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
+        }
+        .buttonStyle(IslandPressStyle(scale: 0.96))
+        .fixedSize()
+        .hoverBoost("chat-videobackend", scale: 1.04, lift: 0, glow: 0.12)
+        .help(model.videoBackend.hint)
+        .accessibilityLabel(L("视频模型") + " · " + model.videoBackend.chip)
+    }
+
+    /// 视频画幅：跟图片那颗同一套胶囊，只是选项按片的比例来
+    private var videoRatioChip: some View {
+        imageOptionChip("crop", text: model.videoRatio.rawValue,
+                        help: "\(L("画幅")) \(model.videoRatio.rawValue)",
+                        key: "chat-vratio", menu: .vratio) {
+            model.toggleImageMenu(.vratio)
+        }
+    }
+
+    /// 视频档位：三档，数字就是真实出片尺寸
+    private var videoTierChip: some View {
+        let px = model.videoPixelSize
+        return imageOptionChip("square.grid.3x3", text: L(model.videoTier.rawValue),
+                               help: "\(L("分辨率")) \(px.width)×\(px.height)",
+                               key: "chat-vsize", menu: .vsize) {
+            model.toggleImageMenu(.vsize)
+        }
+    }
+
+    private var videoConversation: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 10 * s) {
+                    ForEach(model.videoTurns) { turn in
+                        videoTurnRow(turn).id(turn.id)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 2 * s)
+            }
+            .overlay {
+                if model.videoTurns.isEmpty { videoEmptyHint }
+            }
+            .onChange(of: model.videoTurns.count) { _, _ in
+                guard let last = model.videoTurns.last else { return }
+                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(last.id, anchor: .bottom) }
+            }
+        }
+        .padding(.horizontal, 8 * s)
+        .padding(.vertical, 6 * s)
+        .background(
+            RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous)
+                .fill(Color.white.opacity(0.04))
+        )
+        .clipShape(RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous))
+    }
+
+    private func videoTurnRow(_ turn: IslandModel.VideoTurn) -> some View {
+        VStack(alignment: .leading, spacing: 6 * s) {
+            HStack(alignment: .top, spacing: 5 * s) {
+                Image(systemName: "movieclapper")
+                    .font(.system(size: 9 * s, weight: .medium))
+                    .foregroundColor(.white.opacity(0.35))
+                    .padding(.top, 1 * s)
+                Text(turn.prompt)
+                    .font(.system(size: 10.5 * s))
+                    .foregroundColor(.white.opacity(0.72))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let path = turn.path {
+                videoResultCard(path: path, aspect: turn.aspect)
+            } else if let reason = turn.failed {
+                VStack(alignment: .leading, spacing: 5 * s) {
+                    imageFailCardText(reason)
+                    Button { model.retryVideoGen(turn) } label: {
+                        HStack(spacing: 3 * s) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 8.5 * s, weight: .semibold))
+                            Text(L("重试"))
+                                .font(.system(size: 9.5 * s, weight: .medium))
+                        }
+                        .foregroundColor(.white.opacity(0.75))
+                        .padding(.horizontal, 8 * s)
+                        .padding(.vertical, 3.5 * s)
+                        .background(Capsule().fill(Color.white.opacity(0.10)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else {
+                videoProgressCard(turn)
+            }
+
+            Text("\(turn.width)×\(turn.height) · \(turn.frames)帧 · \(String(format: "%.1f", turn.seconds))s · \(turn.backend.chip)")
+                .font(.system(size: 8.5 * s))
+                .foregroundColor(.white.opacity(0.30))
+                .lineLimit(1)
+        }
+    }
+
+    /// 没出完时的进度卡：跟自己出图那张同一套点阵，别另造一种视觉
+    private func videoProgressCard(_ turn: IslandModel.VideoTurn) -> some View {
+        let box = videoCardBox(turn.aspect)
+        let pct = model.videoProgress
+        return ZStack {
+            RoundedRectangle(cornerRadius: 14 * s, style: .continuous)
+                .fill(Color(white: 0.030))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14 * s, style: .continuous)
+                        .fill(LinearGradient(colors: [Color.white.opacity(0.055), Color.white.opacity(0.012), .clear],
+                                             startPoint: .topTrailing, endPoint: .bottomLeading))
+                )
+
+            DotMatrixProgress(progress: DotMatrixProgress.coverage(progress: pct),
+                              tint: model.effectiveAccent)
+                .frame(width: box.width, height: box.height)
+                .clipShape(RoundedRectangle(cornerRadius: 14 * s, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 0) {
+                LiveStatusLine(progress: pct, modelName: turn.backend.chip,
+                               steps: 24, startedAt: turn.startedAt, scale: s)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 11 * s)
+            .padding(.top, 10 * s)
+
+            PercentPill(percent: DotMatrixProgress.displayedPercent(pct), scale: s, onDark: true)
+                .padding(.trailing, 9 * s)
+                .padding(.bottom, 9 * s)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        }
+        .frame(width: box.width, height: box.height)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14 * s, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.7)
+        )
+        .animation(.easeInOut(duration: 0.3), value: pct)
+    }
+
+    /// 成片卡：岛内直接循环播放，静音；点一下用系统播放器打开
+    private func videoResultCard(path: String, aspect: CGFloat) -> some View {
+        let box = videoCardBox(aspect)
+        return Group {
+            if FileManager.default.fileExists(atPath: path) {
+                IslandVideoView(path: path)
+                    .frame(width: box.width, height: box.height)
+                    .clipShape(RoundedRectangle(cornerRadius: 14 * s, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14 * s, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.7)
+                    )
+                    .overlay(alignment: .bottomLeading) {
+                        Image(systemName: "speaker.slash.fill")
+                            .font(.system(size: 7.5 * s, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.55))
+                            .padding(4 * s)
+                            .background(Circle().fill(Color.black.opacity(0.35)))
+                            .padding(6 * s)
+                    }
+                    .shadow(color: .black.opacity(0.45), radius: 8 * s, y: 3 * s)
+                    .onTapGesture {
+                        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+                    }
+                    .help(L("点开看原片（带声音）"))
+            } else {
+                imageFailCardText(L("视频文件不在了"))
+            }
+        }
+    }
+
+    private var videoEmptyHint: some View {
+        VStack(spacing: 7 * s) {
+            Image(systemName: "movieclapper")
+                .font(.system(size: 15 * s, weight: .medium))
+                .foregroundColor(.white.opacity(Tokens.A.tertiary))
+
+            Text(L("描述一段画面"))
+                .font(.system(size: Tokens.FS.title * s, weight: .semibold))
+                .foregroundColor(.white.opacity(Tokens.A.primary))
+
+            Text("\(model.videoRatio.rawValue) · \(model.videoPixelSize.width)×\(model.videoPixelSize.height) · \(model.videoBackend.chip)")
+                .font(.system(size: Tokens.FS.caption * s))
+                .foregroundColor(.white.opacity(Tokens.A.tertiary))
+                .lineLimit(1)
+                .contentTransition(.numericText())
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.bottom, 10 * s)
+    }
+
     // 对话记录
     private var conversation: some View {
         ScrollViewReader { proxy in
@@ -3203,12 +3471,14 @@ struct LlamaPanel: View {
             return model.imageRefPath == nil ? L("描述画面… 回车出图") : L("要改哪里… 回车改图")
         }
         if model.codingMode { return L("描述要改什么… 回车执行") }
+        if model.videoMode { return L("描述一个镜头… 回车出片") }
         return L("问点什么… 回车发送")
     }
 
     private var inputBorderColor: Color {
         if dictation.recording || model.spaceDictating { return dictationTint.opacity(0.45) }
         if model.imageMode { return model.effectiveAccent.opacity(0.32) }
+        if model.videoMode { return model.effectiveAccent.opacity(0.32) }
         if model.codingMode { return model.effectiveAccent.opacity(0.28) }
         return Tokens.S.stroke
     }
@@ -3283,7 +3553,7 @@ struct LlamaPanel: View {
                 .overlay(Capsule().strokeBorder(inputBorderColor, lineWidth: 0.6))
                 .help(L("按住空格说话，松开自动结束并转成文字"))
                 .onSubmit {
-                    if model.imageMode { model.sendImagePrompt() } else { model.sendChat() }
+                    if model.videoMode { model.sendVideoPrompt() } else if model.imageMode { model.sendImagePrompt() } else { model.sendChat() }
                 }
 
             // 朗读：只在有可念的回复时出现，不占常驻位置
@@ -3306,7 +3576,7 @@ struct LlamaPanel: View {
 
             // 强度面板不再用 NSPopover：那是另一个窗口，鼠标一进它就等于出了岛，
             // 滑到右端 Max 时会直接触发收起。改成岛内浮层，见 reasoningOverlay
-            if !model.imageMode {
+            if !model.imageMode && !model.videoMode {
                 Button {
                     withAnimation(IslandModel.menuSpring) { model.showReasoningPanel.toggle() }
                 } label: {
@@ -3322,10 +3592,10 @@ struct LlamaPanel: View {
                 .padding(.trailing, 1 * s)
             }
 
-            if model.imageMode ? model.imageBusy : model.chatBusy {
+            if model.videoMode ? model.videoBusy : (model.imageMode ? model.imageBusy : model.chatBusy) {
                 // 跑着的时候同一位置变成停止键，点一下就断
                 Button {
-                    if model.imageMode { model.stopImageGen() } else { model.stopChat() }
+                    if model.videoMode { model.stopVideoGen() } else if model.imageMode { model.stopImageGen() } else { model.stopChat() }
                 } label: {
                     Image(systemName: "square.fill")
                         .font(.system(size: 9 * s, weight: .bold))
@@ -3334,11 +3604,11 @@ struct LlamaPanel: View {
                         .background(Circle().fill(Color(white: 0.22)))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(model.imageMode ? L("停止出图") : L("停止生成"))
+                .accessibilityLabel(model.videoMode ? L("停止出片") : (model.imageMode ? L("停止出图") : L("停止生成")))
                 .keyboardShortcut(.escape, modifiers: [])
             } else {
                 Button {
-                    if model.imageMode { model.sendImagePrompt() } else { model.sendChat() }
+                    if model.videoMode { model.sendVideoPrompt() } else if model.imageMode { model.sendImagePrompt() } else { model.sendChat() }
                 } label: {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 11 * s, weight: .bold))
@@ -3349,7 +3619,7 @@ struct LlamaPanel: View {
                                                   : model.effectiveAccent))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(model.imageMode ? L("出图") : L("发送"))
+                .accessibilityLabel(model.videoMode ? L("出片") : (model.imageMode ? L("出图") : L("发送")))
                 .disabled(trimmedDraftEmpty)
             }
         }
@@ -3783,6 +4053,22 @@ private struct ImageOptionMenu: View {
                     row(m.title, note: L(m.note), selected: model.imageModel == m,
                         key: "imenu-model-\(m.rawValue)") {
                         model.setImageModel(m)
+                    }
+                }
+            case .vratio:
+                ForEach(IslandModel.VideoRatio.allCases, id: \.self) { r in
+                    let px = IslandModel.videoSize(r, model.videoTier)
+                    row(r.rawValue, note: "\(px.width)×\(px.height)",
+                        selected: model.videoRatio == r, key: "vmenu-ratio-\(r.rawValue)") {
+                        model.setVideoRatio(r)
+                    }
+                }
+            case .vsize:
+                ForEach(IslandModel.VideoTier.allCases, id: \.self) { t in
+                    let px = IslandModel.videoSize(model.videoRatio, t)
+                    row(L(t.rawValue), note: "\(px.width)×\(px.height)",
+                        selected: model.videoTier == t, key: "vmenu-size-\(t.rawValue)") {
+                        model.setVideoTier(t)
                     }
                 }
             }

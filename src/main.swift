@@ -21,6 +21,19 @@ if let index = CommandLine.arguments.firstIndex(of: "--preview-chat") {
     exit(0)
 }
 
+if let index = CommandLine.arguments.firstIndex(of: "--preview-workbench") {
+    let output = CommandLine.arguments.count > index + 1
+        ? CommandLine.arguments[index + 1]
+        : "/tmp/island-workbench.png"
+    let mode = CommandLine.arguments.count > index + 2
+        ? CommandLine.arguments[index + 2] : "op"
+    MainActor.assumeIsolated {
+        WorkbenchPreviewMode.run(outputPath: output, mode: mode)
+    }
+    print("workbench preview written to \(output)")
+    exit(0)
+}
+
 if let index = CommandLine.arguments.firstIndex(of: "--progress-seq") {
     let a = CommandLine.arguments
     let dir = a.count > index + 1 ? a[index + 1] : "/tmp/island-seq"

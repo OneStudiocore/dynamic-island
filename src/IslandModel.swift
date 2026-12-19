@@ -103,6 +103,10 @@ enum PanelMetrics {
         /// 代码控制台：三栏布局，主对话在中间，左右各留一条辅助栏
         static let coding: CGFloat = 680
         static let files: CGFloat = 275
+        /// 工作台菜单态：左文件列表 + 右操作按钮 + 添加/隔空投送两行
+        static let workbench: CGFloat = 305
+        /// 工作台操作页：左文件列表 + 右源文件/格式进度/产出
+        static let filesOp: CGFloat = 310
         /// 待办：空/少量时按行数收缩，最多到 8 行（实测一行含间距 33.5）
         static let todoMax: CGFloat = 324
         static let notes: CGFloat = 295
@@ -580,7 +584,7 @@ final class IslandModel: ObservableObject {
     /// Ollama capabilities 里带 vision 的模型名（真实判定，不靠名字猜）
     @Published var visionModels: Set<String> = []
     @Published var visionCapsLoaded = false
-    /// Ollama 回报的真实用量（prompt+eval），用来校准上下文环
+    /// 后端回报的真实输入（prompt）token，用来校准上下文环；输出 token 不计入上下文占用
     @Published var measuredContextTokens: Double = 0
     /// 上一次回复失败，气泡上"重试"可用
     @Published var chatCanRetry = false
@@ -892,6 +896,107 @@ final class IslandModel: ObservableObject {
         return list
     }
 
+    // MARK: 视频生成（本机 MLX）
+    /// 一轮出片：那句话 + 成片路径（或失败原因）
+    struct VideoTurn: Identifiable, Equatable {
+        var id = UUID()
+        var prompt: String
+        var startedAt = Date()
+        var path: String?
+        var failed: String?
+        /// 这一轮用的后端，重试时照抄，别拿现在选的顶替
+        var backend: VideoBackend = .ltx
+        var width: Int = 704
+        var height: Int = 384
+        var frames: Int = 49
+        var fps: Int = 24
+        /// 卡片按自己的画幅站
+        var aspect: CGFloat { height > 0 ? CGFloat(width) / CGFloat(height) : 16.0 / 9.0 }
+        var seconds: Double { fps > 0 ? Double(frames) / Double(fps) : 0 }
+    }
+
+    /// 两个本地后端：一个主质量，一个主速度
+    enum VideoBackend: String, CaseIterable {
+        case ltx = "LTX-2 int4"
+        case fast = "FastMetal 5B"
+
+        var chip: String { rawValue }
+
+        var hint: String {
+            switch self {
+            case .ltx: return "画质最好，一条两三分钟起"
+            case .fast: return "按当前画幅减半，先看运镜对不对"
+            }
+        }
+
+        /// 实际送进模型的画幅（两段采样会把尺寸吸到 64 的整数倍，这里直接给准数）
+        var size: (w: Int, h: Int) {
+            switch self {
+            case .ltx: return (704, 384)
+            case .fast: return (512, 256)
+            }
+        }
+    }
+
+    /// 视频画幅：默认 16:9，能给到 21:9 这种电影比例
+    enum VideoRatio: String, CaseIterable {
+        case r16x9 = "16:9"
+        case r21x9 = "21:9"
+        case r1x1 = "1:1"
+        case r9x16 = "9:16"
+
+        var aspect: Double {
+            switch self {
+            case .r16x9: return 16.0 / 9
+            case .r21x9: return 21.0 / 9
+            case .r1x1: return 1
+            case .r9x16: return 9.0 / 16
+            }
+        }
+    }
+
+    /// 视频档位：只留三档。再往上 24G 的统一内存就要换页了
+    enum VideoTier: String, CaseIterable {
+        case small = "小"
+        case medium = "中"
+        case large = "大"
+
+        /// 长边基准（像素）
+        var longEdge: Double {
+            switch self {
+            case .small: return 512
+            case .medium: return 704
+            case .large: return 896
+            }
+        }
+
+        var note: String {
+            switch self {
+            case .small: return "先看运镜，出得快"
+            case .medium: return "默认，画质和速度都还行"
+            case .large: return "最清楚，机器会热"
+            }
+        }
+    }
+
+    /// 画幅 + 档位 → 真实像素。两段采样只吃 64 的整数倍，所以在这里一次算准，
+    /// 界面显示的和送进模型的必须是同一个数。
+    static func videoSize(_ ratio: VideoRatio, _ tier: VideoTier) -> (width: Int, height: Int) {
+        let long = tier.longEdge
+        var w = long
+        var h = long
+        if ratio.aspect >= 1 { h = long / ratio.aspect } else { w = long * ratio.aspect }
+        // 总面积封顶：1:1 这种会三倍于 16:9，不压一下容易把内存吃穿
+        let cap = 896.0 * 512.0
+        if w * h > cap {
+            let k = (cap / (w * h)).squareRoot()
+            w *= k
+            h *= k
+        }
+        func snap(_ v: Double) -> Int { max(256, Int((v / 64).rounded()) * 64) }
+        return (snap(w), snap(h))
+    }
+
     // MARK: 图片生成（本机 ComfyUI）
     /// 一轮出图：用户那句话 + 成片路径（或失败原因）
     struct ImageTurn: Identifiable, Equatable {
@@ -1056,6 +1161,46 @@ final class IslandModel: ObservableObject {
     @Published var imageProgress: Double = 0
     @Published var imageTurns: [ImageTurn] = []
 
+    // MARK: 视频生成（本机 MLX，权重在外置盘）
+
+    /// 输入框现在是不是在跟「视频模型」说话
+    @Published var videoMode = false
+    @Published var videoBusy = false
+    /// 0…1，来自推理进程吐出来的采样步数
+    @Published var videoProgress: Double = 0
+    @Published var videoTurns: [VideoTurn] = []
+    /// 视频模式下那行小字：正在编码 / 正在采样 / 正在写盘
+    @Published var videoStatus = ""
+
+    /// 用哪个后端：默认 LTX-2 int4（质量好），草稿切 5B
+    @Published var videoBackend: VideoBackend =
+        VideoBackend(rawValue: UserDefaults.standard.string(forKey: "videogen.backend") ?? "") ?? .ltx {
+        didSet { UserDefaults.standard.set(videoBackend.rawValue, forKey: "videogen.backend") }
+    }
+
+    /// 视频画幅与档位：跟图片那两颗胶囊一样，改一次记住一次
+    @Published var videoRatio: VideoRatio =
+        VideoRatio(rawValue: UserDefaults.standard.string(forKey: "videogen.ratio") ?? "") ?? .r16x9 {
+        didSet { UserDefaults.standard.set(videoRatio.rawValue, forKey: "videogen.ratio") }
+    }
+    @Published var videoTier: VideoTier =
+        VideoTier(rawValue: UserDefaults.standard.string(forKey: "videogen.tier") ?? "") ?? .small {
+        didSet { UserDefaults.standard.set(videoTier.rawValue, forKey: "videogen.tier") }
+    }
+
+    /// 当前设置对应的真实像素，界面与请求都从这里取
+    var videoPixelSize: (width: Int, height: Int) {
+        Self.videoSize(videoRatio, videoTier)
+    }
+
+    func setVideoRatio(_ r: VideoRatio) {
+        withAnimation(Self.menuSpring) { videoRatio = r; imageMenu = nil }
+    }
+
+    func setVideoTier(_ t: VideoTier) {
+        withAnimation(Self.menuSpring) { videoTier = t; imageMenu = nil }
+    }
+
     /// 画幅与档位：改了立刻记住，下次打开还是这个
     @Published var imageRatio: ImageRatio =
         ImageRatio(rawValue: UserDefaults.standard.string(forKey: "imggen.ratio") ?? "") ?? .r9x16 {
@@ -1084,7 +1229,7 @@ final class IslandModel: ObservableObject {
     }
 
     /// 三个胶囊共用一个下拉：同一时刻只开一个，点外面就收
-    enum ImageMenu: String { case ratio, tier, detail, model }
+    enum ImageMenu: String { case ratio, tier, detail, model, vratio, vsize }
 
     @Published var imageMenu: ImageMenu? {
         didSet {
@@ -1130,6 +1275,7 @@ final class IslandModel: ObservableObject {
     }
 
     private var imageTask: Task<Void, Never>?
+    private var videoTask: Task<Void, Never>?
 
     // 卡片本地 UI 状态（当前编译环境无 SwiftUI 宏，不能用 @State，统一放 model）
     @Published var cloudShowKey: Set<UUID> = []
@@ -1196,6 +1342,27 @@ final class IslandModel: ObservableObject {
     @Published var stashedFiles: [StashedFile] = []
     @Published var dropTargeted = false
     @Published var airDropTargeted = false
+    /// 零件工作台浮层开关 + 左栏当前选中的暂存文件
+    @Published var partsWorkbenchOpen = false
+    @Published var selectedStashedID: UUID?
+    /// 操作页源文件槽：只有把左列表文件拖进来才赋值，不再点一下就自动带入
+    @Published var opSourceFile: StashedFile? = nil
+    /// 源文件槽是否正被拖放悬停（高亮虚线用）
+    @Published var opSourceTargeted = false
+    /// 内部拖拽开始时记下的源文件 id，落地时不依赖 pasteboard 表示
+    var dragSourceID: UUID?
+
+    // MARK: - 工作台操作页状态（压缩 / 转换）
+    /// 当前进入的操作；nil 表示停留在操作列表
+    @Published var activeOp: WorkbenchOp?
+    @Published var opRunning = false
+    @Published var opPhase = ""
+    /// 真实进度（0...1）；图片/打包类拿不到实时进度时保持 indeterminate
+    @Published var opProgress: Double = 0
+    @Published var opPercent: Int = 0
+    @Published var opETA = ""
+    @Published var opOutput: StashedFile?
+    @Published var opTargetFormat: String?
 
     // 待办事项
     @Published var todos: [TodoItem] = []
@@ -1462,10 +1629,27 @@ final class IslandModel: ObservableObject {
         UserDefaults.standard.set(aiTemperature, forKey: "ai.temperature")
     }
 
-    /// 粗估当前对话占了多少 token：有真实用量就用真实用量，没有就按中英混排折算
+    /// 上下文占用 token：有后端真实输入用量就用真实值；没有就按这一轮真正要发的提示词
+    /// （系统 + 历史）兜底折算，不计正在生成的助手回复。
     var chatContextTokens: Double {
         if measuredContextTokens > 0 { return measuredContextTokens }
-        return ContextMeter.tokens(in: chatTurns.flatMap { [$0.text, $0.thought] })
+        return estimatedPromptTokens()
+    }
+
+    /// 兜底估算：口径对齐真正发给模型的提示词，不把本轮输出算进上下文。
+    private func estimatedPromptTokens() -> Double {
+        var parts = [islandContextSystem()]
+        if let block = screenContextBlock, !block.isEmpty { parts.append(block) }
+        var turns = chatTurns
+        // 生成中的最后一条 assistant 是在飞回复，不算历史上下文
+        if let last = turns.last, last.role == "assistant", chatBusy {
+            turns.removeLast()
+        }
+        for t in turns {
+            parts.append(t.text)
+            if !t.thought.isEmpty { parts.append(t.thought) }
+        }
+        return ContextMeter.tokens(in: parts)
     }
 
     /// 控制台上下文占用：用这一轮真正发出去的提示词（系统提示 + 任务 + 目录树 + 观测结果），
@@ -1652,7 +1836,13 @@ final class IslandModel: ObservableObject {
                 case .chat:
                     h = PanelMetrics.height(PanelMetrics.Content.chat) + CGFloat(chatExtraHeight)
                 case .files:
-                    h = PanelMetrics.height(PanelMetrics.Content.files)      // 340
+                    if partsWorkbenchOpen {
+                        h = activeOp != nil
+                            ? PanelMetrics.height(PanelMetrics.Content.filesOp)
+                            : PanelMetrics.height(PanelMetrics.Content.workbench)
+                    } else {
+                        h = PanelMetrics.height(PanelMetrics.Content.files)
+                    }
                 case .music:
                     h = PanelMetrics.height(PanelMetrics.Content.music)
                 case .todo:
@@ -2951,6 +3141,9 @@ final class IslandModel: ObservableObject {
                     guard let self, let idx = self.chatTurns.indices.last else { return }
                     self.chatTurns[idx].text += delta
                     if self.autoSpeak { StreamingSpeaker.shared.append(delta) }
+                },
+                onMetrics: { [weak self] promptTokens, _ in
+                    self?.measuredContextTokens = Double(promptTokens)
                 })
             return
         }
@@ -2979,8 +3172,8 @@ final class IslandModel: ObservableObject {
                 self.chatTurns[idx].text += delta
                 if self.autoSpeak { StreamingSpeaker.shared.append(delta) }
             },
-            onMetrics: { [weak self] promptTokens, evalTokens in
-                self?.measuredContextTokens = Double(promptTokens + evalTokens)
+            onMetrics: { [weak self] promptTokens, _ in
+                self?.measuredContextTokens = Double(promptTokens)
             },
             onThinking: { [weak self] thought in
                 guard let self, let idx = self.chatTurns.indices.last else { return }
@@ -3669,7 +3862,7 @@ final class IslandModel: ObservableObject {
             showAttachMenu = false
             showReasoningPanel = false
             showQuickPrompts = false
-            if imageMode { codingMode = false }
+            if imageMode { codingMode = false; videoMode = false }
         }
         pinned = true
         if imageMode { followUps.removeAll() }
@@ -3786,6 +3979,114 @@ final class IslandModel: ObservableObject {
 
     func clearImageTurns() {
         imageTurns.removeAll()
+    }
+
+    // MARK: 视频模式
+
+    /// 视频图标点一下：输入框改成跟本机视频模型说话，再点回去。
+    /// 跟图片模式互斥——同一句话不可能既要出图又要出片。
+    func toggleVideoMode() {
+        withAnimation(Self.quick) {
+            videoMode.toggle()
+            imageMenu = nil
+            showModelPicker = false
+            showAttachMenu = false
+            showReasoningPanel = false
+            showQuickPrompts = false
+            if videoMode {
+                imageMode = false
+                codingMode = false
+            }
+        }
+        pinned = true
+        if videoMode { followUps.removeAll() }
+    }
+
+    func sendVideoPrompt() {
+        let text = chatDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !videoBusy else { return }
+
+        chatDraft = ""
+        pinned = true
+        videoProgress = 0
+        videoBusy = true
+        videoStatus = "准备模型"
+
+        let index = videoTurns.count
+        let backend = videoBackend
+        let px = videoPixelSize
+        videoTurns.append(VideoTurn(prompt: text,
+                                    backend: backend,
+                                    width: px.width,
+                                    height: px.height,
+                                    frames: 33))
+
+        videoTask?.cancel()
+        videoTask = Task { [weak self] in
+            let job = VideoGenService.Job(prompt: text,
+                                          width: px.width,
+                                          height: px.height,
+                                          frames: 33,
+                                          fps: 24,
+                                          backend: backend)
+            do {
+                let url = try await VideoGenService.shared.generate(job) { p in
+                    Task { @MainActor in
+                        self?.videoProgress = p
+                        if p < 0.05 { self?.videoStatus = "加载权重" }
+                        else if p < 0.9 { self?.videoStatus = "采样中" }
+                        else if p < 0.99 { self?.videoStatus = "解码" }
+                        else { self?.videoStatus = "写盘" }
+                    }
+                }
+                await MainActor.run {
+                    guard let self else { return }
+                    if index < self.videoTurns.count {
+                        self.videoTurns[index].path = url.path
+                    }
+                    self.videoProgress = 1
+                    self.videoBusy = false
+                    self.videoStatus = ""
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.videoBusy = false
+                    self.videoProgress = 0
+                    self.videoStatus = ""
+                    let msg = (error as? LocalizedError)?.errorDescription ?? "出片失败"
+                    if index < self.videoTurns.count {
+                        self.videoTurns[index].failed = msg
+                    }
+                }
+            }
+        }
+    }
+
+    func stopVideoGen() {
+        VideoGenService.shared.stop()
+        videoTask?.cancel()
+        videoTask = nil
+        videoBusy = false
+        videoProgress = 0
+        videoStatus = ""
+        if let last = videoTurns.last, last.path == nil {
+            videoTurns.removeLast()
+        }
+    }
+
+    func retryVideoGen(_ turn: VideoTurn) {
+        guard !videoBusy else { return }
+        if let i = videoTurns.firstIndex(where: { $0.id == turn.id }) {
+            videoTurns.remove(at: i)
+        }
+        chatDraft = turn.prompt
+        videoBackend = turn.backend
+        sendVideoPrompt()
+    }
+
+    var lastVideoPath: String? {
+        videoTurns.last(where: { $0.path != nil })?.path
     }
 
     /// 重试上一次失败的请求
@@ -4185,6 +4486,30 @@ final class IslandModel: ObservableObject {
         guard let idx = chatSessions.firstIndex(where: { $0.id == id }) else { return }
         chatSessions[idx].archived.toggle()
         chatSessions[idx].updatedAt = Date()
+        saveChatNow()
+    }
+
+    /// 彻底删除一段对话（不可恢复）。删的是当前会话就切到下一段；没有就清空界面。
+    func deleteChat(_ id: UUID) {
+        guard !chatBusy else { return }
+        syncCurrentSession()
+        guard let idx = chatSessions.firstIndex(where: { $0.id == id }) else { return }
+        chatSessions.remove(at: idx)
+        if id == currentChatID {
+            chatTask?.cancel()
+            chatTurnDown()
+            if let next = chatSessions.first(where: { !$0.archived }) ?? chatSessions.first {
+                chatTurns = sanitizedTurns(next.turns)
+                currentChatID = next.id
+            } else {
+                chatTurns.removeAll()
+                currentChatID = nil
+            }
+            chatShowsTrajectory = false
+            lastFailed = nil
+            chatCanRetry = false
+            measuredContextTokens = 0
+        }
         saveChatNow()
     }
 
@@ -4793,15 +5118,401 @@ final class IslandModel: ObservableObject {
     func removeStashed(_ file: StashedFile) {
         StashStore.shared.removeFile(file)
         stashedFiles = StashStore.shared.files
+        if opSourceFile?.id == file.id { opSourceFile = nil }
+        if selectedStashedID == file.id { selectedStashedID = nil }
+        if dragSourceID == file.id { dragSourceID = nil }
     }
 
     func clearStashed() {
         StashStore.shared.clearFiles()
         stashedFiles = []
+        opSourceFile = nil
+        selectedStashedID = nil
+        dragSourceID = nil
     }
 
     func revealStashFolder() {
         NSWorkspace.shared.activateFileViewerSelecting([StashStore.shared.directory])
+    }
+
+    // MARK: - 零件工作台
+
+    /// 暂存文件的类别：工作台按类别自动选压缩 / 转换 / 问 AI 路线
+    enum StashFileKind {
+        case image, video, audio, archive, other
+    }
+
+    /// 工作台左栏当前选中的文件；没选就取第一条
+    var selectedStashedFile: StashedFile? {
+        if let id = selectedStashedID, let f = stashedFiles.first(where: { $0.id == id }) { return f }
+        return stashedFiles.first
+    }
+
+    private static let imageExts: Set<String> =
+        ["png", "jpg", "jpeg", "heic", "heif", "gif", "webp", "bmp", "tiff", "tif", "svg"]
+    private static let videoExts: Set<String> =
+        ["mp4", "mov", "m4v", "avi", "mkv", "webm", "flv", "wmv", "mpeg", "mpg", "3gp"]
+    private static let audioExts: Set<String> =
+        ["mp3", "wav", "aac", "m4a", "flac", "ogg", "wma", "opus", "aiff", "ape"]
+    private static let archiveExts: Set<String> =
+        ["zip", "rar", "7z", "tar", "gz", "bz2", "xz"]
+
+    static func classify(_ url: URL) -> StashFileKind {
+        let e = url.pathExtension.lowercased()
+        if imageExts.contains(e) { return .image }
+        if videoExts.contains(e) { return .video }
+        if audioExts.contains(e) { return .audio }
+        if archiveExts.contains(e) { return .archive }
+        return .other
+    }
+
+    static func kindLabel(_ kind: StashFileKind) -> String {
+        switch kind {
+        case .image: return L("图片")
+        case .video: return L("视频")
+        case .audio: return L("音频")
+        case .archive: return L("压缩包")
+        case .other: return L("文件")
+        }
+    }
+
+    /// 找可用的 ffmpeg：优先外置盘自带的静态包，其次常见安装路径
+    private static var ffmpegURL: URL? {
+        let candidates: [String] = [
+            Bundle.main.resourcePath.map { $0 + "/ffmpeg" },
+            "/Volumes/macos/DynamicIsland/bin/ffmpeg",
+            "/opt/homebrew/bin/ffmpeg",
+            "/usr/local/bin/ffmpeg",
+        ].compactMap { $0 }
+        for c in candidates where FileManager.default.isExecutableFile(atPath: c) {
+            return URL(fileURLWithPath: c)
+        }
+        return nil
+    }
+
+    /// 问 AI：图片进多模态附件，可读文本塞进输入草稿，再切到对话页
+    func askAIAboutStashed(_ file: StashedFile) {
+        if Self.classify(file.url) == .image {
+            guard let dataURL = ChatImage.dataURL(fromFile: file.url) else {
+                showTransient(.notice("这张图读不出来"), duration: 1.4)
+                return
+            }
+            appendPendingImage(dataURL)
+        } else if let content = try? String(contentsOf: file.url, encoding: .utf8) {
+            let body = String(content.prefix(4000))
+            let snippet = "〔文件 \(file.name)〕\n" + body
+            chatDraft = chatDraft.isEmpty ? snippet : chatDraft + "\n" + snippet
+        } else {
+            showTransient(.notice("这种类型暂时没法发给 AI"), duration: 1.4)
+            return
+        }
+        partsWorkbenchOpen = false
+        panel = .chat
+    }
+
+    // MARK: - 操作页（压缩 / 转换）
+
+    /// 工作台可进入的两种操作
+    enum WorkbenchOp: Equatable { case compress, convert }
+
+    /// 进入某个操作页：清掉上一次的进度、产出和所选格式
+    func openOp(_ op: WorkbenchOp) {
+        activeOp = op
+        opRunning = false
+        opPhase = ""
+        opProgress = 0
+        opPercent = 0
+        opETA = ""
+        opOutput = nil
+        opTargetFormat = nil
+        // 进入操作页时源文件槽留空，必须从左列表拖文件进来
+        opSourceFile = nil
+        opSourceTargeted = false
+    }
+
+    /// 退出操作页，回到操作列表
+    func closeOp() {
+        activeOp = nil
+        opRunning = false
+        opOutput = nil
+        opETA = ""
+        opSourceFile = nil
+        opSourceTargeted = false
+        dragSourceID = nil
+    }
+
+    /// 把拖进源文件槽的文件记为当前操作文件；命中暂存项则复用，否则包一个临时项
+    /// 内部拖拽落地时回发源文件 URL（不依赖 pasteboard）
+    func dragSourceURL() -> URL? {
+        guard let id = dragSourceID else { return nil }
+        return stashedFiles.first(where: { $0.id == id })?.url
+    }
+
+    func acceptOpSource(url: URL) {
+        if let existing = stashedFiles.first(where: { $0.url == url || $0.path == url.path }) {
+            opSourceFile = existing
+        } else if FileManager.default.fileExists(atPath: url.path) {
+            opSourceFile = StashedFile(path: url.path, addedAt: Date())
+        }
+        opSourceTargeted = false
+        dragSourceID = nil
+    }
+
+    /// 当前类别支持的目标格式（格式选择 chips 用）
+    func targetFormats(for kind: StashFileKind) -> [String] {
+        switch kind {
+        case .image: return ["PNG", "JPG"]
+        case .video: return ["MP4"]
+        case .audio: return ["MP3", "AAC"]
+        case .archive, .other: return []
+        }
+    }
+
+    private static func defaultFormat(for kind: StashFileKind) -> String {
+        switch kind {
+        case .image: return "PNG"
+        case .video: return "MP4"
+        case .audio: return "MP3"
+        case .archive, .other: return ""
+        }
+    }
+
+    /// 启动当前操作；源文件取已拖进槽里的文件
+    func startOp() {
+        guard let op = activeOp, let file = opSourceFile else { return }
+        opRunning = true
+        opOutput = nil
+        opProgress = 0
+        opPercent = 0
+        opETA = ""
+        opPhase = L("正在准备…")
+        switch op {
+        case .compress: runCompress(file)
+        case .convert:  runConvert(file)
+        }
+    }
+
+    /// 压缩成 ZIP：在源文件同目录打同名 .zip，后台执行
+    private func runCompress(_ file: StashedFile) {
+        let parent = file.url.deletingLastPathComponent()
+        let out = parent.appendingPathComponent(
+            file.url.deletingPathExtension().lastPathComponent + ".zip")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+            proc.arguments = ["-c", "-k", "--sequesterRsrc", file.path, out.path]
+            let ok = self.runProc(proc)
+            DispatchQueue.main.async {
+                self.finishOp(ok: ok, out: out,
+                              okMsg: "已压缩：\(out.lastPathComponent)",
+                              failMsg: "压缩失败")
+            }
+        }
+    }
+
+    /// 格式转换：图片走 sips，视频/音频走 ffmpeg；目标格式取 opTargetFormat
+    private func runConvert(_ file: StashedFile) {
+        let kind = Self.classify(file.url)
+        let parent = file.url.deletingLastPathComponent()
+        let base = file.url.deletingPathExtension().lastPathComponent
+        let format = opTargetFormat ?? Self.defaultFormat(for: kind)
+
+        switch kind {
+        case .image:
+            let ext = format.uppercased() == "JPG" ? "jpg" : "png"
+            let sipsFmt = ext == "jpg" ? "jpeg" : "png"
+            let out = parent.appendingPathComponent(base + "-converted.\(ext)")
+            DispatchQueue.global(qos: .userInitiated).async {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/sips")
+                p.arguments = ["-s", "format", sipsFmt, file.path, "--out", out.path]
+                let ok = self.runProc(p)
+                DispatchQueue.main.async {
+                    self.finishOp(ok: ok, out: out,
+                                  okMsg: "已转成 \(ext.uppercased())：\(out.lastPathComponent)",
+                                  failMsg: "图片转换失败")
+                }
+            }
+        case .video:
+            guard let ffmpeg = Self.ffmpegURL else {
+                DispatchQueue.main.async {
+                    self.opRunning = false
+                    self.opPhase = L("没找到 ffmpeg，无法转换视频")
+                    self.showTransient(.notice(self.opPhase), duration: 1.4)
+                }
+                return
+            }
+            let out = parent.appendingPathComponent(base + "-converted.mp4")
+            runFFmpeg(ffmpeg, file: file, out: out,
+                      extraArgs: ["-c:v", "h264_videotoolbox", "-b:v", "2M",
+                                  "-c:a", "aac"],
+                      phase: L("正在编码视频…"))
+        case .audio:
+            guard let ffmpeg = Self.ffmpegURL else {
+                DispatchQueue.main.async {
+                    self.opRunning = false
+                    self.opPhase = L("没找到 ffmpeg，无法转换音频")
+                    self.showTransient(.notice(self.opPhase), duration: 1.4)
+                }
+                return
+            }
+            if format.uppercased() == "AAC" {
+                let out = parent.appendingPathComponent(base + "-converted.m4a")
+                runFFmpeg(ffmpeg, file: file, out: out,
+                          extraArgs: ["-c:a", "aac", "-b:a", "192k"],
+                          phase: L("正在编码音频…"))
+            } else {
+                let out = parent.appendingPathComponent(base + "-converted.mp3")
+                runFFmpeg(ffmpeg, file: file, out: out,
+                          extraArgs: ["-c:a", "libmp3lame", "-q:a", "2"],
+                          phase: L("正在编码音频…"))
+            }
+        case .archive, .other:
+            DispatchQueue.main.async {
+                self.opRunning = false
+                self.opPhase = L("这种类型暂不支持转换")
+                self.showTransient(.notice(self.opPhase), duration: 1.4)
+            }
+        }
+    }
+
+    /// ffmpeg 编码：用 `-progress pipe:1` 读 out_time，配合探到的时长算真实进度和剩余
+    private func runFFmpeg(_ ffmpeg: URL, file: StashedFile, out: URL,
+                           extraArgs: [String], phase: String) {
+        let duration = Self.probeDuration(ffmpeg, file: file)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let p = Process()
+            p.executableURL = ffmpeg
+            var args: [String] = ["-y", "-i", file.path]
+            args += extraArgs
+            args += ["-progress", "pipe:1", out.path]
+            p.arguments = args
+
+            let outPipe = Pipe()
+            p.standardOutput = outPipe
+            p.standardError = nil
+
+            let startSec = Date().timeIntervalSince1970
+            do {
+                try p.run()
+            } catch {
+                DispatchQueue.main.async {
+                    self.finishOp(ok: false, out: out, okMsg: "", failMsg: "启动编码器失败")
+                }
+                return
+            }
+
+            let reader = outPipe.fileHandleForReading
+            var lastTime: Double = 0
+            while true {
+                let data = reader.availableData
+                if data.isEmpty { break }
+                if let s = String(data: data, encoding: .utf8) {
+                    for component in s.split(separator: "\n") {
+                        let kv = component.split(separator: "=", maxSplits: 1)
+                        guard kv.count == 2 else { continue }
+                        if kv[0] == "out_time" {
+                            lastTime = Self.parseTimestamp(String(kv[1]))
+                            self.updateProgress(duration: duration,
+                                                outTime: lastTime,
+                                                startSec: startSec)
+                        }
+                    }
+                }
+            }
+            p.waitUntilExit()
+            let ok = p.terminationStatus == 0
+            DispatchQueue.main.async {
+                self.finishOp(ok: ok, out: out,
+                              okMsg: "已产出：\(out.lastPathComponent)",
+                              failMsg: "编码失败")
+            }
+        }
+    }
+
+    private func runProc(_ proc: Process) -> Bool {
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
+
+    private static func parseTimestamp(_ hhmmss: String) -> Double {
+        let parts = hhmmss.split(separator: ":")
+        guard parts.count == 3 else { return 0 }
+        guard let h = Double(parts[0]), let m = Double(parts[1]),
+              let s = Double(parts[2].prefix(5)) else { return 0 }
+        return h * 3600 + m * 60 + s
+    }
+
+    /// 用 ffmpeg -i 探源文件时长（秒）；探不到返回 0，进度就走 indeterminate
+    private static func probeDuration(_ ffmpeg: URL, file: StashedFile) -> Double {
+        let p = Process()
+        p.executableURL = ffmpeg
+        p.arguments = ["-i", file.path]
+        let errPipe = Pipe()
+        p.standardError = errPipe
+        p.standardOutput = Pipe()
+        try? p.run()
+        p.waitUntilExit()
+        let data = errPipe.fileHandleForReading.readDataToEndOfFile()
+        guard let text = String(data: data, encoding: .utf8),
+              let range = text.range(of: "Duration: ") else { return 0 }
+        let tail = text[range.upperBound...].prefix(12)
+        return parseTimestamp(String(tail))
+    }
+
+    private func updateProgress(duration: Double, outTime: Double, startSec: Double) {
+        guard duration > 0 else { return }
+        let pct = min(1.0, outTime / duration)
+        let elapsedSec = Date().timeIntervalSince1970 - startSec
+        let eta: String
+        if elapsedSec > 1 && pct > 0.02 {
+            let remaining = (duration - outTime) / max(elapsedSec, 0.001)
+            eta = Self.formatETA(remaining)
+        } else {
+            eta = ""
+        }
+        DispatchQueue.main.async {
+            self.opProgress = pct
+            self.opPercent = Int((pct * 100).rounded())
+            self.opETA = eta
+        }
+    }
+
+    private static func formatETA(_ seconds: Double) -> String {
+        guard seconds > 1 else { return "" }
+        let total = Int(seconds.rounded())
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
+    private func finishOp(ok: Bool, out: URL, okMsg: String, failMsg: String) {
+        opRunning = false
+        opPhase = L("已完成")
+        if ok {
+            opProgress = 1
+            opPercent = 100
+            opETA = ""
+            let entry = StashedFile(path: out.path, addedAt: Date())
+            opOutput = entry
+            // 产出文件一并进暂存列表，方便再次操作或隔空投送
+            if !stashedFiles.contains(where: { $0.path == out.path }) {
+                StashStore.shared.stash([out])
+                stashedFiles = StashStore.shared.files
+            }
+            // 成品直接落在产出槽里，不再弹「已完成」把整块内容替掉、造成收缩一下
+        } else {
+            opPhase = failMsg
+            showTransient(.notice(failMsg), duration: 1.6)
+        }
+    }
+
+    /// 在访达里定位到某个暂存文件
+    func revealStashedFile(_ file: StashedFile) {
+        NSWorkspace.shared.activateFileViewerSelecting([file.url])
     }
 
     /// 隔空投送：优先投已暂存文件；没有则先选文件再投

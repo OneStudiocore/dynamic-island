@@ -484,6 +484,41 @@ enum ChatPreviewMode {
     }
 }
 
+/// 自检：工作台单图（`--preview-workbench <png> [op|grid]`）
+enum WorkbenchPreviewMode {
+    @MainActor
+    static func run(outputPath: String, mode: String) {
+        let model = IslandModel()
+        model.screenScale = 1.0
+        model.windowSize = CGSize(width: 760, height: 480)
+        model.pinned = true
+        model.panel = .files
+        model.partsWorkbenchOpen = true
+
+        let dir = "/Users/niuniu/Library/Mobile Documents/.Trash/录屏"
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
+        model.stashedFiles = names.prefix(12).map { StashedFile(path: dir + "/" + $0, addedAt: Date()) }
+        if let first = model.stashedFiles.first { model.selectedStashedID = first.id }
+
+        if mode != "grid" {
+            model.activeOp = .convert
+            model.opRunning = true
+            model.opPhase = L("正在编码视频…")
+            model.opProgress = 0.5
+            model.opPercent = 50
+            model.opETA = "00:03"
+            model.opTargetFormat = "JPG"
+            if mode != "drop" { model.opSourceFile = model.stashedFiles.first }
+        }
+
+        let image = SnapshotMode.render(model)
+        guard let tiff = image.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let pngData = rep.representation(using: .png, properties: [:]) else { return }
+        try? pngData.write(to: URL(fileURLWithPath: outputPath))
+    }
+}
+
 enum SampleArtwork {
     static func make() -> NSImage {
         let size = CGSize(width: 300, height: 300)

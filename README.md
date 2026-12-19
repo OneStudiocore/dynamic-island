@@ -1,14 +1,28 @@
 # 灵动岛 · Dynamic Island for Mac
 
-[![Build](https://github.com/OneStudiocore/dynamic-island/actions/workflows/build.yml/badge.svg)](https://github.com/OneStudiocore/dynamic-island/actions/workflows/build.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](LICENSE) [![macOS 26+](https://img.shields.io/badge/macOS-26%2B-black.svg)](#安装)
+[![Build](https://github.com/OneStudiocore/dynamic-island/actions/workflows/build.yml/badge.svg)](https://github.com/OneStudiocore/dynamic-island/actions/workflows/build.yml) [![Release](https://img.shields.io/github/v/release/OneStudiocore/dynamic-island?label=release&color=black)](https://github.com/OneStudiocore/dynamic-island/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](LICENSE) [![macOS 26+](https://img.shields.io/badge/macOS-26%2B-black.svg)](#安装)
 
-macOS 顶部那颗胶囊：鼠标靠近就张开，里面装着天气、番茄钟、应用启动台、文件暂存、音乐、剪贴板、待办、笔记，还有一个能直连本机 Ollama 和 13 家云端大模型的 AI 面板——包括用本机 ComfyUI 出图和改图。
+macOS 顶部那颗胶囊：鼠标靠近就张开，里面装着天气、番茄钟、应用启动台、文件暂存、音乐、剪贴板、待办、笔记，还有一个能直连本机 Ollama 和 13 家云端大模型的 AI 面板——包括用本机 ComfyUI 出图和改图。暂存文件还能直接进零件工作台压成 ZIP、转成 MP4 / MP3 / AAC / PNG / JPG；第一次配置时，向导会按本机内存推荐能跑的模型，小内存机器直接给云端出路。
 
 原生 AppKit + SwiftUI，没有 Xcode 工程，`swiftc` 直接编成 `.app`。玻璃用 macOS 26 官方的 `glassEffect(_:in:)`，不是画出来的假模糊。
 
 ![总览](assets/readme/overview.png)
 
 ![交互演示](assets/readme/demo.gif)
+
+### 零件工作台
+
+选中暂存文件即可压缩成 ZIP，或进入转换页把文件拖进源槽、选目标格式、看真实转码进度，完成后在产出槽取文件；也能直接隔空投送。
+
+| 文件与操作 | 转换进度 |
+|---|---|
+| ![工作台：压缩 / 转换 / 隔空投送](assets/readme/workbench.png) | ![格式转换与进度](assets/readme/workbench-convert.png) |
+
+### 开箱按内存选模型
+
+![向导按内存推荐模型](assets/readme/models.png)
+
+向导自动识别物理内存并按档位推荐 4B / 8B / 12B 模型；低于 8 GB 时不引导下载跑不动的本地模型，而是提示 AI 能力不可用，并给出配置云端 Key 的入口。
 
 ## 安装
 
@@ -45,6 +59,7 @@ brew install --cask ./Casks/dynamicisland.rb   # 本地 cask 文件
 | 主页 | 实时天气与逐小时预报、番茄钟、快速笔记、CPU/内存/磁盘、常用 App 快捷启动 |
 | 启动台 | 扫全盘已装 App，中文名、实时搜索、整行吸附不错位 |
 | 文件暂存 | 真拖拽（`NSDraggingDestination`），逐行拖出、点击定位、落盘保存 |
+| 零件工作台 | 暂存文件压缩 ZIP，图片 / 视频 / 音频格式转换（PNG·JPG·MP4·MP3·AAC），源槽拖入、真实进度、产出槽与隔空投送 |
 | 音乐 | Apple Music / QuickTime：真实封面、曲名、作者、播放控制与可用进度；不支持的服务保持空态 |
 | 计时 | 1/5/10/25 分钟环形进度，收起态常驻倒计时胶囊，到点响铃 |
 | 剪贴板 | 复制即记录、去重、可配保留条数、点条目回填 |
@@ -62,6 +77,7 @@ brew install --cask ./Casks/dynamicisland.rb   # 本地 cask 文件
 ### AI：本机优先，云端可选
 
 - **本机**：直连 Ollama（默认 `http://127.0.0.1:11434`），自动列出已装模型、实时探活，往返耗时显示在状态灯旁。
+- **按内存推荐**：开箱向导读取物理内存，按档位推荐 4B / 8B / 12B 模型并标注推荐项；低于 8 GB 直接显示「AI 能力不可用」，可一键跳去配置云端模型，不硬塞下载。
 - **云端**：13 家厂商统一成一套「模型 → 端点 → 密钥」配置，界面里是原生下拉，不用手填 JSON。
 - **出图**：接本机 ComfyUI（默认 `127.0.0.1:8188`），三种模型随时切：
 
@@ -95,22 +111,22 @@ cd dynamic-island
 open 灵动岛.app
 ```
 
-只需要 Command Line Tools，不需要 Xcode.app。打 DMG：`./Tools/make-dmg.sh 1.5.0`，会打印 sha256；有证书时带上 `SIGN_IDENTITY` / `NOTARY_PROFILE` 走签名与公证。
+只需要 Command Line Tools，不需要 Xcode.app。打 DMG：`./Tools/make-dmg.sh 1.5.2`，会打印 sha256；有证书时带上 `SIGN_IDENTITY` / `NOTARY_PROFILE` 走签名与公证。
 
 CI 在 macOS 26 上跑同一套测试再出包；打 `v*` tag 会自动发 Release（`.github/workflows/release.yml`）。
 
 ## 目录
 
-仓库共 **203 个受版本控制的文件**，其中 **104 个 Swift 源文件 + 1 个测试文件，约 4.49 万行**。
+仓库共 **208 个受版本控制的文件**，其中 **106 个 Swift 源文件 + 1 个测试文件，约 4.64 万行**。
 
 ```
-src/                 104 个 Swift：AppKit 宿主 + SwiftUI 面板 + 服务层
-  src/Services/       42 个服务（AI、出图、下载、语音、MCP、记忆、审批…）
+src/                 106 个 Swift：AppKit 宿主 + SwiftUI 面板 + 服务层
+  src/Services/       44 个服务（AI、出图、下载、语音、MCP、记忆、审批、本地能力分档…）
   src/Core/           10 个纯逻辑（路径守卫、审批文案、SSE、版本比较…）
   src/Pet/            8 个（桌宠渲染与交互）
   src/Welcome/        8 个（开箱向导、安装流程卡片）
 Tests/                1 个 Swift 文件，逻辑测试入口（swiftc 直接编，不依赖 XCTest）
-assets/               70 个：图标、品牌标识、壁纸、README 截图与动图
+assets/               73 个：图标、品牌标识、壁纸、README 截图与动图
 docs/                 5 篇：使用指南、FAQ、隐私、扩展 API、第三方声明
 Tools/                6 个脚本：测试、打 DMG、生成图标、桌宠与天气渲染
 Casks/                1 个 Homebrew cask
@@ -135,6 +151,6 @@ MIT，见 [LICENSE](LICENSE)。品牌图标归各厂商所有，仅用于界面�
 
 ## English
 
-A native macOS Dynamic Island: hover to expand, with weather, Pomodoro, app launcher, file shelf, music, clipboard, todos, notes, and an AI panel that talks to local Ollama, 13 cloud providers, and a local ComfyUI for image generation and editing (FLUX 3 Klein / Qwen 2.1 Turbo / Mage-Flow Turbo).
+A native macOS Dynamic Island: hover to expand, with weather, Pomodoro, app launcher, file shelf, music, clipboard, todos, notes, and an AI panel that talks to local Ollama, 13 cloud providers, and a local ComfyUI for image generation and editing (FLUX 3 Klein / Qwen 2.1 Turbo / Mage-Flow Turbo). A built-in parts workbench zips stashed files and converts images, video and audio (PNG/JPG/MP4/MP3/AAC), while the setup assistant recommends Ollama models based on installed RAM and routes low-memory Macs to cloud providers instead.
 
 Built with AppKit + SwiftUI and macOS 26's native `glassEffect` — no Electron, no Xcode project, no background daemon. Updates are fully automatic: a multi-route, multi-threaded downloader picks whichever mirror actually delivers bytes, verifies size + sha256 + the disk image itself, then swaps and relaunches the app. Requires macOS 26+. MIT licensed.

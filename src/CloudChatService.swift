@@ -145,7 +145,12 @@ enum CloudChatService {
             struct Delta: Decodable { let content: String? }
             let delta: Delta?
         }
+        struct Usage: Decodable {
+            let prompt_tokens: Int?
+            let completion_tokens: Int?
+        }
         let choices: [Choice]
+        let usage: Usage?
     }
 
     private struct ImageURL: Encodable { let url: String }
@@ -178,12 +183,17 @@ enum CloudChatService {
         }
     }
 
+    private struct StreamOptions: Encodable {
+        let include_usage: Bool
+    }
+
     private struct Body: Encodable {
         let model: String
         let messages: [Msg]
         let stream: Bool
         let temperature: Double
         var max_tokens: Int?
+        var stream_options: StreamOptions?
     }
 
     private struct FullResponse: Decodable {
@@ -220,7 +230,8 @@ enum CloudChatService {
         provider: CloudProvider,
         messages: [ChatMessage],
         temperature: Double,
-        onDelta: @escaping @MainActor (String) -> Void
+        onDelta: @escaping @MainActor (String) -> Void,
+        onMetrics: (@MainActor (Int, Int) -> Void)? = nil
     ) async throws {
         guard !provider.apiKey.isEmpty else { throw CloudError.noKey }
         guard let url = URL(string: root(provider.baseURL) + "/chat/completions") else {
@@ -237,7 +248,8 @@ enum CloudChatService {
                  messages: messages.map { Msg(role: $0.role, content: $0.text, images: $0.images) },
                  stream: true,
                  temperature: temperature,
-                 max_tokens: nil)
+                 max_tokens: nil,
+                 stream_options: StreamOptions(include_usage: true))
         )
 
         let (bytes, resp) = try await URLSession.shared.bytes(for: req)
@@ -254,6 +266,12 @@ enum CloudChatService {
             case .json(let payload):
                 if let content = SSE.delta(inJSON: payload) {
                     await onDelta(content)
+                }
+                // 末块携带 usage：回报真实输入/输出 token（输入用于上下文环）
+                if let data = payload.data(using: .utf8),
+                   let chunk = try? JSONDecoder().decode(ChunkResponse.self, from: data),
+                   let usage = chunk.usage, let prompt = usage.prompt_tokens {
+                    await onMetrics?(prompt, usage.completion_tokens ?? 0)
                 }
             }
         }

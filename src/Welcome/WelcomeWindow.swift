@@ -98,6 +98,9 @@ struct WelcomeView: View {
             } else if model.stage == .guide {
                 // 与哈喽界面同一层磨砂：同一套离屏模糊快照、同一档进度，不再另做一层“浅灰画布”
                 DeskBackdrop(progress: 1.0)
+                // 再统一压一层暗纱：亮壁纸/窗口虚化后不会在白卡外圈晕出一圈白光
+                Color.black.opacity(0.22)
+                    .ignoresSafeArea()
                 card
                     .transition(.opacity.combined(with: .scale(scale: 0.985)))
             } else {
@@ -472,26 +475,133 @@ struct WelcomeView: View {
 
     // MARK: - 6 本地模型
 
+    /// 本机内存能力档：低内存直接提示不可用，其余按档位推荐模型
+    private let capability = LocalAICapability.current
+
     private var pageModel: some View {
         pageShell(L("AI 用哪个模型")) {
-            VStack(spacing: 14) {
-                ollamaCard
+            if capability.localSupported {
+                VStack(spacing: 11) {
+                    memoryBanner
+                    ollamaCard
 
-                if installer.phase == .missing || isFailed {
-                    modelHint
-                } else if !isBusy {
-                    if !downloadable.isEmpty { catalogRow }
-                    modelList
+                    if installer.phase == .missing || isFailed {
+                        modelHint
+                    } else if !isBusy {
+                        if !downloadable.isEmpty { catalogRow }
+                        modelList
+                    }
                 }
+            } else {
+                unsupportedAICard
             }
         }
         .onAppear {
+            // 内存不够时不再引导安装 Ollama，避免下了也跑不动
+            guard capability.localSupported else { return }
             installer.check()
             island.refreshLlamaModels()
         }
         .onChange(of: pull.finished) { _, done in
             if done { island.refreshLlamaModels() }
         }
+    }
+
+    /// 内存检测 + 推荐档位条
+    private var memoryBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "memorychip")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundColor(WP.blue)
+                .frame(width: 30)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(String(format: L("检测到本机内存 %d GB"), capability.memoryGB))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(WP.title)
+                Text(L(capability.adviceKey))
+                    .font(.system(size: 11.5))
+                    .foregroundColor(WP.body)
+                    .lineLimit(2)
+            }
+
+            Spacer(minLength: 8)
+
+            if let best = capability.bestModelName(from: ModelPullService.catalog) {
+                Text(L("推荐") + " " + best)
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundColor(WP.blue)
+                    .lineLimit(1)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(Capsule().fill(WP.blue.opacity(0.10)))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(width: 560)
+        .background(Squircle(radius: 14).fill(WP.tile))
+        .overlay(Squircle(radius: 14).stroke(WP.hairline, lineWidth: 0.8))
+        .clipShape(Squircle(radius: 14))
+    }
+
+    /// 低内存：本地 AI 不可用，给出云端出路，不硬拦整个向导
+    private var unsupportedAICard: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                Squircle(radius: 18)
+                    .fill(Color(red: 0.95, green: 0.62, blue: 0.12).opacity(0.12))
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 30, weight: .medium))
+                    .foregroundColor(Color(red: 0.92, green: 0.55, blue: 0.10))
+            }
+            .frame(width: 64, height: 64)
+
+            Text(L("AI 能力不可用"))
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundColor(WP.title)
+
+            Text(String(format: L("这台设备只有 %d GB 内存，跑不了本地大模型（至少需要 8 GB）。基础功能可以继续使用；也可以配置云端模型来使用 AI。"), capability.memoryGB))
+                .font(.system(size: 13))
+                .foregroundColor(WP.body)
+                .multilineTextAlignment(.center)
+                .lineSpacing(3)
+                .frame(width: 460)
+
+            HStack(spacing: 10) {
+                Button {
+                    withAnimation(ease(0.22)) { model.page = 8 }
+                } label: {
+                    Text(L("去配置云端模型"))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 22)
+                        .frame(height: 36)
+                        .background(Capsule().fill(WP.blue))
+                }
+                .buttonStyle(SpringGlassStyle())
+                .focusable(false)
+
+                Button {
+                    advancePast()
+                } label: {
+                    Text(L("稍后再说"))
+                        .font(.system(size: 13))
+                        .foregroundColor(WP.body)
+                        .padding(.horizontal, 22)
+                        .frame(height: 36)
+                        .background(Squircle(radius: 10).fill(WP.well))
+                }
+                .buttonStyle(SpringGlassStyle())
+                .focusable(false)
+            }
+            .padding(.top, 4)
+        }
+        .frame(width: 560)
+        .padding(.vertical, 30)
+        .background(Squircle(radius: 18).fill(WP.tile))
+        .overlay(Squircle(radius: 18).stroke(WP.hairline, lineWidth: 0.8))
+        .clipShape(Squircle(radius: 18))
     }
 
     @ObservedObject private var installer = OllamaInstaller.shared
@@ -691,44 +801,74 @@ struct WelcomeView: View {
     }
 
     private var catalogRow: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 5) {
             Text(L("可以现在就下载"))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundColor(WP.tertiary)
-            HStack(spacing: 8) {
-                ForEach(downloadable, id: \.name) { item in
-                    Button { pull.pull(item.name) } label: {
-                        HStack(spacing: 6) {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(item.name)
-                                    .font(.system(size: 13, weight: .medium, design: .monospaced))
-                                    .foregroundColor(WP.title)
-                                Text(item.size)
-                                    .font(.system(size: 11.5))
-                                    .foregroundColor(WP.tertiary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    ForEach(orderedCatalog) { item in
+                        let isBest = item.name == capability.bestModelName(from: ModelPullService.catalog)
+                        Button { pull.pull(item.name) } label: {
+                            HStack(spacing: 6) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    HStack(spacing: 5) {
+                                        Text(item.name)
+                                            .font(.system(size: 12.5, weight: .medium, design: .monospaced))
+                                            .foregroundColor(WP.title)
+                                        if isBest {
+                                            Text(L("推荐"))
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .foregroundColor(.white)
+                                                .padding(.horizontal, 5)
+                                                .frame(height: 14)
+                                                .background(Capsule().fill(WP.blue))
+                                        }
+                                    }
+                                    Text(item.size)
+                                        .font(.system(size: 11))
+                                        .foregroundColor(WP.tertiary)
+                                }
+                                Image(systemName: "arrow.down.circle")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundColor(WP.blue)
                             }
-                            Image(systemName: "arrow.down.circle")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundColor(WP.blue)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Squircle(radius: 8).fill(WP.tile))
+                            .overlay(
+                                Squircle(radius: 8)
+                                    .stroke(isBest ? WP.blue.opacity(0.45) : WP.hairline,
+                                            lineWidth: isBest ? 1 : 0.8)
+                            )
+                            .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(Squircle(radius: 8).fill(WP.tile))
-                        .contentShape(Rectangle())
+                        .buttonStyle(PressScaleStyle())
+                        .focusable(false)
+                        .disabled(pull.isRunning)
                     }
-                    .buttonStyle(PressScaleStyle())
-                    .focusable(false)
-                    .disabled(pull.isRunning)
                 }
-                Spacer(minLength: 0)
             }
         }
         .frame(width: 560)
     }
 
-    private var downloadable: [(name: String, size: String, note: String)] {
+    /// 可下载模型：按内存过滤后，把本机最推荐的那个排到最前，避免横向滚动时被裁在末尾
+    private var orderedCatalog: [ModelPullService.CatalogModel] {
+        let items = downloadable
+        guard let best = capability.bestModelName(from: ModelPullService.catalog),
+              let idx = items.firstIndex(where: { $0.name == best }) else { return items }
+        var reordered = items
+        let first = reordered.remove(at: idx)
+        reordered.insert(first, at: 0)
+        return reordered
+    }
+
+    private var downloadable: [ModelPullService.CatalogModel] {
         let installed = Set(island.llamaModels.map { $0 })
-        return ModelPullService.catalog.filter { !installed.contains($0.name) }
+        return capability
+            .recommendedModels(from: ModelPullService.catalog)
+            .filter { !installed.contains($0.name) }
     }
 
     private var modelList: some View {
@@ -754,7 +894,7 @@ struct WelcomeView: View {
 
             }
         }
-        .frame(width: 560, height: pullStripVisible ? 203 : 244)
+        .frame(width: 560, height: pullStripVisible ? 203 : 176)
         .background(Squircle(radius: 14).fill(WP.tile))
         .overlay(Squircle(radius: 14).stroke(WP.hairline, lineWidth: 0.8))
         .clipShape(Squircle(radius: 14))
@@ -1552,8 +1692,9 @@ struct WelcomeView: View {
     private func advance() {
         // 条款页：没勾同意就不往下走
         if model.page == 9, !model.termsAgreed { return }
-        // 模型页：没装 Ollama（也没在下载）就点继续，先提示 AI 会受限
-        if model.page == 5, !isBusy {
+        // 模型页：内存够但没装 Ollama（也没在下载）就点继续，先提示 AI 会受限；
+        // 内存不足的机器走的是「AI 不可用」卡，不再弹 Ollama 下载提醒。
+        if model.page == 5, capability.localSupported, !isBusy {
             switch installer.phase {
             case .missing, .failed:
                 withAnimation(ease(0.18)) { model.skipOllamaWarning = true }

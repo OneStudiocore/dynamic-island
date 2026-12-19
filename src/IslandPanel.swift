@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 无边框、不抢焦点、常驻在所有空间最上层的悬浮面板
 final class IslandWindow: NSPanel {
@@ -54,6 +55,10 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
     var hoverInsideProvider: ((NSPoint) -> Bool)?
     var hoverHandler: ((Bool) -> Void)?
     var acceptsDropProvider: (() -> Bool)?
+    /// 内部拖拽（列表行）开始时置真：不依赖 pasteboard 表示也放行
+    var internalDragProvider: (() -> Bool)?
+    /// 内部拖拽落地时由模型回发源文件 URL
+    var dropSourceURLProvider: (() -> URL?)?
     var dropHandler: (([URL]) -> Void)?
     var dropStateHandler: ((Bool) -> Void)?
     /// 有效文件拖入岛时回调一次（用于自动切到文件栏）
@@ -100,9 +105,38 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
 
     private func draggedFileURLs(_ info: NSDraggingInfo) -> [URL] {
         let pb = info.draggingPasteboard
-        let items = pb.readObjects(forClasses: [NSURL.self],
-                                   options: [.urlReadingFileURLsOnly: true]) as? [URL]
-        return items ?? []
+        var urls = (pb.readObjects(forClasses: [NSURL.self],
+                                   options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        // 内部拖拽（列表行 onDrag）有时只在 pasteboard 里留 file URL，
+        // 限定 fileURLsOnly 读不到时，放宽选项再读一次
+        if urls.isEmpty {
+            urls = (pb.readObjects(forClasses: [NSURL.self], options: nil) as? [URL]) ?? []
+        }
+        // 再兜底：file URL 可能只以 public.fileURL 的 data 挂在某个 item 上
+        if urls.isEmpty {
+            for item in pb.pasteboardItems ?? [] {
+                if let data = item.data(forType: .fileURL),
+                   let u = URL(dataRepresentation: data, relativeTo: nil), u.isFileURL {
+                    urls.append(u)
+                }
+            }
+        }
+        return urls.filter { $0.isFileURL }
+    }
+
+    private func dragLog(_ msg: String) {
+        // 拖放排障日志默认关闭；需要复现内部拖拽落地问题时，用
+        // ISLAND_DRAG_DEBUG=1 启动 App，日志写到 /tmp/island-drag.log。
+        guard ProcessInfo.processInfo.environment["ISLAND_DRAG_DEBUG"] != nil else { return }
+        let line = "\(Date()): \(msg)\n"
+        let url = URL(fileURLWithPath: "/tmp/island-drag.log")
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            handle.write(line.data(using: .utf8) ?? Data())
+            try? handle.close()
+        } else {
+            try? line.data(using: .utf8)?.write(to: url, options: .atomic)
+        }
     }
 
     private func canAccept(_ info: NSDraggingInfo) -> Bool {
@@ -110,7 +144,16 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
         guard let rect = hitRectProvider?(), rect.width > 0 else { return false }
         let p = convert(info.draggingLocation, from: nil)
         guard rect.contains(p) else { return false }
-        return !draggedFileURLs(info).isEmpty
+        let pb = info.draggingPasteboard
+        // 内部拖拽的 file URL 可能在松开鼠标时才写入 pasteboard，先按「含文件类型」放行，
+        // performDragOperation 落地那一刻再读 URL；否则拖到槽位上会一直被拒、松手是空的。
+        let hasFileType = (pb.types ?? []).contains { type in
+            guard let ut = UTType(type.rawValue) else { return false }
+            return ut.conforms(to: .fileURL)
+        }
+        let internalDrag = internalDragProvider?() ?? false
+        dragLog("canAccept internal=\(internalDrag) hasType=\(hasFileType) urls=\(draggedFileURLs(info).count) types=\(pb.types ?? [])")
+        return internalDrag || hasFileType || !draggedFileURLs(info).isEmpty
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -134,7 +177,22 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         dropStateHandler?(false)
-        let urls = draggedFileURLs(sender)
+        var urls = draggedFileURLs(sender)
+        // 兜底：直接从 item 的文件类型表示里取 URL
+        if urls.isEmpty {
+            let pb = sender.draggingPasteboard
+            for item in pb.pasteboardItems ?? [] {
+                guard let type = item.types.first(where: { UTType($0.rawValue)?.conforms(to: .fileURL) == true }),
+                      let data = item.data(forType: type),
+                      let u = URL(dataRepresentation: data, relativeTo: nil), u.isFileURL else { continue }
+                urls.append(u)
+            }
+        }
+        // 内部拖拽再兜底：直接用拖拽源记下的文件
+        if urls.isEmpty, let u = dropSourceURLProvider?() {
+            urls = [u]
+        }
+        dragLog("perform urls=\(urls.count) \(urls.map { $0.lastPathComponent })")
         guard !urls.isEmpty else { return false }
         dropHandler?(urls)
         return true

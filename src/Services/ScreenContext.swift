@@ -48,6 +48,15 @@ enum ScreenContext {
         return AXIsProcessTrustedWithOptions([key: prompt as CFBoolean] as CFDictionary)
     }
 
+    /// 屏幕录制权限（截屏/框选用）。没授权就通过系统 API 申请一次，
+    /// 否则走 screencapture 子进程时会被静默拒绝，界面上只看到“没框到东西”。
+    @discardableResult
+    static func ensureScreenCapture(prompt: Bool = false) -> Bool {
+        if CGPreflightScreenCaptureAccess() { return true }
+        guard prompt else { return false }
+        return CGRequestScreenCaptureAccess()
+    }
+
     // MARK: 主入口
 
     /// 在前台 App 上抓一份上下文。completion 回主线程。
@@ -163,6 +172,11 @@ enum ScreenContext {
             lock.unlock()
             completion(img)
         }
+
+        // 先把屏幕录制权限要到手；没给就直接收尾，别让 screencapture 挂着等
+        if !ensureScreenCapture(prompt: true) {
+            finish(nil); return
+        }
         p.terminationHandler = { _ in
             defer { try? FileManager.default.removeItem(atPath: path) }
             guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
@@ -205,6 +219,11 @@ enum ScreenContext {
             finished = true
             lock.unlock()
             DispatchQueue.main.async { completion(image) }
+        }
+
+        // 先把屏幕录制权限要到手；没给就直接收尾
+        if !ensureScreenCapture(prompt: true) {
+            finish(nil); return
         }
 
         p.terminationHandler = { _ in

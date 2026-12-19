@@ -31,8 +31,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // 只要拖的是文件就接受；具体面板由 dropEnterHandler 自动切到文件栏
             true
         }
-        host.dropHandler = { [weak model] urls in model?.stash(urls: urls) }
-        host.dropStateHandler = { [weak model] targeted in model?.dropTargeted = targeted }
+        host.internalDragProvider = { [weak model] in model?.dragSourceID != nil }
+        host.dropSourceURLProvider = { [weak model] in model?.dragSourceURL() }
+        host.dropHandler = { [weak model] urls in
+            guard let model else { return }
+            // 在操作页里拖进来的文件直接进源文件槽；菜单态才进暂存列表
+            if model.activeOp != nil {
+                if let url = urls.first { model.acceptOpSource(url: url) }
+            } else {
+                model.stash(urls: urls)
+            }
+        }
+        host.dropStateHandler = { [weak model] targeted in
+            model?.dropTargeted = targeted
+            model?.opSourceTargeted = targeted
+        }
         host.dropEnterHandler = { [weak model] in model?.presentFilesForDrop() }
         host.registerForDraggedTypes([.fileURL])
         window.contentView = host

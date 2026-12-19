@@ -121,6 +121,10 @@ struct IslandRootView: View {
             // 控制台双层：底下这层上半死黑、下半完全透明，中间渐变过渡（和主页同一套方案）；
             // 上面的模块黑卡片各自压在这层上，不动。
             shape.fill(LinearGradient(stops: codingStops, startPoint: .top, endPoint: .bottom))
+        } else if model.panel == .files && model.partsWorkbenchOpen {
+            // 零件工作台：整岛铺纯黑，不走「上黑下透」渐变，避免底部渐变/玻璃边圈和卡片
+            // 之间出现一条硬割裂边。
+            shape.fill(Color.black)
         } else if model.expanded && !narrow {
             // 所有页签统一：黑体左右下三面各让出 panelRing，外面那圈就始终是透的玻璃边圈。
             // 顶部不留缝，免得最上面露出一条桌面。

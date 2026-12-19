@@ -23,10 +23,29 @@ final class ModelPullService: ObservableObject {
     private var smoothSpeed: Double = 0
 
     /// 向导里列出来的「可以现在下」的模型
-    static let catalog: [(name: String, size: String, note: String)] = [
-        ("qwen3:8b", "约 5.2 GB", "中文最稳，通用全能"),
-        ("gemma3:4b", "约 3.3 GB", "轻快、省内存"),
-        ("deepseek-r1:8b", "约 5.0 GB", "推理更强")
+    struct CatalogModel: Hashable, Identifiable {
+        let name: String
+        let size: String
+        let note: String
+        /// 能勉强启动的统一内存下限（GB）；低于它基本跑不动
+        let minimumMemoryGB: Int
+        /// 舒适运行（不频繁 swap）的建议内存（GB）
+        let recommendedMemoryGB: Int
+        /// 参数量级（B），用于在同档里挑更大的推荐模型
+        let rank: Int
+
+        var id: String { name }
+    }
+
+    static let catalog: [CatalogModel] = [
+        .init(name: "qwen3:8b", size: "约 5.2 GB", note: "中文最稳，通用全能",
+              minimumMemoryGB: 8, recommendedMemoryGB: 16, rank: 8),
+        .init(name: "gemma3:4b", size: "约 3.3 GB", note: "轻快、省内存",
+              minimumMemoryGB: 8, recommendedMemoryGB: 8, rank: 4),
+        .init(name: "deepseek-r1:8b", size: "约 5.0 GB", note: "推理更强",
+              minimumMemoryGB: 8, recommendedMemoryGB: 16, rank: 8),
+        .init(name: "gemma3:12b", size: "约 8.1 GB", note: "更聪明，适合大内存",
+              minimumMemoryGB: 16, recommendedMemoryGB: 24, rank: 12)
     ]
 
     private var endpoint: String {

@@ -6,6 +6,18 @@ APP_NAME="灵动岛"
 EXEC_NAME="DynamicIsland"
 APP_DIR="$APP_NAME.app"
 
+# 优先用外置盘 Xcode-beta 自带工具链；默认 CLT 的 swift-frontend 在这台机器上
+# 因 SwiftSyntax 符号缺失会直接 Abort（与本项目无关）。检测不到再退回系统 swift。
+XCODE_TOOLCHAIN="/Volumes/macos/Applications/Xcode-beta.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin"
+if [ -x "$XCODE_TOOLCHAIN/swiftc" ]; then
+  SWIFT="$XCODE_TOOLCHAIN/swift"
+  SWIFTC="$XCODE_TOOLCHAIN/swiftc"
+  export DEVELOPER_DIR="/Volumes/macos/Applications/Xcode-beta.app/Contents/Developer"
+else
+  SWIFT="swift"
+  SWIFTC="swiftc"
+fi
+
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS"
 mkdir -p "$APP_DIR/Contents/Resources"
@@ -49,7 +61,7 @@ fi
 # 图标是代码画的：每次构建重新渲染 iconset → icns，不往仓库塞二进制
 echo "==> 绘制 App 图标"
 mkdir -p build
-if swiftc -O Tools/make-icon.swift -o build/make-icon \
+if "$SWIFTC" -O Tools/make-icon.swift -o build/make-icon \
    && ./build/make-icon build \
    && iconutil -c icns build/AppIcon.iconset -o build/AppIcon.icns; then
   cp build/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
@@ -60,13 +72,13 @@ fi
 echo "==> 编译 Swift 源码"
 # 优先走 Package.swift + swift build：增量编译，改一个文件只重编那一个（全量 swiftc 每次 1~2 分钟）
 # 包描述坏了 / 没有 SwiftPM 时自动退回原来的全量 swiftc
-if [ -f Package.swift ] && command -v swift >/dev/null 2>&1 \
-   && swift build -c release --disable-sandbox --package-path "$PWD" >/tmp/island-spm-build.log 2>&1; then
+if [ -f Package.swift ] && command -v "$SWIFT" >/dev/null 2>&1 \
+   && "$SWIFT" build -c release --disable-sandbox --package-path "$PWD" >/tmp/island-spm-build.log 2>&1; then
   echo "    用 SwiftPM 构建成功"
   cp ".build/release/$EXEC_NAME" "$APP_DIR/Contents/MacOS/$EXEC_NAME"
 else
   echo "    SwiftPM 构建失败（日志 /tmp/island-spm-build.log），退回 swiftc 全量编译"
-  swiftc \
+  "$SWIFTC" \
     -O \
     -target arm64-apple-macos26.0 \
     -o "$APP_DIR/Contents/MacOS/$EXEC_NAME" \

@@ -1,0 +1,317 @@
+import Foundation
+import AppKit
+import SwiftUI
+import AVFoundation
+
+/// 本机视频生成客户端：把 prompt 交给外置盘上的 MLX 推理进程，沿采样过程回报真实进度，
+/// 成片落在外置盘，回来给灵动岛播。
+///
+/// 两个后端：
+/// - `ltx`  → LTX-2 int4（质量最好，慢）
+/// - `fast` → FastMetal 5B（草稿快，质量中上）
+///
+/// 有一条硬约束：这个进程一旦把统一内存吃穿就会开始 swap，Mac 会卡。
+/// 所以这里每秒读一次系统的 swap 用量，涨过阈值立刻掐掉进程并报错，绝不放任它拖死机器。
+final class VideoGenService {
+    static let shared = VideoGenService()
+
+    /// 运行时根目录：模型、venv、成片全在外置盘，内置盘一点不占
+    var root: String {
+        UserDefaults.standard.string(forKey: "videogen.root")
+            ?? "/Volumes/macos/DynamicIsland/VideoGen"
+    }
+
+    /// 一次生成的参数。默认 704×384 / 49 帧 / 24fps ≈ 2 秒，24G 机器上跑得动。
+    struct Job {
+        var prompt: String
+        var width: Int = 704
+        var height: Int = 384
+        var frames: Int = 49
+        var fps: Int = 24
+        var backend: IslandModel.VideoBackend = .ltx
+        var seed: Int = Int.random(in: 0...Int(Int32.max))
+    }
+
+    enum GenError: LocalizedError {
+        case runtimeMissing
+        case busy
+        case memoryGuard(usedMB: Int)
+        case failed(String)
+        case emptyResult
+        case cancelled
+
+        var errorDescription: String? {
+            switch self {
+            case .runtimeMissing:
+                return "外置盘上的视频运行时不在（VideoGen 目录找不到）"
+            case .busy:
+                return "已经有一条在生成了"
+            case .memoryGuard(let mb):
+                return "内存快满了（swap 已用 \(mb)MB），已经自动停掉，免得卡死"
+            case .failed(let m):
+                return m.isEmpty ? "生成失败" : m
+            case .emptyResult:
+                return "跑完了但没看到成片"
+            case .cancelled:
+                return "已停止生成"
+            }
+        }
+    }
+
+    private var process: Process?
+    private var cancelled = false
+
+    // MARK: - 探活
+
+    var isRuntimeInstalled: Bool {
+        FileManager.default.fileExists(atPath: root + "/venv/bin/ltx-2-mlx")
+    }
+
+    /// 装到哪一步了：模型权重在不在、有多大
+    func installedSizeGB() -> Double {
+        let path = root + "/models"
+        guard let en = FileManager.default.enumerator(atPath: path) else { return 0 }
+        var total: Int64 = 0
+        for case let f as String in en {
+            let full = path + "/" + f
+            if let at = try? FileManager.default.attributesOfItem(atPath: full),
+               let n = at[.size] as? Int64 { total += n }
+        }
+        return Double(total) / 1_073_741_824
+    }
+
+    // MARK: - 生成
+
+    /// 起一条生成，`onProgress` 给 0…1（主线程回调），返回成片 mp4 的本地路径。
+    func generate(_ job: Job,
+                  onProgress: @escaping (Double) -> Void) async throws -> URL {
+        guard isRuntimeInstalled else { throw GenError.runtimeMissing }
+        if process != nil { throw GenError.busy }
+        cancelled = false
+
+        let outDir = root + "/out"
+        try? FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
+        let stamp = Int(Date().timeIntervalSince1970)
+        let outURL = URL(fileURLWithPath: String(format: "%@/vid_%d_%d.mp4", outDir, stamp, job.seed % 1000))
+
+        // 出片要在后台跑三五分钟，期间人不会一直动鼠标。不挡住 App Nap 的话，
+        // 整个进程会被系统降速/暂停，子进程就卡在第一步不动（实测卡死 10 分钟）。
+        let activity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiated, .idleSystemSleepDisabled, .suddenTerminationDisabled],
+            reason: "本机视频生成")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
+
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: root + "/venv/bin/ltx-2-mlx")
+        p.currentDirectoryURL = URL(fileURLWithPath: root)
+        p.qualityOfService = .userInitiated
+        p.standardInput = FileHandle.nullDevice
+
+        // 草稿档按当前画幅减半出片，比例不变，省一半算力和内存
+        var w = job.width
+        var h = job.height
+        if job.backend == .fast {
+            w = max(256, (w / 2 / 64) * 64)
+            h = max(256, (h / 2 / 64) * 64)
+        }
+        let frames = job.frames
+
+        var args = ["generate",
+                    "--model", root + "/models/ltx-2.3-mlx-q4",
+                    "--gemma", root + "/models/gemma-3-12b-it-4bit",
+                    "--prompt", job.prompt,
+                    "--width", "\(w)",
+                    "--height", "\(h)",
+                    "--frames", "\(frames)",
+                    "--frame-rate", "\(job.fps)",
+                    "--seed", "\(job.seed)",
+                    "--low-ram",
+                    "--distilled",
+                    "--no-audio",
+                    "-o", outURL.path]
+        p.arguments = args
+
+        // 让子进程用同一套外置盘缓存，别往内置盘写 HuggingFace 的东西；
+        // LTX2_* 是实测能压住峰值内存的一组开关，缺了会在 24G 机器上换页卡死。
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = root + "/bin:" + (env["PATH"] ?? "/usr/bin:/bin")
+        env["HF_HOME"] = root + "/models"
+        env["HF_HUB_CACHE"] = root + "/models"
+        env["TMPDIR"] = root + "/tmp"
+        env["LTX2_VAE_DECODE_BUDGET_GB"] = "3"
+        env["LTX2_COMPUTE_DTYPE"] = "float16"
+        env["LTX2_GEMMA_EVAL_EVERY"] = "1"
+        env["LTX2_DIT_EVAL_EVERY"] = "4"
+        try? FileManager.default.createDirectory(atPath: root + "/tmp", withIntermediateDirectories: true)
+        p.environment = env
+
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+
+        let baselineSwap = Self.swapUsedMB()
+        var tail = ""
+        // LTX-2 是两段采样：先半分辨率去噪，再放大精修。两段的 "4/8" 都会从 0 重数，
+        // 所以得自己分段，否则进度条会往回跳。
+        var stage = 0
+        var pushed = 0.0
+
+        pipe.fileHandleForReading.readabilityHandler = { h in
+            let data = h.availableData
+            guard !data.isEmpty, let s = String(data: data, encoding: .utf8) else { return }
+            tail = String((tail + s).suffix(4000))
+
+            var cursor = s.startIndex
+            while let m = s.range(of: #"(\d+)/(\d+)"#, options: .regularExpression,
+                                  range: cursor..<s.endIndex) {
+                cursor = m.upperBound
+                let parts = String(s[m]).split(separator: "/")
+                guard parts.count == 2,
+                      let a = Double(parts[0]), let b = Double(parts[1]), b > 1 else { continue }
+                let f = min(1, max(0, a / b))
+                if f < 0.2, pushed > 0.35 { stage = min(stage + 1, 2) }   // 新一段又从头数
+                let base = stage == 0 ? 0.0 : (stage == 1 ? 0.5 : 0.82)
+                let span = stage == 0 ? 0.5 : (stage == 1 ? 0.32 : 0.08)
+                let overall = min(0.9, max(pushed, base + f * span))
+                if overall - pushed > 0.002 {
+                    pushed = overall
+                    DispatchQueue.main.async { onProgress(overall) }
+                }
+            }
+        }
+
+        try p.run()
+        process = p
+        DispatchQueue.main.async { onProgress(0.02) }
+
+        // 边等边盯内存：正常一条会吃掉 2–3G swap，不能一刀切；
+        // 真正危险的是系统被换页换到没气了，所以看的是「还剩多少可用内存」。
+        var starved = 0
+        while p.isRunning {
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            if cancelled {
+                p.terminate()
+                break
+            }
+            let used = Self.swapUsedMB()
+            let free = Self.freeMemoryPercent()
+            if free >= 0 && free < 6 { starved += 1 } else { starved = 0 }
+            // 连续两次都在 6% 以下，或者 swap 一口气涨过 4G，就掐掉
+            if starved >= 2 || used - baselineSwap > 4000 {
+                p.terminate()
+                process = nil
+                pipe.fileHandleForReading.readabilityHandler = nil
+                throw GenError.memoryGuard(usedMB: used)
+            }
+        }
+        p.waitUntilExit()
+        process = nil
+        pipe.fileHandleForReading.readabilityHandler = nil
+
+        if cancelled {
+            try? FileManager.default.removeItem(at: outURL)
+            throw GenError.cancelled
+        }
+        guard p.terminationStatus == 0 else {
+            throw GenError.failed(Self.lastMeaningfulLine(tail))
+        }
+        guard FileManager.default.fileExists(atPath: outURL.path) else {
+            throw GenError.emptyResult
+        }
+        DispatchQueue.main.async { onProgress(1) }
+        return outURL
+    }
+
+    func stop() {
+        cancelled = true
+        process?.terminate()
+    }
+
+    // MARK: - 内存读数
+
+    /// 系统 swap 已用量（MB）。用 vm.swapusage，最直接。
+    static func swapUsedMB() -> Int {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/sysctl")
+        p.arguments = ["-n", "vm.swapusage"]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        try? p.run()
+        p.waitUntilExit()
+        let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        // "total = 2048.00M  used = 512.00M  free = 1536.00M (encrypted)"
+        guard let r = out.range(of: #"used = ([\d.]+)M"#, options: .regularExpression) else { return 0 }
+        let num = out[r].replacingOccurrences(of: "used = ", with: "").replacingOccurrences(of: "M", with: "")
+        return Int(Double(num) ?? 0)
+    }
+
+    /// 系统还剩多少内存（百分比，0–100）。拿系统的 memory_pressure 读数，
+    /// 比 swap 用量更能说明「现在是不是快被换页换死」。读不到返回 -1。
+    static func freeMemoryPercent() -> Int {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/memory_pressure")
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+        do { try p.run() } catch { return -1 }
+        p.waitUntilExit()
+        let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        guard let r = out.range(of: #"free percentage:\s*(\d+)"#, options: .regularExpression) else { return -1 }
+        let digits = out[r].filter { $0.isNumber }
+        return Int(digits) ?? -1
+    }
+
+    /// 失败时给用户看的那句话：从输出尾巴里挑最后一条像错误的
+    private static func lastMeaningfulLine(_ text: String) -> String {
+        let lines = text
+            .replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.contains("%|") }
+        let errs = lines.filter {
+            $0.localizedCaseInsensitiveContains("error") || $0.localizedCaseInsensitiveContains("traceback")
+        }
+        return (errs.last ?? lines.last ?? "").suffix(180).description
+    }
+}
+
+// MARK: - 岛内播放器
+
+/// 岛内直接播 mp4：AVPlayerLayer 铺满给定的框，静音循环。
+/// 用 NSViewRepresentable 而不是 SwiftUI 的 VideoPlayer——后者会带一整套系统控件，太重。
+struct IslandVideoView: NSViewRepresentable {
+    var path: String
+
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        v.wantsLayer = true
+        let player = AVPlayer(url: URL(fileURLWithPath: path))
+        let layer = AVPlayerLayer(player: player)
+        layer.videoGravity = .resizeAspectFill
+        layer.frame = v.bounds
+        layer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        v.layer?.addSublayer(layer)
+        player.isMuted = true
+        player.play()
+        context.coordinator.player = player
+        context.coordinator.layer = layer
+        NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: player.currentItem, queue: .main) { _ in
+            player.seek(to: .zero)
+            player.play()
+        }
+        return v
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.layer?.frame = nsView.bounds
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator {
+        var player: AVPlayer?
+        var layer: AVPlayerLayer?
+    }
+}
