@@ -11,6 +11,16 @@ final class NetworkStats {
     private(set) var downPerSec: Double = 0
     private(set) var upPerSec: Double = 0
 
+    /// 页面重新出现时先建立字节基线，避免把隐藏期间的累计流量除以很短的可见时间。
+    func prime() {
+        let (down, up) = Self.totals()
+        lastDown = down
+        lastUp = up
+        lastStamp = Date()
+        downPerSec = 0
+        upPerSec = 0
+    }
+
     func sample() {
         let (down, up) = Self.totals()
         let now = Date()

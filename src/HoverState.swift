@@ -135,7 +135,7 @@ struct HoverBoost: ViewModifier {
             .offset(y: hot ? -lift : 0)
             .shadow(color: hot ? Color.white.opacity(glow) : .clear,
                     radius: hot ? 7 : 0, y: hot ? 2 : 0)
-            .animation(.spring(response: 0.26, dampingFraction: 0.62), value: hot)
+            .animation(.easeOut(duration: 0.15), value: hot)
     }
 }
 

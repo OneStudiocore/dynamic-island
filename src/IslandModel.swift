@@ -93,6 +93,12 @@ enum WorkHubMode {
     case scheduled
     /// 本机别处正在跑的编码代理（Claude Code / Codex / DSH）
     case external
+    /// Agent 授权、备份恢复与审计记录
+    case agent
+    /// 系统权限、本地服务与资源体检
+    case health
+    /// 面向新用户的三个安全示例流程
+    case samples
 }
 
 enum PanelMetrics {
@@ -244,15 +250,49 @@ struct DisplayProfile {
 
 @MainActor
 final class IslandModel: ObservableObject {
-    static let spring = Animation.spring(response: 0.38, dampingFraction: 0.86, blendDuration: 0.22)
-    static let quick = Animation.spring(response: 0.46, dampingFraction: 0.88)
+    private static var motionSpeed: Double {
+        let value = UserDefaults.standard.object(forKey: "tune.animSpeed") as? Double ?? 1.0
+        return min(1.5, max(0.5, value))
+    }
+
+    private static var prefersReducedMotion: Bool {
+        UserDefaults.standard.object(forKey: "tune.reduceMotion") as? Bool ?? false
+    }
+
+    /// 面板尺寸/位置主动画：比旧参数更收一点，减少末尾轻微回弹和拖尾。
+    static var spring: Animation {
+        prefersReducedMotion
+            ? .easeOut(duration: 0.18)
+            : .spring(response: 0.34 * motionSpeed, dampingFraction: 0.94, blendDuration: 0.16)
+    }
+
+    /// 页内切换、卡片/侧栏展开：短而稳，避免内容比外壳晚半拍。
+    static var quick: Animation {
+        prefersReducedMotion
+            ? .easeOut(duration: 0.14)
+            : .spring(response: 0.29 * motionSpeed, dampingFraction: 0.94)
+    }
 
     /// 岛内下拉开关：用苹果给系统控件的 snappy 档，短、稳、几乎不回弹。
-    /// 菜单不是弹簧玩具，0.24 秒内落位才像系统菜单。
-    static let menuSpring = Animation.snappy(duration: 0.24, extraBounce: 0.02)
+    static var menuSpring: Animation {
+        prefersReducedMotion
+            ? .easeOut(duration: 0.12)
+            : .snappy(duration: 0.21 * motionSpeed, extraBounce: 0.01)
+    }
 
     /// 浮层背板淡入比卡片更短，避免整块面板先暗一下再亮起来
-    static let menuScrim = Animation.easeOut(duration: 0.12)
+    static var menuScrim: Animation {
+        prefersReducedMotion
+            ? .linear(duration: 0.08)
+            : .easeOut(duration: 0.12 * motionSpeed)
+    }
+
+    /// 岛体外框形变专用：高度动画不使用回弹，避免底边在目标高度附近上下窜。
+    static var geometrySpring: Animation {
+        prefersReducedMotion
+            ? .easeOut(duration: 0.16)
+            : .spring(response: 0.34 * motionSpeed, dampingFraction: 1.0, blendDuration: 0.14)
+    }
 
     /// 任务岛：本地模型提出的任务与授权单都在这里
     let taskEngine = TaskEngine()
@@ -409,14 +449,24 @@ final class IslandModel: ObservableObject {
 
     /// 显式收起（触控关闭按钮 / 岛外点击共用）：锁住时不收起
     private var healthTimer: Timer?
+    /// 设置窗口是否开着；只有 AI 界面可见时才做高频模型健康探测。
+    var settingsVisible = false
 
-    /// 每 5 秒真去问一次 Ollama 在不在，界面上那个点不再是"上次成功过就绿着"
+    private var llamaHealthVisible: Bool {
+        settingsVisible || (expanded && !codingMode && panel == .chat)
+    }
+
+    /// 每 5 秒检查一次，但 AI 状态不可见时只保留轻量定时器、不发本地网络请求。
     func startLlamaHealthWatch() {
         guard healthTimer == nil else { return }
         Task { @MainActor in await probeLlamaHealth() }
         let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.probeLlamaHealth() }
+            Task { @MainActor in
+                guard let self, self.llamaHealthVisible else { return }
+                await self.probeLlamaHealth()
+            }
         }
+        timer.tolerance = 1.0
         RunLoop.main.add(timer, forMode: .common)
         healthTimer = timer
     }
@@ -751,6 +801,10 @@ final class IslandModel: ObservableObject {
     @Published var pendingApproval: [ControlStep] = []
     /// 0.5B 小模型压缩出来的一句话（审批卡片首屏就靠它）
     @Published var approvalBrief: String?
+    /// 审批卡里需要直接展示的正文（写入内容 / 命令等），和审批单文件里的 detail 一致
+    @Published var approvalDetail: String?
+    /// Agent 主动向用户提问时，输入框上方显示的问题卡
+    @Published var pendingAgentQuestion: AgentQuestionRequest?
     /// 摘要还在路上：卡片先显示占位，不让用户干等
     @Published var approvalBriefLoading = false
     /// 点小圆弹出来的推理强度滑块
@@ -769,6 +823,28 @@ final class IslandModel: ObservableObject {
         let continuation: CheckedContinuation<String, Never>
     }
     private var pendingMCPCall: PendingMCPCall?
+
+    /// 内置写文件 / shell 工具等待审批时的挂起点。
+    private struct PendingAgentToolCall {
+        let ticketID: String
+        let call: MCPToolSyntax.Call
+        let snapshot: Bool
+        let continuation: CheckedContinuation<String, Never>
+    }
+    private var pendingAgentToolCall: PendingAgentToolCall?
+
+    /// `local.ask_user` 等待用户在输入框 / 快捷按钮回答时的挂起点。
+    private var pendingQuestionContinuation: CheckedContinuation<String, Never>?
+
+    /// 首次文件 / 命令变更前的备份策略确认；本会话只问一次。
+    private enum AgentBackupPolicy {
+        case userVerifiedSystemBackup
+        case automaticSnapshot
+    }
+    private var agentBackupPolicy: AgentBackupPolicy?
+    private var pendingBackupContinuation: CheckedContinuation<AgentBackupPolicy?, Never>?
+    /// 点“始终允许”时，把授权类别随本次批复带到执行回调。
+    private var rememberNextAgentApproval = false
 
     // MARK: 云端 AI
     @Published var cloudProviders: [CloudProvider] = IslandModel.loadCloudProviders()
@@ -1336,6 +1412,7 @@ final class IslandModel: ObservableObject {
     // MARK: 主页 / 启动台 / 暂存 / 设置
     @Published var weather: WeatherNow?
     @Published var weatherLoading = false
+    private var lastWeatherRefresh = Date.distantPast
     @Published var launchApps: [LauncherApp] = []
     @Published var launcherQuery = ""
     @Published var notes: [QuickNote] = []
@@ -1768,12 +1845,15 @@ final class IslandModel: ObservableObject {
     /// 玻璃层的交互高光这时会每帧重算，直接关掉，等停下再恢复。
     var streamingHot: Bool { chatBusy || codingRunActive || !codingThoughtDone }
 
-    func beginMorph(_ seconds: Double = 0.95) {
+    func beginMorph(_ seconds: Double = 0.62) {
         morphWork?.cancel()
         if !morphing { morphing = true }
+        // 形变状态只用于临时关闭昂贵材质/阴影，时长跟随主动画与“减弱动态效果”，
+        // 避免界面已经落稳后还多挂半秒低质量状态。
+        let resolved = reduceMotion ? min(seconds, 0.18) : seconds * animationSpeed
         let work = DispatchWorkItem { [weak self] in self?.morphing = false }
         morphWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + resolved, execute: work)
     }
 
     var hitRect: CGRect {
@@ -1973,9 +2053,9 @@ final class IslandModel: ObservableObject {
         // 音乐没在放、也没开着音乐面板时，没必要每秒去问一遍 MediaRemote / QuickTime（AX 遍历不便宜）
         let musicHot = (nowPlaying?.isPlaying ?? false) || panel == .music || !lyricLines.isEmpty
         if tickCount % (musicHot ? 4 : 12) == 0 { pollNowPlaying() }
-        if tickCount % 4 == 0 { refreshStats() }
+        if tickCount % 4 == 0 { refreshStatsIfVisible() }
         if tickCount % 4 == 0 { healCodingState() }
-        if tickCount % 240 == 0 { refreshWeather() }
+        if tickCount % 240 == 0 { refreshWeatherIfNeeded() }
         if tickCount % 3 == 0 { pollClipboard() }
         if tickCount % 4 == 0 { checkHealthReminders() }
     }
@@ -2072,8 +2152,23 @@ final class IslandModel: ObservableObject {
         // 只有真的在生成时才阻止收起。输入框里有草稿不算——草稿会保留，
         // 鼠标移开就应该收，不然用户会觉得面板“焊死”在屏幕上。
         if chatBusy { return codingMode ? codingAgent.running : true }
+        if !pendingApproval.isEmpty || pendingAgentQuestion != nil { return true }
         if editingEndpoint { return true }
         return false
+    }
+
+    /// Agent 弹出审批 / 问题时，把岛带到对话页并保持展开；不抢键盘焦点，避免打断当前 App。
+    private func presentAgentIntervention() {
+        collapseWork?.cancel()
+        collapseWork = nil
+        if panel != .chat {
+            armPanelSwitchGrace()
+            panel = .chat
+        }
+        withAnimation(Self.spring) {
+            pinned = true
+            hovered = true
+        }
     }
 
     func toggleExpanded() {
@@ -3004,10 +3099,24 @@ final class IslandModel: ObservableObject {
             return
         }
 
+        // Agent 正在等用户回答：这一轮输入不是新任务，而是恢复工具循环的答案
+        if pendingAgentQuestion != nil {
+            if !text.isEmpty {
+                answerAgentQuestion(text)
+                return
+            }
+            if !images.isEmpty {
+                visionNotice = "先回答上面的问题；图片可以在下一条消息里发。"
+                return
+            }
+        }
+
         // 有待审批的步骤：先看这句是点头还是放弃
         if !pendingApproval.isEmpty, !text.isEmpty {
             if ComputerControl.isApproval(text) {
-                resolveApproval()
+                let remember = text.contains("始终") || text.contains("本会话")
+                    || text.contains("以后都") || text.contains("下次都")
+                resolveApproval(remember: remember)
                 return
             }
             if ComputerControl.isCancel(text) {
@@ -3050,9 +3159,9 @@ final class IslandModel: ObservableObject {
                 await MainActor.run {
                     self.controlCheckDone = false
                     self.chatBusy = false
-                    if verdict.isControl {
+                    if verdict.isControl && !self.prefersAgentFileTools(text) {
                         self.runControl(text: text, images: images, verdict: verdict, alreadyAppended: true)
-                    } else if MCPHub.shared.hasTools, MCPHub.shared.autoCall {
+                    } else if self.agentLoopEnabled {
                         self.chatWithTools(prompt: text, images: images, alreadyAppended: true)
                     } else {
                         self.plainChat(prompt: text, images: images, alreadyAppended: true)
@@ -3065,7 +3174,7 @@ final class IslandModel: ObservableObject {
 
         // 只发图不打字时给一句默认问法，避免空 prompt
         let prompt = text.isEmpty ? "看看这张图，你看到什么？" : text
-        if MCPHub.shared.hasTools, MCPHub.shared.autoCall {
+        if self.agentLoopEnabled {
             chatWithTools(prompt: prompt, images: images)
         } else {
             plainChat(prompt: prompt, images: images)
@@ -3134,7 +3243,9 @@ final class IslandModel: ObservableObject {
 
     /// 把一轮回复流进最后那条 assistant 气泡。
     /// 云端和本地共用一条出口，MCP 工具循环和普通聊天都走它。
-    private func streamIntoLastTurn(history: [ChatMessage], images: [String]) async throws {
+    private func streamIntoLastTurn(history: [ChatMessage],
+                                    images: [String],
+                                    preferStructuredOutput: Bool = false) async throws {
         if let cloud = activeCloudProvider {
             try await CloudChatService.chat(
                 provider: cloud, messages: history, temperature: aiTemperature,
@@ -3168,6 +3279,7 @@ final class IslandModel: ObservableObject {
         try await LlamaService.chat(
             baseURL: base, model: chosen, messages: history,
             numCtx: aiNumCtx, temperature: aiTemperature,
+            think: preferStructuredOutput ? false : nil,
             onDelta: { [weak self] delta in
                 guard let self, let idx = self.chatTurns.indices.last else { return }
                 self.chatTurns[idx].text += delta
@@ -3280,6 +3392,27 @@ final class IslandModel: ObservableObject {
     // MARK: MCP 工具循环
 
     /// 带工具的一轮对话：模型说要调工具 → 真去调 → 结果回填 → 再让它收尾，最多三轮。
+    /// 工具循环开关：MCP 自动调用，或云端 / 本地模型使用内置 Agent 工具。
+    private var agentLoopEnabled: Bool {
+        let mcp = MCPHub.shared.hasTools && MCPHub.shared.autoCall
+        let builtin = AgentToolCenter.isEnabled
+            && (activeCloudProvider != nil || localChatConfigured)
+        return mcp || builtin
+    }
+
+    /// 本地对话模型是否已配置（不代表 Ollama 一定在线；在线状态由普通请求报错链路处理）。
+    private var localChatConfigured: Bool {
+        guard LlamaService.baseURL(llamaEndpoint) != nil else { return false }
+        return !llamaModel.isEmpty || !llamaModels.isEmpty
+    }
+
+    /// 文件管理类指令优先交给 Agent 工具循环，而不是旧的“开 App / 跑 shell”规则控制。
+    private func prefersAgentFileTools(_ text: String) -> Bool {
+        let keywords = ["删除", "删掉", "移动文件", "移到", "改名", "重命名", "批量改",
+                        "写入文件", "新建文件", "创建文件", "整理文件", "归档文件"]
+        return keywords.contains { text.contains($0) }
+    }
+
     func chatWithTools(prompt: String, images: [String], alreadyAppended: Bool = false) {
         chatDraft = ""
         pendingImages.removeAll()
@@ -3309,11 +3442,15 @@ final class IslandModel: ObservableObject {
                                               voice: SpeechService.shared.voiceID)
             }
 
-            for round in 0..<3 {
-                let history = self.buildHistory(extra: extra)
+            // 云端给 6 轮（可包含提问/审批后续跑）；本地小模型收敛弱，限制轮数避免反复调工具。
+            let maxToolRounds = self.activeCloudProvider != nil ? 6 : 4
+            for round in 0..<maxToolRounds {
+                let history = self.buildHistory(extra: extra, includeAgentTools: true)
                 if round == 0 { self.screenCleanupAfterSend() }
                 do {
-                    try await self.streamIntoLastTurn(history: history, images: images)
+                    try await self.streamIntoLastTurn(history: history,
+                                                       images: images,
+                                                       preferStructuredOutput: true)
                 } catch {
                     let cancelled = Task.isCancelled || (error as? URLError)?.code == .cancelled
                     if !cancelled { failure = "（生成失败：\(error.localizedDescription)）" }
@@ -3322,12 +3459,12 @@ final class IslandModel: ObservableObject {
                 }
 
                 let answer = self.chatTurns.last?.text ?? ""
-                let call = round < 2 ? MCPToolSyntax.parse(answer) : nil
+                let call = round < maxToolRounds - 1 ? MCPToolSyntax.parse(answer) : nil
                 if call != nil, live {
                     // 这一段是给工具用的，不是给人听的话，别把工具名念出来
                     StreamingSpeaker.shared.stop()
                 }
-                guard round < 2, let call else { break }
+                guard round < maxToolRounds - 1, let call else { break }
                 if live {
                     StreamingSpeaker.shared.begin(rate: SpeechService.shared.rate,
                                                   voice: SpeechService.shared.voiceID)
@@ -3335,11 +3472,36 @@ final class IslandModel: ObservableObject {
 
                 // 先把调用状态显出来，别让界面空着
                 if let idx = self.chatTurns.indices.last {
-                    self.chatTurns[idx].text = "正在用 \(call.tool)…"
+                    let label = AgentToolCenter.displayName(for: call.tool)
+                        ?? "用 \(call.tool)"
+                    self.chatTurns[idx].text = "正在\(label)…"
                 }
 
                 let result: String
-                if MCPToolPolicy.requiresApproval(tool: call.tool) {
+                if AgentToolCenter.isBuiltin(call.tool) {
+                    if AgentToolCenter.isInteractive(call.tool) {
+                        result = await requestAgentQuestion(call)
+                    } else if AgentToolCenter.requiresApproval(call.tool) {
+                        // 变更类工具：先确认备份策略，再走“单次批准 / 本会话授权”。
+                        if let snapshot = await ensureBackupPolicy(for: call.tool) {
+                            let category = AgentToolCenter.category(for: call.tool)
+                            if AgentGrantStore.shared.isGranted(category) {
+                                result = await executeAgentCall(
+                                    call,
+                                    snapshot: snapshot,
+                                    approvalMode: "本会话已授权：\(category)")
+                            } else {
+                                result = await requestAgentApproval(call,
+                                                                    originalPrompt: prompt,
+                                                                    snapshot: snapshot)
+                            }
+                        } else {
+                            result = "用户取消了备份确认，本次操作没有执行。请询问用户是否要先配置时间机器或外置盘备份。"
+                        }
+                    } else {
+                        result = await executeAgentCall(call, snapshot: false, approvalMode: "只读自动执行")
+                    }
+                } else if MCPToolPolicy.requiresApproval(tool: call.tool) {
                     result = await requestMCPApproval(call, originalPrompt: prompt)
                 } else {
                     do {
@@ -3352,7 +3514,7 @@ final class IslandModel: ObservableObject {
                 extra.append(ChatMessage("assistant", MCPToolSyntax.strip(answer)))
                 extra.append(ChatMessage("user", """
                 【工具 \(call.tool) 的返回】
-                \(String(result.prefix(4000)))
+                \(String(result.prefix(6000)))
 
                 请基于这个结果继续回答；还需要别的工具就再调一个，不用了就给出最终答案，不要再重复上面的工具块。
                 """))
@@ -3398,6 +3560,7 @@ final class IslandModel: ObservableObject {
         pendingApproval = [step]
         approvalBrief = "这个外部工具可能写文件、改数据或执行命令，确认后再运行。"
         approvalBriefLoading = false
+        presentAgentIntervention()
         ApprovalBridge.submit(ticket)
         NotifyService.approvalPending(count: 1, reason: ticket.reason)
         if let idx = chatTurns.indices.last {
@@ -3408,6 +3571,231 @@ final class IslandModel: ObservableObject {
         return await withCheckedContinuation { continuation in
             pendingMCPCall = PendingMCPCall(ticketID: ticket.id, call: call, continuation: continuation)
         }
+    }
+
+    /// 内置变更工具的审批入口；批准后在 executeTicket 中执行。
+    private func executeAgentCall(_ call: MCPToolSyntax.Call,
+                                  snapshot: Bool,
+                                  approvalMode: String) async -> String {
+        do {
+            let execution = try await AgentToolCenter.call(
+                tool: call.tool,
+                argumentsJSON: call.argsJSON,
+                approved: true,
+                snapshotBeforeMutation: snapshot)
+            AgentAudit.log(tool: call.tool,
+                           category: AgentToolCenter.category(for: call.tool),
+                           target: call.tool,
+                           argumentsJSON: call.argsJSON,
+                           approval: approvalMode,
+                           backupDir: execution.backupDir,
+                           result: execution.text)
+            return execution.text
+        } catch {
+            if error is AgentBackupError {
+                // 快照过大等策略错误后，下一次变更重新询问备份方式，而不是一直沿用自动快照。
+                agentBackupPolicy = nil
+            }
+            AgentAudit.log(tool: call.tool,
+                           category: AgentToolCenter.category(for: call.tool),
+                           target: call.tool,
+                           argumentsJSON: call.argsJSON,
+                           approval: approvalMode + " / 失败",
+                           backupDir: nil,
+                           result: error.localizedDescription)
+            return "工具调用失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 首次变更前确认系统备份策略。返回是否需要自动快照；nil 表示用户取消本次操作。
+    private func ensureBackupPolicy(for toolID: String) async -> Bool? {
+        if let policy = agentBackupPolicy {
+            return policy == .automaticSnapshot
+        }
+
+        let question = AgentQuestionRequest(
+            question: "让 AI 改动文件前，先确认备份：这台 Mac 的时间机器和外置盘备份是否已经就绪？",
+            options: ["都有备份，继续", "没有，改动前自动备份", "取消本次操作"],
+            title: "操作前备份确认")
+        pendingAgentQuestion = question
+        presentAgentIntervention()
+        NotifyService.agentQuestion(question.question)
+        chatBusy = false
+
+        let choice = await withCheckedContinuation { continuation in
+            pendingBackupContinuation = continuation
+        }
+        chatBusy = true
+        pendingAgentQuestion = nil
+        guard let choice else { return nil }
+        agentBackupPolicy = choice
+        return choice == .automaticSnapshot
+    }
+
+    private func requestAgentApproval(_ call: MCPToolSyntax.Call,
+                                      originalPrompt: String,
+                                      snapshot: Bool) async -> String {
+        guard pendingAgentToolCall == nil, pendingMCPCall == nil else {
+            return "已有另一个操作在等审批，这次调用没有执行。"
+        }
+
+        let preview: AgentApprovalPreview
+        do {
+            preview = try AgentToolCenter.approvalPreview(id: call.tool, argumentsJSON: call.argsJSON)
+                ?? AgentApprovalPreview(target: call.tool, summary: "需要批准后执行", detail: nil)
+        } catch {
+            return "工具参数无效，未执行：\(error.localizedDescription)"
+        }
+
+        let reason: String
+        switch call.tool {
+        case "local.run_shell": reason = "终端命令可能修改文件或系统状态"
+        case "local.delete_file": reason = "删除文件需要你确认"
+        case "local.move_file", "local.batch_rename": reason = "移动 / 改名文件需要你确认"
+        default: reason = "写入 / 覆盖文件需要你确认"
+        }
+
+        let step = ControlStep(action: .agentTool, arg: preview.target, intent: preview.summary)
+        let ticket = ApprovalTicket(
+            id: ApprovalBridge.newID(),
+            createdAt: ApprovalBridge.nowText(),
+            request: originalPrompt,
+            reason: reason,
+            steps: [ApprovalStep(action: ControlAction.agentTool.rawValue,
+                                 arg: preview.target,
+                                 intent: preview.summary,
+                                 needsApproval: true,
+                                 detail: preview.detail)],
+            status: "pending")
+
+        let brief: String
+        switch call.tool {
+        case "local.run_shell":
+            brief = "这条命令会在你的 Mac 上运行，确认参数和输出目标后再同意。"
+        case "local.delete_file":
+            brief = "会先移入废纸篓；若未确认系统备份，还会在 Agent 备份目录留一份删除前副本。"
+        case "local.move_file", "local.batch_rename":
+            brief = "移动 / 改名前会按备份策略保存原文件，目标重名时请确认是否覆盖。"
+        default:
+            brief = "文件内容会按下面的正文写入；覆盖已有文件前请确认。"
+        }
+
+        pendingTicket = ticket
+        pendingApproval = [step]
+        approvalDetail = preview.detail
+        if call.tool == "local.run_shell" {
+            approvalBrief = brief + (snapshot
+                ? " 终端命令可能改到无法预判的文件，自动快照不能覆盖命令内部行为，请谨慎确认。"
+                : " 你已确认时间机器 / 外置盘备份就绪。")
+        } else {
+            approvalBrief = brief + (snapshot
+                ? " 本次会自动备份受影响原文件。"
+                : " 你已确认时间机器 / 外置盘备份就绪。")
+        }
+        approvalBriefLoading = false
+        presentAgentIntervention()
+        ApprovalBridge.submit(ticket)
+        NotifyService.approvalPending(count: 1, reason: ticket.reason)
+
+        if let idx = chatTurns.indices.last {
+            chatTurns[idx].text = L("先没动手。看清楚下面卡片里的内容，点「同意」我才继续。")
+        }
+        chatBusy = false
+        startApprovalWatch()
+
+        return await withCheckedContinuation { continuation in
+            pendingAgentToolCall = PendingAgentToolCall(ticketID: ticket.id,
+                                                        call: call,
+                                                        snapshot: snapshot,
+                                                        continuation: continuation)
+        }
+    }
+
+    /// Agent 主动提问：问题卡 + 系统通知；用户回答后从同一轮工具循环继续。
+    private func requestAgentQuestion(_ call: MCPToolSyntax.Call) async -> String {
+        let request: AgentQuestionRequest
+        do {
+            request = try AgentToolCenter.questionRequest(argumentsJSON: call.argsJSON)
+        } catch {
+            return "提问工具参数无效：\(error.localizedDescription)"
+        }
+        guard pendingQuestionContinuation == nil else {
+            return "已有一个问题在等待用户回答。"
+        }
+
+        pendingAgentQuestion = request
+        presentAgentIntervention()
+        NotifyService.agentQuestion(request.question)
+        if let idx = chatTurns.indices.last {
+            chatTurns[idx].text = request.question
+        }
+        chatBusy = false
+
+        return await withCheckedContinuation { continuation in
+            pendingQuestionContinuation = continuation
+        }
+    }
+
+    /// 用户在输入框或快捷按钮里回答 Agent 的问题。
+    func answerAgentQuestion(_ answer: String) {
+        let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        if let backupContinuation = pendingBackupContinuation {
+            pendingBackupContinuation = nil
+            pendingAgentQuestion = nil
+            chatDraft = ""
+            chatBusy = true
+            let choice: AgentBackupPolicy
+            if trimmed.contains("取消") {
+                backupContinuation.resume(returning: nil)
+                return
+            } else if trimmed.contains("自动备份") || trimmed.contains("没有") || trimmed.contains("快照") {
+                choice = .automaticSnapshot
+            } else {
+                // “都有备份 / 时间机器 / 外置盘”或其他肯定答复，按用户已确认系统级备份处理。
+                choice = .userVerifiedSystemBackup
+            }
+            backupContinuation.resume(returning: choice)
+            return
+        }
+
+        guard let continuation = pendingQuestionContinuation else { return }
+
+        pendingQuestionContinuation = nil
+        pendingAgentQuestion = nil
+        chatDraft = ""
+
+        // 保留“AI 问 → 用户答”的界面记录，并补一个空回复位给后续模型输出。
+        chatTurns.append(.init(role: "user", text: trimmed))
+        chatTurns.append(.init(role: "assistant", text: ""))
+        chatBusy = true
+        continuation.resume(returning: """
+        用户回答：\(trimmed)
+
+        请基于这个回答继续；如果信息已经足够，就直接完成任务或给出最终答复。
+        """)
+    }
+
+    /// 用户取消回答时不要让工具循环永久挂起。
+    func cancelAgentQuestion() {
+        if let backupContinuation = pendingBackupContinuation {
+            pendingBackupContinuation = nil
+            pendingAgentQuestion = nil
+            chatDraft = ""
+            chatBusy = true
+            backupContinuation.resume(returning: nil)
+            return
+        }
+
+        guard let continuation = pendingQuestionContinuation else {
+            pendingAgentQuestion = nil
+            return
+        }
+        pendingQuestionContinuation = nil
+        pendingAgentQuestion = nil
+        chatDraft = ""
+        continuation.resume(returning: "用户取消了回答，没有提供更多信息。请停止追问，基于现有信息给出保守结论或询问是否换一种方式。")
     }
 
 
@@ -3458,8 +3846,10 @@ final class IslandModel: ObservableObject {
             status: "pending")
         pendingTicket = ticket
         pendingApproval = steps
+        approvalDetail = nil
         ApprovalBridge.submit(ticket)
         NotifyService.approvalPending(count: steps.count, reason: verdict.reason)
+        presentAgentIntervention()
 
         // 首屏只放一句话摘要 + 两个按钮。完整审批单（JSON + MD）照旧落盘，
         // 但不再往聊天里贴路径：那条路径点不开，用户也不需要读它。
@@ -3515,6 +3905,33 @@ final class IslandModel: ObservableObject {
         pendingApproval.removeAll()
         approvalBrief = nil
         approvalBriefLoading = false
+        approvalDetail = nil
+        let rememberAgentGrant = rememberNextAgentApproval
+        rememberNextAgentApproval = false
+
+        if let pending = pendingAgentToolCall, pending.ticketID == ticket.id {
+            pendingAgentToolCall = nil
+            ApprovalBridge.archive(id: ticket.id)
+            guard reply.approved else {
+                pending.continuation.resume(returning: "用户拒绝了这次操作，工具没有执行。请直接说明未执行，并询问是否要换一种方式。")
+                return
+            }
+            let category = AgentToolCenter.category(for: pending.call.tool)
+            if rememberAgentGrant {
+                AgentGrantStore.shared.grant(category)
+            }
+            chatBusy = true
+            Task {
+                let result = await self.executeAgentCall(
+                    pending.call,
+                    snapshot: pending.snapshot,
+                    approvalMode: rememberAgentGrant
+                        ? "用户批准并在本会话允许 \(category)"
+                        : "用户单次批准")
+                pending.continuation.resume(returning: result)
+            }
+            return
+        }
 
         if let pending = pendingMCPCall, pending.ticketID == ticket.id {
             pendingMCPCall = nil
@@ -3656,15 +4073,16 @@ final class IslandModel: ObservableObject {
         }
     }
 
-    /// 岛内审批卡「同意」
-    func approveFromIsland() { resolveApproval() }
+    /// 岛内审批卡「同意」。remember=true 时本会话同类操作不再弹卡。
+    func approveFromIsland(remember: Bool = false) { resolveApproval(remember: remember) }
 
     /// 岛内审批卡「取消」
     func cancelFromIsland() { cancelApproval() }
 
     /// 用户在本地点「批准」：当成一份本人批复
-    private func resolveApproval() {
+    private func resolveApproval(remember: Bool = false) {
         guard let ticket = pendingTicket else { return }
+        rememberNextAgentApproval = remember
         chatDraft = ""
         approvalTimer?.invalidate()
         approvalTimer = nil
@@ -3676,6 +4094,7 @@ final class IslandModel: ObservableObject {
     /// 用户在本地点「取消」：写一份驳回批复，单子归档
     private func cancelApproval() {
         guard let ticket = pendingTicket else { return }
+        rememberNextAgentApproval = false
         chatDraft = ""
         approvalTimer?.invalidate()
         approvalTimer = nil
@@ -3833,7 +4252,10 @@ final class IslandModel: ObservableObject {
             appendCoding(.system, "已停止")
             return
         }
-        if pendingMCPCall != nil {
+        if pendingAgentQuestion != nil {
+            cancelAgentQuestion()
+        }
+        if pendingMCPCall != nil || pendingAgentToolCall != nil {
             cancelApproval()
         }
         chatTask?.cancel()
@@ -4101,7 +4523,7 @@ final class IslandModel: ObservableObject {
     }
 
     /// 组历史：system 里带灵动岛实时数据；只有最新一轮保留图片，旧的用占位文字省 token
-    private func buildHistory(extra: [ChatMessage] = []) -> [ChatMessage] {
+    private func buildHistory(extra: [ChatMessage] = [], includeAgentTools: Bool = false) -> [ChatMessage] {
         var system = islandContextSystem()
 
         // 屏幕上下文：这一次提问临时挂上的，发完就撤
@@ -4121,6 +4543,12 @@ final class IslandModel: ObservableObject {
         if MCPHub.shared.autoCall, MCPHub.shared.hasTools {
             let block = MCPHub.shared.promptBlock()
             if !block.isEmpty { system += "\n\n" + block }
+        }
+
+        // 内置 Agent 工具：云端和已配置的本地模型都注入；普通问答不注入，避免模型无故吐工具块。
+        if includeAgentTools, (activeCloudProvider != nil || localChatConfigured),
+           let block = AgentToolCenter.promptBlock() {
+            system += "\n\n" + block
         }
 
         var out: [ChatMessage] = [ChatMessage("system", system)]
@@ -4310,8 +4738,15 @@ final class IslandModel: ObservableObject {
         pendingImages.remove(at: index)
     }
 
+    /// 新对话 / 清空时结束“本段会话”的授权与备份选择，不把它带到下一段对话。
+    private func resetAgentAuthorizationSession() {
+        AgentGrantStore.shared.revokeAll()
+        agentBackupPolicy = nil
+    }
+
     func clearChat() {
         chatTask?.cancel()
+        resetAgentAuthorizationSession()
         chatTurnDown()
         if let id = currentChatID {
             chatSessions.removeAll { $0.id == id }
@@ -4344,6 +4779,9 @@ final class IslandModel: ObservableObject {
     private static var chatSessionsURL: URL { chatDirURL.appendingPathComponent("chat-sessions.json") }
 
     private var chatSaveWork: DispatchWorkItem?
+    /// 聊天 JSON 落盘放到后台串行队列，避免长会话 atomic write 卡主线程。
+    private let chatWriteQueue = DispatchQueue(label: "local.niuniu.dynamicisland.chat-write",
+                                               qos: .utility)
 
     /// 聊天变动后延迟落盘，避免每个流式 token 都写一次
     func persistChatSoon() {
@@ -4394,12 +4832,14 @@ final class IslandModel: ObservableObject {
         syncCurrentSession()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
+        let sessionsURL = Self.chatSessionsURL
+        let legacyURL = Self.chatFileURL
         if let data = try? encoder.encode(ChatArchive(currentID: currentChatID, sessions: chatSessions)) {
-            try? data.write(to: Self.chatSessionsURL, options: .atomic)
+            chatWriteQueue.async { try? data.write(to: sessionsURL, options: .atomic) }
         }
         // 老文件继续写，回滚旧版本时也能看到最近一段对话
         if let data = try? encoder.encode(Self.persistableTurns(chatTurns)) {
-            try? data.write(to: Self.chatFileURL, options: .atomic)
+            chatWriteQueue.async { try? data.write(to: legacyURL, options: .atomic) }
         }
     }
 
@@ -4459,6 +4899,7 @@ final class IslandModel: ObservableObject {
         guard !chatBusy else { return }
         syncCurrentSession()
         chatTask?.cancel()
+        resetAgentAuthorizationSession()
         chatTurnDown()
         chatTurns.removeAll()
         currentChatID = nil
@@ -4748,13 +5189,13 @@ final class IslandModel: ObservableObject {
         NowPlayingService.shared.fetch { [weak self] np in
             guard let self else { return }
             let changed = np != self.nowPlaying
+            // 暂停且进度没动时不要重复 @Published，否则音乐卡每秒仍会整卡重算。
+            guard changed else { return }
             self.nowPlaying = np
-            if changed {
-                self.updateAccent(from: np)
-                self.artworkVersion += 1
-                self.reloadLyrics(for: np)
-                self.rememberTrack(np)
-            }
+            self.updateAccent(from: np)
+            self.artworkVersion += 1
+            self.reloadLyrics(for: np)
+            self.rememberTrack(np)
         }
     }
 
@@ -4863,7 +5304,8 @@ final class IslandModel: ObservableObject {
             if !selfAdjustingVolume && showVolumeHUD && !inQuietHours {
                 showTransient(.volume, duration: hudDuration)
             }
-        } else {
+        } else if abs(v - volume) > 0.0005 {
+            // 外部音量可能在阈值内缓慢变化；但数值真没变时不要重复 @Published 唤醒整棵视图树。
             volume = v
         }
     }
@@ -4881,6 +5323,16 @@ final class IslandModel: ObservableObject {
     // MARK: - 系统状态
 
     private var statsPass = 0
+
+    /// CPU/内存/网速卡片只在主页展示；岛收起或停在其他面板时不做 host 统计和网卡遍历。
+    var statsVisible: Bool {
+        expanded && !codingMode && panel == .home
+    }
+
+    func refreshStatsIfVisible(force: Bool = false) {
+        guard force || statsVisible else { return }
+        refreshStats()
+    }
 
     func refreshStats() {
         // 数值没变就不赋值：这几个 @Published 一赋值就会把整个岛重算一遍，
@@ -4958,8 +5410,17 @@ final class IslandModel: ObservableObject {
 
     // MARK: - 天气
 
-    func refreshWeather() {
-        weatherLoading = true
+    /// 主页可见且超过设置间隔时才后台拉天气；岛收起或停在其他面板时不做无意义网络刷新。
+    func refreshWeatherIfNeeded() {
+        guard expanded, panel == .home else { return }
+        let interval = TimeInterval(max(1, weatherRefreshMinutes) * 60)
+        guard Date().timeIntervalSince(lastWeatherRefresh) >= interval else { return }
+        refreshWeather(silent: weather != nil)
+    }
+
+    func refreshWeather(silent: Bool = false) {
+        lastWeatherRefresh = Date()
+        if !silent { weatherLoading = true }
         WeatherService.shared.refresh(latitude: weatherLat,
                                       longitude: weatherLon,
                                       city: weatherCity) { [weak self] value in

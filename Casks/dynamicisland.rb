@@ -4,7 +4,7 @@ cask "dynamicisland" do
 
   url "https://github.com/OneStudiocore/dynamic-island/releases/download/v#{version}/DynamicIsland-#{version}.dmg"
   name "灵动岛"
-  desc "macOS 顶部灵动岛：天气、番茄钟、文件暂存与压缩转换工作台、剪贴板、本地/云端 AI"
+  desc "macOS 顶部灵动岛：天气、番茄钟、文件工作台、剪贴板、本地 AI Agent 与压缩转换工具"
   homepage "https://github.com/OneStudiocore/dynamic-island"
 
   livecheck do

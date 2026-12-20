@@ -109,6 +109,53 @@ struct FilesPanel: View {
     @ObservedObject var model: IslandModel
     private var s: CGFloat { model.screenScale }
 
+    /// 源槽自己处理拖放：外部文件走 NSItemProvider，内部列表拖拽优先用 dragSourceID。
+    private struct SourceDropDelegate: DropDelegate {
+        let model: IslandModel
+
+        func validateDrop(info: DropInfo) -> Bool {
+            model.activeOp != nil
+        }
+
+        func dropEntered(info: DropInfo) {
+            model.opSourceTargeted = true
+        }
+
+        func dropExited(info: DropInfo) {
+            model.opSourceTargeted = false
+        }
+
+        func performDrop(info: DropInfo) -> Bool {
+            model.opSourceTargeted = false
+
+            if let url = model.dragSourceURL() {
+                model.acceptOpSource(url: url)
+                return true
+            }
+
+            guard let provider = info.itemProviders(for: [.fileURL]).first else {
+                return false
+            }
+
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                var url: URL?
+                if let fileURL = item as? URL {
+                    url = fileURL
+                } else if let data = item as? Data {
+                    url = URL(dataRepresentation: data, relativeTo: nil)
+                } else if let path = item as? String {
+                    url = URL(fileURLWithPath: path)
+                }
+
+                guard let url, url.isFileURL else { return }
+                Task { @MainActor in
+                    model.acceptOpSource(url: url)
+                }
+            }
+            return true
+        }
+    }
+
     var body: some View {
         VStack(spacing: 8 * s) {
             headerRow
@@ -367,17 +414,6 @@ struct FilesPanel: View {
 
     private var workbenchOpPane: some View {
         VStack(alignment: .leading, spacing: 6 * s) {
-            // 极简返回：不重复标题，避免顶部空一块
-            Button { model.closeOp() } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 9 * s, weight: .medium))
-                    .foregroundColor(.white.opacity(0.7))
-                    .padding(6 * s)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(L("返回"))
-
             sourceSlot
             opControls
             Spacer(minLength: 0)
@@ -436,6 +472,7 @@ struct FilesPanel: View {
                     .padding(9 * s)
                 }
         }
+        .onDrop(of: [.fileURL], delegate: SourceDropDelegate(model: model))
     }
 
     private var opControls: some View {
@@ -544,6 +581,11 @@ struct FilesPanel: View {
                     .buttonStyle(.plain)
                 }
                 .padding(9 * s)
+                .contentShape(Rectangle())
+                .onDrag {
+                    NSItemProvider(contentsOf: out.url) ?? NSItemProvider()
+                }
+                .help(L("按住拖到桌面、访达或外置盘"))
             } else {
                 Text(L("产出后的文件会显示在这里"))
                     .font(.system(size: 9 * s))
@@ -569,17 +611,33 @@ struct FilesPanel: View {
 
     private var headerRow: some View {
         HStack(spacing: 6 * s) {
-            Text(model.partsWorkbenchOpen ? L("零件工作台") : L("文件暂存"))
+            Text(model.partsWorkbenchOpen ? L("文件工作台") : L("文件暂存"))
                 .font(.system(size: 9 * s, weight: .semibold))
                 .foregroundColor(.white.opacity(0.5))
             Spacer(minLength: 0)
-            if model.activeOp == nil {
+            if model.activeOp != nil {
+                Button {
+                    withAnimation(IslandModel.quick) { model.closeOp() }
+                } label: {
+                    HStack(spacing: 4 * s) {
+                        Image(systemName: "chevron.left")
+                        Text(L("返回"))
+                    }
+                    .foregroundColor(.white.opacity(0.9))
+                    .padding(.horizontal, 9 * s)
+                    .padding(.vertical, 5 * s)
+                    .background(Capsule().fill(Color.white.opacity(0.09)))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(L("返回操作列表"))
+            } else {
                 Button {
                     withAnimation(IslandModel.quick) { model.partsWorkbenchOpen.toggle() }
                 } label: {
                     HStack(spacing: 4 * s) {
                         Image(systemName: model.partsWorkbenchOpen ? "chevron.left" : "wrench.and.screwdriver.fill")
-                        Text(model.partsWorkbenchOpen ? L("返回") : L("零件工作台"))
+                        Text(model.partsWorkbenchOpen ? L("返回") : L("文件工作台"))
                     }
                     .foregroundColor(.white.opacity(0.85))
                     .padding(.horizontal, 8 * s)
@@ -588,7 +646,7 @@ struct FilesPanel: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .help(L("零件工作台：选文件、压缩、转换、问 AI"))
+                .help(L("文件工作台：选文件、压缩、转换、问 AI"))
             }
         }
     }

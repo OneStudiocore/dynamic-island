@@ -7,6 +7,8 @@ struct ApprovalStep: Codable {
     var arg: String
     var intent: String
     var needsApproval: Bool
+    /// 写入文件正文、长命令等需要让人在审批单里看清楚的详情。旧批复文件没有这个字段也能解码。
+    var detail: String? = nil
 }
 
 struct ApprovalTicket: Codable {
@@ -92,6 +94,16 @@ enum ApprovalBridge {
                 md += "| \(i + 1) | \(s.action) | \(s.arg.isEmpty ? "—" : "`\(s.arg)`") | \(s.intent) | \(mark) |\n"
             }
         }
+
+        let detailed = t.steps.enumerated().filter { ($0.element.detail?.isEmpty == false) }
+        if !detailed.isEmpty {
+            md += "\n## 操作详情\n"
+            for (i, s) in detailed {
+                let body = String((s.detail ?? "").prefix(12_000))
+                md += "\n### 第 \(i + 1) 步 · \(s.intent)\n\n```\n\(body)\n```\n"
+            }
+        }
+
         let apps = t.steps.filter { !["shell", "applescript"].contains($0.action) }
             .map { ControlAction(rawValue: $0.action)?.title ?? $0.action }.joined(separator: "、")
         let scripts = t.steps.filter { ["shell", "applescript"].contains($0.action) }

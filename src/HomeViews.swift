@@ -201,6 +201,8 @@ struct HomePanel: View {
         .environment(\.homeCardScrim, model.homeCardScrim)
         .onAppear {
             model.startBackdropWatch()
+            NetworkStats.shared.prime()
+            model.refreshStatsIfVisible(force: true)
             if ProcessInfo.processInfo.arguments.contains("--pomo-sheet") {
                 model.pomodoroSheet = true
             }
@@ -335,6 +337,7 @@ struct WeatherCard: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .clipShape(RoundedRectangle(cornerRadius: 16 * s, style: .continuous))
+        .onAppear { model.refreshWeatherIfNeeded() }
         .onTapGesture { model.refreshWeather() }
         .help("点一下刷新天气")
     }

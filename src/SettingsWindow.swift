@@ -40,13 +40,18 @@ struct BrandLogoView: View {
 // MARK: - 设置窗口
 
 @MainActor
-final class SettingsWindowController {
+final class SettingsWindowController: NSObject {
     private var window: NSWindow?
     private let model: IslandModel
 
-    init(model: IslandModel) { self.model = model }
+    init(model: IslandModel) {
+        self.model = model
+        super.init()
+    }
 
     func show() {
+        model.settingsVisible = true
+        Task { @MainActor in await model.probeLlamaHealth() }
         if let window {
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
@@ -67,6 +72,7 @@ final class SettingsWindowController {
         w.minSize = NSSize(width: 700, height: 520)
         w.center()
         w.isReleasedWhenClosed = false
+        w.delegate = self
         window = w
 
         NSApp.activate(ignoringOtherApps: true)
@@ -74,7 +80,14 @@ final class SettingsWindowController {
     }
 
     private func close() {
+        model.settingsVisible = false
         window?.orderOut(nil)
+    }
+}
+
+extension SettingsWindowController: NSWindowDelegate {
+    func windowWillClose(_ notification: Notification) {
+        model.settingsVisible = false
     }
 }
 
@@ -401,7 +414,7 @@ struct SettingsView: View {
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
                 .hoverBoost(key, scale: 1, lift: 0, glow: 0)
-                .animation(.spring(response: 0.24, dampingFraction: 0.66), value: hot)
+                .animation(.easeOut(duration: 0.15), value: hot)
                 .padding(.horizontal, 10)
         }
     }

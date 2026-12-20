@@ -8,10 +8,8 @@ struct IslandRootView: View {
     var body: some View {
         let geo = model.geometry
         let shape = IslandShape(topRadius: geo.topRadius, bottomRadius: geo.bottomRadius)
-        // 切页只改高度：用不反弹的弹簧，避免高度在目标值上下“窜”一下
-        let rootAnim: Animation = model.reduceMotion
-            ? .easeOut(duration: 0.18)
-            : .spring(response: 0.38 * model.animationSpeed, dampingFraction: 1.0, blendDuration: 0.18)
+        // 切页只改高度：使用统一的无回弹几何动画，并跟随动画速度/减弱动态设置。
+        let rootAnim: Animation = IslandModel.geometrySpring
 
         let base = ZStack(alignment: .top) {
             Color.clear
@@ -150,20 +148,36 @@ struct IslandRootView: View {
         return GeometryReader { proxy in
             let targetW = max(geo.size.width, 1)
             let targetH = max(geo.size.height, 1)
-            // 控制台用“窗口展开”而不是整块缩小：内容始终保持 1:1，
-            // 形变过程只靠外层裁切逐步露出中栏和右栏，文字不会先变成蚂蚁大小。
-            // 展开态正常切页（顶栏换页）不缩放内容：只让外壳向下长高/收高。
-            // 以前切到更高的页时整块内容先被按比例压小再弹回，看起来就是顶栏「往下掉一下」。
+            // 用户在设置里调小面板时，几何外框会乘 panelScale；内容也必须先按未缩放的
+            // 设计尺寸排版，再整体 scale 回来。否则窗口变小了、SwiftUI 内容仍按 1.0
+            // 布局，底部和右侧会被 clipShape 裁掉。
+            let userScale = max(0.7, CGFloat(model.panelScale))
+            // 展开动画一开始就要按用户缩放排版；不能等 morphing 结束再切系数，
+            // 否则动画前半段仍是 1.0 大布局被外壳裁切，结束瞬间又缩回去。
+            // 代码控制台保留原有“窗口展开、内容 1:1”策略，不套普通面板缩放。
+            let usesPanelScale = model.expanded && !model.codingMode
+            let layoutScale = usesPanelScale ? userScale : 1
+            let layoutW = targetW / layoutScale
+            let layoutH = targetH / layoutScale
+            let layoutLead = lead / layoutScale
+            let layoutInset = inset / layoutScale
+            // 形变过程中仍按窗口当前帧 / 目标帧做一次 fit，避免展开动画里内容溢出。
             let fit = min(1, max(0.001, min(proxy.size.width / targetW,
                                              proxy.size.height / targetH)))
-            let scale: CGFloat = (model.codingMode || (model.expanded && !model.morphing)) ? 1 : fit
+            let scale: CGFloat = model.codingMode
+                ? 1
+                : (!model.expanded
+                   ? fit
+                   : (model.morphing ? userScale * fit : userScale))
             HStack(spacing: 0) {
-                if lead > 0 { NotchLeadingBadge(model: model).frame(width: lead) }
-                if inset > 0 { Color.clear.frame(width: inset) }
+                if layoutLead > 0 { NotchLeadingBadge(model: model).frame(width: layoutLead) }
+                if layoutInset > 0 { Color.clear.frame(width: layoutInset) }
                 content(geo: geo)
-                    .frame(width: geo.size.width - lead - inset, height: geo.size.height, alignment: .top)
+                    .frame(width: layoutW - layoutLead - layoutInset,
+                           height: layoutH,
+                           alignment: .top)
             }
-            .frame(width: targetW, height: targetH, alignment: .leading)
+            .frame(width: layoutW, height: layoutH, alignment: .leading)
             .scaleEffect(scale, anchor: .topLeading)
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
         }

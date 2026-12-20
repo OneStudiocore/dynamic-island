@@ -14,6 +14,7 @@ enum ControlAction: String, CaseIterable {
     case shell
     case applescript
     case mcp
+    case agentTool = "agent_tool"
 
     var title: String {
         switch self {
@@ -27,13 +28,14 @@ enum ControlAction: String, CaseIterable {
         case .shell: return "运行命令"
         case .applescript: return "跑 AppleScript"
         case .mcp: return "调用 MCP 工具"
+        case .agentTool: return "Agent 操作"
         }
     }
 
     /// 会改动系统状态或执行任意脚本的，一律先攒着等用户点头
     var needsApproval: Bool {
         switch self {
-        case .shell, .applescript, .mcp: return true
+        case .shell, .applescript, .mcp, .agentTool: return true
         default: return false
         }
     }
@@ -158,7 +160,7 @@ enum ComputerControl {
         case .shell:
             guard let cmd = extractCommand(text) else { return [] }
             return [ControlStep(action: .shell, arg: cmd, intent: "运行 \(cmd)")]
-        case .applescript, .openURL, .mcp:
+        case .applescript, .openURL, .mcp, .agentTool:
             return []
         }
     }
@@ -404,6 +406,8 @@ enum ComputerControl {
             s.output = out.isEmpty ? (code == 0 ? "脚本跑完了" : "退出码 \(code)") : out
         case .mcp:
             return fail(s, "MCP 调用只能由 MCP 审批链路执行")
+        case .agentTool:
+            return fail(s, "内置 Agent 工具只能由 Agent 审批链路执行")
         }
 
         // 兜底：有些命令要靠用户自己给 App 授权，把系统原话带出去

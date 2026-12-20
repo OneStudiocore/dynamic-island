@@ -1,6 +1,27 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// 旧聊天气泡在流式输出时会随父视图反复 body 重算；按原文缓存 inline Markdown 解析结果。
+private final class ChatRichTextCache {
+    static let shared = ChatRichTextCache()
+    private let cache = NSCache<NSString, Box>()
+
+    final class Box {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
+    }
+
+    private init() { cache.countLimit = 80 }
+
+    func value(for raw: String) -> AttributedString? {
+        cache.object(forKey: raw as NSString)?.value
+    }
+
+    func store(_ value: AttributedString, for raw: String) {
+        cache.setObject(Box(value), forKey: raw as NSString)
+    }
+}
+
 // MARK: - 展开容器
 
 struct ExpandedView: View {
@@ -234,7 +255,7 @@ struct ExpandedView: View {
         }
         .buttonStyle(.plain)
         .hoverBoost(key, scale: 1, lift: 0, glow: 0)
-        .animation(.spring(response: 0.26, dampingFraction: 0.62), value: hot)
+        .animation(.easeOut(duration: 0.15), value: hot)
         .help(help)
         .accessibilityLabel(help)
     }
@@ -268,7 +289,7 @@ struct ExpandedView: View {
         }
         .buttonStyle(.plain)
         .hoverBoost(key, scale: 1, lift: 0, glow: 0)
-        .animation(.spring(response: 0.26, dampingFraction: 0.62), value: hot)
+        .animation(.easeOut(duration: 0.15), value: hot)
         .help(p.title)
         .accessibilityLabel(p.title)
         .accessibilityAddTraits(model.panel == p ? [.isSelected] : [])
@@ -898,6 +919,9 @@ struct LlamaPanel: View {
     @ObservedObject private var ane = ANEModelStore.shared
     @StateObject private var railState = AirSidebarState()
 
+    /// 流式 token 很高频，滚动跟随最多 10Hz，避免每个字都启动一次滚动动画。
+    private static var lastStreamFollow: TimeInterval = 0
+
     private var s: CGFloat { model.screenScale }
 
     private var draftBinding: Binding<String> {
@@ -966,6 +990,11 @@ struct LlamaPanel: View {
 
                     if model.imageMode && model.imageRefPath != nil { imageRefRow }
 
+                    if let question = model.pendingAgentQuestion,
+                       !model.imageMode && !model.videoMode {
+                        agentQuestionBar(question)
+                    }
+
                     if !model.pendingApproval.isEmpty && !model.imageMode && !model.videoMode { approvalBar }
 
                     inputRow
@@ -1024,7 +1053,10 @@ struct LlamaPanel: View {
             }
             .allowsHitTesting(model.imageMenu != nil)
         }
-        .onAppear { installSpaceMonitor() }
+        .onAppear {
+            installSpaceMonitor()
+            Task { await model.probeLlamaHealth() }
+        }
         .onDisappear {
             removeSpaceMonitor()
             model.cancelSpaceDictation()
@@ -1098,6 +1130,9 @@ struct LlamaPanel: View {
             case .skills: skillStore
             case .scheduled: scheduleStore
             case .external: externalSessionsView
+            case .agent: AgentCenterView(scale: s, accent: model.effectiveAccent)
+            case .health: EnvironmentHealthView(model: model, scale: s, accent: model.effectiveAccent)
+            case .samples: GuidedSamplesView(model: model, scale: s, accent: model.effectiveAccent)
             }
         }
         .padding(10 * s)
@@ -1117,6 +1152,9 @@ struct LlamaPanel: View {
         case .skills: return L("插件 · 技能 · 伙伴")
         case .scheduled: return L("定时任务")
         case .external: return L("外部会话")
+        case .agent: return L("Agent 操作中心")
+        case .health: return L("权限与运行体检")
+        case .samples: return L("三分钟体验")
         }
     }
 
@@ -1125,6 +1163,9 @@ struct LlamaPanel: View {
         case .skills: return L("把资料库、定时任务和外部服务接进来")
         case .scheduled: return L("让灵动岛按时间自己干活")
         case .external: return L("接着本机终端里没干完的活")
+        case .agent: return L("授权、备份恢复与操作审计都留在本机")
+        case .health: return L("系统权限、本地模型和磁盘状态一次查清")
+        case .samples: return L("用安全示例试一遍框选、工作台和 Agent")
         }
     }
 
@@ -1551,16 +1592,25 @@ struct LlamaPanel: View {
             AIRailAction(symbol: "clock", title: L("自动化任务"), scale: s) {
                 withAnimation(IslandModel.quick) { model.workHubMode = .scheduled }
             }
+            AIRailAction(symbol: "checkmark.shield", title: L("Agent 操作"), scale: s) {
+                withAnimation(IslandModel.quick) { model.workHubMode = .agent }
+            }
             AIRailAction(symbol: "ellipsis.circle", title: L("更多"), scale: s) {
                 withAnimation(IslandModel.quick) { railState.moreOpen.toggle() }
             }
             if railState.moreOpen {
                 VStack(spacing: 0) {
+                    AIRailAction(symbol: "sparkles.rectangle.stack", title: L("三分钟体验"), scale: s) {
+                        withAnimation(IslandModel.quick) { model.workHubMode = .samples }
+                    }
                     AIRailAction(symbol: "square.grid.2x2", title: L("工作台"), scale: s) {
                         model.panel = .home
                     }
                     AIRailAction(symbol: "tray.full", title: L("资料库"), scale: s) {
                         model.panel = .files
+                    }
+                    AIRailAction(symbol: "stethoscope", title: L("权限体检"), scale: s) {
+                        withAnimation(IslandModel.quick) { model.workHubMode = .health }
                     }
                     AIRailAction(symbol: "gearshape", title: L("设置"), scale: s) {
                         model.openSettings()
@@ -3012,8 +3062,11 @@ struct LlamaPanel: View {
                 if model.chatTurns.isEmpty { emptyHint }
             }
             .onChange(of: model.chatTurns.count) { _, _ in follow(proxy) }
-            .onChange(of: model.chatTurns.last?.text) { _, _ in follow(proxy) }
-            .onChange(of: model.chatTurns.last?.thought) { _, _ in follow(proxy) }
+            .onChange(of: model.chatTurns.last?.text) { _, _ in followStream(proxy) }
+            .onChange(of: model.chatTurns.last?.thought) { _, _ in followStream(proxy) }
+            .onChange(of: model.chatBusy) { _, busy in
+                if !busy { follow(proxy) }
+            }
         }
         .onDrop(of: [.image], isTargeted: $model.dropImagesInside) { providers in
             model.addImages(from: providers)
@@ -3039,9 +3092,27 @@ struct LlamaPanel: View {
         .padding(.vertical, 6 * s)
     }
 
-    private func follow(_ proxy: ScrollViewProxy) {
+    private func follow(_ proxy: ScrollViewProxy, animated: Bool = true) {
         guard let last = model.chatTurns.last else { return }
-        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(last.id, anchor: .bottom) }
+        if animated {
+            withAnimation(.easeOut(duration: 0.15)) {
+                proxy.scrollTo(last.id, anchor: .bottom)
+            }
+        } else {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                proxy.scrollTo(last.id, anchor: .bottom)
+            }
+        }
+    }
+
+    /// 流式输出时不用动画逐字追底：节流 + 直接定位，结束后再由 chatBusy 补一次平滑到底。
+    private func followStream(_ proxy: ScrollViewProxy) {
+        let now = Date.timeIntervalSinceReferenceDate
+        guard now - Self.lastStreamFollow >= 0.1 else { return }
+        Self.lastStreamFollow = now
+        follow(proxy, animated: false)
     }
 
     private var emptyHint: some View {
@@ -3129,13 +3200,15 @@ struct LlamaPanel: View {
 
     /// 模型常输出 **加粗** / `代码` 这类 Markdown：渲染成真实样式，而不是把星号直接画出来
     private func richText(_ raw: String) -> AttributedString {
+        if let cached = ChatRichTextCache.shared.value(for: raw) { return cached }
         let opts = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: false,
             interpretedSyntax: .inlineOnlyPreservingWhitespace,
             failurePolicy: .returnPartiallyParsedIfPossible
         )
-        if let parsed = try? AttributedString(markdown: raw, options: opts) { return parsed }
-        return AttributedString(raw)
+        let parsed = (try? AttributedString(markdown: raw, options: opts)) ?? AttributedString(raw)
+        ChatRichTextCache.shared.store(parsed, for: raw)
+        return parsed
     }
 
     /// 思考过程只留最后几行，避免撑满面板
@@ -3349,6 +3422,71 @@ struct LlamaPanel: View {
     }
 
     // 审批卡：一句话摘要 + 取消/同意。完整单子仍落盘，但不再往聊天里贴路径
+    private func agentQuestionBar(_ question: AgentQuestionRequest) -> some View {
+        VStack(alignment: .leading, spacing: 7 * s) {
+            HStack(spacing: 5 * s) {
+                Image(systemName: "questionmark.bubble.fill")
+                    .font(.system(size: 10 * s, weight: .semibold))
+                    .foregroundColor(model.effectiveAccent)
+                Text(L(question.title))
+                    .font(.system(size: 10 * s, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.82))
+                Spacer(minLength: 0)
+                Button {
+                    model.cancelAgentQuestion()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8 * s, weight: .bold))
+                        .foregroundColor(.white.opacity(0.42))
+                        .frame(width: 18 * s, height: 18 * s)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L("取消回答"))
+            }
+
+            Text(question.question)
+                .font(.system(size: 10.5 * s, weight: .medium))
+                .foregroundColor(.white.opacity(0.92))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if !question.options.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5 * s) {
+                        ForEach(Array(question.options.enumerated()), id: \.offset) { _, option in
+                            Button {
+                                model.answerAgentQuestion(option)
+                            } label: {
+                                Text(option)
+                                    .font(.system(size: 9.5 * s, weight: .medium))
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 8 * s)
+                                    .frame(height: 21 * s)
+                                    .background(Capsule().fill(Color.white.opacity(0.09)))
+                                    .overlay(Capsule().strokeBorder(model.effectiveAccent.opacity(0.28),
+                                                                    lineWidth: 0.6))
+                                    .foregroundColor(.white.opacity(0.88))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
+            Text(L("也可以直接在下面输入框回答，回车发送"))
+                .font(.system(size: 8.5 * s))
+                .foregroundColor(.white.opacity(0.34))
+        }
+        .padding(.horizontal, 10 * s)
+        .padding(.vertical, 8 * s)
+        .background(RoundedRectangle(cornerRadius: 12 * s, style: .continuous)
+            .fill(Color.white.opacity(0.055)))
+        .overlay(RoundedRectangle(cornerRadius: 12 * s, style: .continuous)
+            .strokeBorder(model.effectiveAccent.opacity(0.18), lineWidth: 0.6))
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
+    }
+
     private var approvalBar: some View {
         VStack(alignment: .leading, spacing: 7 * s) {
             HStack(spacing: 5 * s) {
@@ -3396,6 +3534,22 @@ struct LlamaPanel: View {
             .background(RoundedRectangle(cornerRadius: 7 * s, style: .continuous)
                 .fill(Color.white.opacity(0.05)))
 
+            if let detail = model.approvalDetail?
+                .trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
+                Text(detail)
+                    .font(.system(size: 8.8 * s, weight: .regular, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.72))
+                    .lineLimit(7)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 7 * s)
+                    .padding(.vertical, 5 * s)
+                    .background(RoundedRectangle(cornerRadius: 7 * s, style: .continuous)
+                        .fill(Color.black.opacity(0.22)))
+                    .overlay(RoundedRectangle(cornerRadius: 7 * s, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5))
+            }
+
             Text(model.approvalBrief ?? L("共 \(model.pendingApproval.count) 步操作，等你点头"))
                 .font(.system(size: 10 * s, weight: .regular))
                 .foregroundColor(.white.opacity(0.45))
@@ -3403,14 +3557,14 @@ struct LlamaPanel: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 6 * s) {
+            HStack(spacing: 5 * s) {
                 Button {
                     model.cancelFromIsland()
                 } label: {
-                    Text(L("取消"))
-                        .font(.system(size: 10.5 * s, weight: .medium))
+                    Text(L("拒绝"))
+                        .font(.system(size: 10 * s, weight: .medium))
                         .foregroundColor(.white.opacity(0.78))
-                        .frame(width: 58 * s, height: 22 * s)
+                        .frame(width: 48 * s, height: 22 * s)
                         .background(Capsule().fill(Color.white.opacity(0.09)))
                         .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6))
                 }
@@ -3420,8 +3574,8 @@ struct LlamaPanel: View {
                 Button {
                     model.approveFromIsland()
                 } label: {
-                    Text(L("同意"))
-                        .font(.system(size: 10.5 * s, weight: .semibold))
+                    Text(L("批准一次"))
+                        .font(.system(size: 10 * s, weight: .semibold))
                         .foregroundColor(.white)
                         .frame(width: 58 * s, height: 22 * s)
                         .background(Capsule().fill(model.effectiveAccent))
@@ -3429,11 +3583,20 @@ struct LlamaPanel: View {
                 .buttonStyle(.plain)
                 .hoverBoost("approval-ok", scale: 1.04, lift: 0, glow: 0.35)
 
-                Spacer(minLength: 0)
+                Button {
+                    model.approveFromIsland(remember: true)
+                } label: {
+                    Text(L("本会话允许"))
+                        .font(.system(size: 9.5 * s, weight: .semibold))
+                        .foregroundColor(model.effectiveAccent)
+                        .frame(width: 70 * s, height: 22 * s)
+                        .background(Capsule().fill(model.effectiveAccent.opacity(0.14)))
+                        .overlay(Capsule().strokeBorder(model.effectiveAccent.opacity(0.34), lineWidth: 0.6))
+                }
+                .buttonStyle(.plain)
+                .hoverBoost("approval-always", scale: 1.03, lift: 0, glow: 0.25)
 
-                Text(L("明细在审批箱"))
-                    .font(.system(size: 8.5 * s))
-                    .foregroundColor(.white.opacity(0.28))
+                Spacer(minLength: 0)
             }
         }
         .padding(.horizontal, 10 * s)
@@ -3472,6 +3635,7 @@ struct LlamaPanel: View {
         }
         if model.codingMode { return L("描述要改什么… 回车执行") }
         if model.videoMode { return L("描述一个镜头… 回车出片") }
+        if model.pendingAgentQuestion != nil { return L("回答它的问题… 回车发送") }
         return L("问点什么… 回车发送")
     }
 
