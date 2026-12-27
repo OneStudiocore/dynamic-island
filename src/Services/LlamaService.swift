@@ -2,6 +2,11 @@ import Foundation
 
 /// 连接本机 llama 后端（默认 Ollama）的极简客户端
 enum LlamaService {
+    /// 统一的上下文长度。num_ctx 属于 Ollama 的模型实例配置，同一模型若在请求间
+    /// 来回切换（例如聊天 4096、短判定 1024），每次都要整模型重载，实测单轮多花约 0.8s。
+    /// 小模型多留上下文几乎不占内存，因此所有内部调用统一到这个值，保持实例常驻。
+    static let unifiedNumCtx = 4096
+
     struct OllamaTags: Decodable {
         struct Model: Decodable { let name: String }
         let models: [Model]
@@ -24,10 +29,86 @@ enum LlamaService {
         return (try? JSONDecoder().decode(OllamaShow.self, from: data))?.capabilities ?? []
     }
 
+    /// 任意 JSON 值：原生 tool_calls 的 arguments 可能是对象，也可能是 JSON 字符串。
+    enum JSONValue: Codable {
+        case string(String)
+        case number(Double)
+        case bool(Bool)
+        case object([String: JSONValue])
+        case array([JSONValue])
+        case null
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.singleValueContainer()
+            if c.decodeNil() { self = .null }
+            else if let v = try? c.decode(Bool.self) { self = .bool(v) }
+            else if let v = try? c.decode(Double.self) { self = .number(v) }
+            else if let v = try? c.decode(String.self) { self = .string(v) }
+            else if let v = try? c.decode([String: JSONValue].self) { self = .object(v) }
+            else if let v = try? c.decode([JSONValue].self) { self = .array(v) }
+            else { self = .null }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.singleValueContainer()
+            switch self {
+            case .string(let v): try c.encode(v)
+            case .number(let v): try c.encode(v)
+            case .bool(let v): try c.encode(v)
+            case .object(let v): try c.encode(v)
+            case .array(let v): try c.encode(v)
+            case .null: try c.encodeNil()
+            }
+        }
+
+        var jsonString: String {
+            switch self {
+            case .string(let raw):
+                // 有些后端把参数对象序列化成字符串再塞一层。
+                if let data = raw.data(using: .utf8),
+                   (try? JSONSerialization.jsonObject(with: data)) != nil {
+                    return raw
+                }
+                let data = try? JSONEncoder().encode(self)
+                return String(data: data ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
+            default:
+                let data = try? JSONEncoder().encode(self)
+                return String(data: data ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
+            }
+        }
+    }
+
+    struct ToolCall: Decodable {
+        struct Function: Decodable {
+            let name: String?
+            let arguments: JSONValue?
+        }
+        let function: Function?
+
+        var toolName: String { function?.name ?? "" }
+        var argumentsJSON: String { function?.arguments?.jsonString ?? "{}" }
+    }
+
+    struct ToolDefinition: Encodable {
+        struct Function: Encodable {
+            let name: String
+            let description: String
+            let parameters: JSONValue
+        }
+        let type: String = "function"
+        let function: Function
+    }
+
     struct Chunk: Decodable {
         struct Message: Decodable {
             let content: String?
             let thinking: String?
+            let toolCalls: [ToolCall]?
+
+            enum CodingKeys: String, CodingKey {
+                case content, thinking
+                case toolCalls = "tool_calls"
+            }
         }
         let message: Message?
         let done: Bool?
@@ -75,20 +156,23 @@ enum LlamaService {
         temperature: Double = 0.6,
         maxTokens: Int? = nil,
         think: Bool? = nil,
+        tools: [ToolDefinition]? = nil,
+        timeout: TimeInterval = 300,
         onDelta: @escaping @MainActor (String) -> Void,
         onMetrics: (@MainActor (Int, Int) -> Void)? = nil,
         onThinking: @escaping @MainActor (String) -> Void = { _ in }
-    ) async throws {
+    ) async throws -> [ToolCall] {
         let req = try makeRequest(baseURL: baseURL, model: model, messages: messages,
                                   numCtx: numCtx, temperature: temperature,
                                   stream: true, maxTokens: maxTokens, apiChat: true,
-                                  think: think)
+                                  think: think, tools: tools, timeout: timeout)
 
         let (bytes, resp) = try await URLSession.shared.bytes(for: req)
         guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
             throw LlamaError.badStatus((resp as? HTTPURLResponse)?.statusCode ?? -1)
         }
 
+        var toolCalls: [ToolCall] = []
         for try await line in bytes.lines {
             let text = line.trimmingCharacters(in: .whitespaces)
             guard !text.isEmpty, text.hasPrefix("{") else { continue }
@@ -100,11 +184,15 @@ enum LlamaService {
             if let thought = chunk.message?.thinking, !thought.isEmpty {
                 await onThinking(thought)
             }
+            if let calls = chunk.message?.toolCalls, !calls.isEmpty {
+                toolCalls.append(contentsOf: calls)
+            }
             if let p = chunk.prompt_eval_count, let e = chunk.eval_count, let onMetrics {
                 await onMetrics(p, e)
             }
             if chunk.done == true { break }
         }
+        return toolCalls
     }
 
     /// 一次性拿完整回复（用于生成追问这种「短、非流式」的请求）
@@ -112,7 +200,7 @@ enum LlamaService {
         baseURL: URL,
         model: String,
         messages: [ChatMessage],
-        numCtx: Int = 2048,
+        numCtx: Int = LlamaService.unifiedNumCtx,
         temperature: Double = 0.4,
         maxTokens: Int = 200,
         timeout: TimeInterval = 120
@@ -120,7 +208,7 @@ enum LlamaService {
         let req = try makeRequest(baseURL: baseURL, model: model, messages: messages,
                                   numCtx: numCtx, temperature: temperature,
                                   stream: false, maxTokens: maxTokens, apiChat: true,
-                                  think: false, timeout: timeout)
+                                  think: false, tools: nil, timeout: timeout)
         let (data, resp) = try await URLSession.shared.data(for: req)
         guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
             throw LlamaError.badStatus((resp as? HTTPURLResponse)?.statusCode ?? -1)
@@ -166,17 +254,20 @@ enum LlamaService {
         var think: Bool?
         /// 让模型留驻内存，免得每条追问都要重新加载十几秒
         var keep_alive: String = "30m"
+        var tools: [ToolDefinition]?
     }
 
     private static func makeRequest(baseURL: URL, model: String, messages: [ChatMessage],
                                     numCtx: Int, temperature: Double,
                                     stream: Bool, maxTokens: Int?, apiChat: Bool,
-                                    think: Bool? = nil, timeout: TimeInterval = 120) throws -> URLRequest {
+                                    think: Bool? = nil,
+                                    tools: [ToolDefinition]? = nil,
+                                    timeout: TimeInterval = 120) throws -> URLRequest {
         var req = URLRequest(url: baseURL.appendingPathComponent("api/chat"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.timeoutInterval = timeout
-        req.httpBody = try JSONEncoder().encode(
+        let body = try JSONEncoder().encode(
             Body(model: model,
                  messages: messages.map {
                      MsgBody(role: $0.role,
@@ -185,8 +276,10 @@ enum LlamaService {
                  },
                  stream: stream,
                  options: Options(num_ctx: numCtx, temperature: temperature, num_predict: maxTokens),
-                 think: think)
+                 think: think,
+                 tools: tools)
         )
+        req.httpBody = body
         return req
     }
 }

@@ -2168,7 +2168,9 @@ struct CodingSetupView: View {
             RoundedRectangle(cornerRadius: Tokens.R.sheet * s, style: .continuous)
                 .strokeBorder(Tokens.S.stroke, lineWidth: 0.9)
         )
+        // 圆角填充已经是不透明底色；不能再在阴影后垫一层矩形 floating，
+        // 否则外层窗口未裁切时会在卡片四角外露出“超绝直角边”。
+        .clipShape(RoundedRectangle(cornerRadius: Tokens.R.sheet * s, style: .continuous))
         .shadow(color: .black.opacity(0.5), radius: 20 * s, y: 10 * s)
-        .background(Tokens.S.floating)
     }
 }

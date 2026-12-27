@@ -76,17 +76,9 @@ final class ANEModelStore: ObservableObject {
     /// 每个仓库的下载任务，留着手柄才能「随时掐掉」
     private var installTasks: [String: Task<Void, Never>] = [:]
 
-    /// 模型一律放外置盘；盘没挂时退回应用数据目录，并在 UI 上如实说明
-    static let preferredRoot = "/Volumes/macos/DynamicIsland/ANE"
-
-    var root: URL {
-        let fm = FileManager.default
-        if fm.fileExists(atPath: "/Volumes/macos") {
-            return URL(fileURLWithPath: Self.preferredRoot, isDirectory: true)
-        }
-        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        return base.appendingPathComponent("DynamicIsland/ANE", isDirectory: true)
-    }
+    /// 模型一律放外置盘；盘没挂时退回应用数据目录，并在 UI 上如实说明。
+    /// 卷名与目录解析统一走 `AppLocations`，不再写死某一台机器的卷名。
+    var root: URL { AppLocations.dataDirectory("ANE") }
 
     var rootIsExternal: Bool { root.path.hasPrefix("/Volumes/") }
 

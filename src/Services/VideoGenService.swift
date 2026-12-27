@@ -15,10 +15,15 @@ import AVFoundation
 final class VideoGenService {
     static let shared = VideoGenService()
 
-    /// 运行时根目录：模型、venv、成片全在外置盘，内置盘一点不占
+    /// 运行时根目录：优先用户在设置里指定的目录，其次外置盘 DynamicIsland/VideoGen，
+    /// 外置盘未挂载时由 `AppLocations` 退回应用支持目录，避免落到不存在的 /Volumes 路径。
     var root: String {
-        UserDefaults.standard.string(forKey: "videogen.root")
-            ?? "/Volumes/macos/DynamicIsland/VideoGen"
+        if let custom = UserDefaults.standard.string(forKey: "videogen.root"),
+           !custom.trimmingCharacters(in: .whitespaces).isEmpty {
+            return custom
+        }
+        // 视频体积大，按既有策略不回退内置盘；外置卷不在时保留外置占位路径，由上层报错引导。
+        return AppLocations.externalDirectoryOrPreferred("VideoGen").path
     }
 
     /// 一次生成的参数。默认 704×384 / 49 帧 / 24fps ≈ 2 秒，24G 机器上跑得动。
@@ -359,27 +364,26 @@ struct IslandVideoView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let v = NSView()
         v.wantsLayer = true
-        let player = AVPlayer(url: URL(fileURLWithPath: path))
-        let layer = AVPlayerLayer(player: player)
+        let layer = AVPlayerLayer()
         layer.videoGravity = .resizeAspectFill
         layer.frame = v.bounds
         layer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         v.layer?.addSublayer(layer)
-        player.isMuted = true
-        player.play()
-        context.coordinator.player = player
         context.coordinator.layer = layer
-        NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: player.currentItem, queue: .main) { _ in
-            player.seek(to: .zero)
-            player.play()
-        }
+        context.coordinator.bind(path: path)
         return v
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
         context.coordinator.layer?.frame = nsView.bounds
+        // 重新生成视频后 path 可能变化，需要换源而不是继续播旧 item。
+        if context.coordinator.currentPath != path {
+            context.coordinator.bind(path: path)
+        }
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.teardown()
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -387,5 +391,41 @@ struct IslandVideoView: NSViewRepresentable {
     final class Coordinator {
         var player: AVPlayer?
         var layer: AVPlayerLayer?
+        private(set) var currentPath: String?
+        private var endObserver: NSObjectProtocol?
+
+        func bind(path: String) {
+            guard path != currentPath else { return }
+            if let endObserver {
+                NotificationCenter.default.removeObserver(endObserver)
+                self.endObserver = nil
+            }
+            player?.pause()
+
+            let player = AVPlayer(url: URL(fileURLWithPath: path))
+            player.isMuted = true
+            layer?.player = player
+            self.player = player
+            currentPath = path
+
+            endObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime,
+                object: player.currentItem, queue: .main) { [weak player] _ in
+                player?.seek(to: .zero)
+                player?.play()
+            }
+            player.play()
+        }
+
+        func teardown() {
+            if let endObserver {
+                NotificationCenter.default.removeObserver(endObserver)
+                self.endObserver = nil
+            }
+            player?.pause()
+            layer?.player = nil
+            player = nil
+            currentPath = nil
+        }
     }
 }

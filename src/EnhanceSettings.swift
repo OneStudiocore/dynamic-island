@@ -11,8 +11,6 @@ struct EnhancePage: View {
     @ObservedObject private var kokoro = KokoroService.shared
 
 
-    private let accent = Color(red: 0.36, green: 0.66, blue: 1.0)
-
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             mcpCard
@@ -20,12 +18,14 @@ struct EnhancePage: View {
             speechCard
             memoryCard
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .tint(Tokens.Control.settingsAccent)
     }
 
     // MARK: MCP
 
     private var mcpCard: some View {
-        SettingsCard(title: "外部工具 · MCP") {
+        SettingsCard(title: "外部工具 · MCP", anchor: "ai.mcp") {
             ToggleRow(label: "启用 MCP 工具",
                       hint: "接上文件、GitHub、数据库这些现成的 MCP 服务，AI 就能真的动手",
                       isOn: hub.enabled) { hub.enabled = $0 }
@@ -173,15 +173,14 @@ struct EnhancePage: View {
                     }
                     HStack(spacing: 10) {
                         Text("语速")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(.white.opacity(0.85))
-                        Slider(value: Binding(get: { kokoro.speed },
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundColor(.white.opacity(Tokens.A.primary))
+                        SettingsSlider(value: Binding(get: { kokoro.speed },
                                               set: { kokoro.speed = $0 }),
-                               in: 0.7...1.3)
-                            .tint(accent)
+                               range: 0.7...1.3)
                         Text(String(format: "%.2f×", kokoro.speed))
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundColor(.white.opacity(0.4))
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundColor(.white.opacity(0.84))
                             .frame(width: 42, alignment: .trailing)
                         ExtensionButton(title: kokoro.playing ? "停" : "试听") {
                             if kokoro.playing {
@@ -209,15 +208,14 @@ struct EnhancePage: View {
 
             HStack(spacing: 10) {
                 Text("语速")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.white.opacity(0.85))
-                Slider(value: Binding(get: { Double(speech.rate) },
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(.white.opacity(Tokens.A.primary))
+                SettingsSlider(value: Binding(get: { Double(speech.rate) },
                                       set: { speech.rate = Float($0) }),
-                       in: 0.32...0.62)
-                    .tint(accent)
+                       range: 0.32...0.62)
                 Text(String(format: "%.2f", speech.rate))
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundColor(.white.opacity(0.4))
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundColor(.white.opacity(0.84))
                     .frame(width: 34, alignment: .trailing)
                 ExtensionButton(title: speech.speaking ? "停" : "试听") {
                     if speech.speaking {

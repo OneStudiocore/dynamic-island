@@ -51,6 +51,17 @@ final class UpdatePageModel: ObservableObject {
         UserDefaults.standard.set(on, forKey: "update.fast")
     }
 
+    func setIncludePrerelease(_ on: Bool) {
+        includePrerelease = on
+        UserDefaults.standard.set(on, forKey: "update.prerelease")
+        switch phase {
+        case .downloading, .done:
+            break
+        default:
+            Task { await load() }
+        }
+    }
+
     func load() async {
         phase = .checking
         if let preset {
@@ -58,7 +69,7 @@ final class UpdatePageModel: ObservableObject {
             return
         }
         do {
-            var info = try await UpdateChecker.latest()
+            var info = try await UpdateChecker.latest(includePrerelease: includePrerelease)
             if demo {
                 // 演示态：版本号 +0.1，说明仍取仓库真实更新日志
                 var bumped = Int(info.version.split(separator: ".").last ?? "4") ?? 4
@@ -326,7 +337,6 @@ struct SoftwareUpdateView: View {
         _model = StateObject(wrappedValue: UpdatePageModel())
     }
 
-    private let blue = Color(red: 0.04, green: 0.52, blue: 1.0)
     private let green = Color(red: 0.2, green: 0.78, blue: 0.45)
 
     var body: some View {
@@ -353,6 +363,7 @@ struct SoftwareUpdateView: View {
                 .padding(.top, 2)
         }
         .task { await model.load() }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: 左列：两个开关行
@@ -373,16 +384,44 @@ struct SoftwareUpdateView: View {
             }
             .buttonStyle(.plain)
             Divider().overlay(Color.white.opacity(0.07)).padding(.leading, 12)
-            Button {
-                NSWorkspace.shared.open(UpdateChecker.releasesPage)
-            } label: {
-                rowLabel(L("预发布版本"), value: "Pre-release")
+            HStack(spacing: 8) {
+                Text(L("测试版更新"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.white.opacity(0.85))
+                Spacer(minLength: 8)
+                Toggle("", isOn: Binding(
+                    get: { model.includePrerelease },
+                    set: { model.setIncludePrerelease($0) }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(.white.opacity(0.72))
+
+                Button {
+                    NSWorkspace.shared.open(UpdateChecker.releasesPage)
+                } label: {
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.42))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(L("在 GitHub 查看全部版本"))
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 14)
+            .frame(height: 44)
+            .contentShape(Rectangle())
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.white.opacity(0.035))
+            RoundedRectangle(cornerRadius: Tokens.R.card, style: .continuous)
+                .fill(Tokens.S.card)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Tokens.R.card, style: .continuous)
+                .strokeBorder(Tokens.S.stroke, lineWidth: 0.7)
         )
     }
 
@@ -438,7 +477,8 @@ struct SoftwareUpdateView: View {
                     .multilineTextAlignment(.center)
                 Button(L("重试")) { Task { await model.load() } }
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundColor(blue)
+                    .foregroundColor(.white.opacity(Tokens.A.secondary))
+                    .buttonStyle(IslandPressStyle(scale: 0.97))
             }
             .frame(maxWidth: .infinity)
             .padding(.top, 90)
@@ -447,15 +487,44 @@ struct SoftwareUpdateView: View {
 
     private enum CardState { case available, upToDate, downloading, done(URL) }
 
+    private func isDevelopmentAhead(_ info: UpdateInfo, state: CardState) -> Bool {
+        guard case .upToDate = state else { return false }
+        return VersionCompare.isNewer(UpdateChecker.currentVersion, than: info.version)
+    }
+
+    private func remoteChannelName(_ info: UpdateInfo) -> String {
+        info.isPrerelease ? L("最新测试版") : L("最新正式版")
+    }
+
+    private func aheadDescription(_ info: UpdateInfo) -> String {
+        info.isPrerelease
+            ? L("你正在使用比 GitHub 最新测试版更新的开发版；这里不会提示降级安装，等后续版本发布后再检查更新。")
+            : L("你正在使用比 GitHub 最新正式版更新的开发版；这里不会提示降级安装，等后续正式版发布后再检查更新。")
+    }
+
     private func updateCard(_ info: UpdateInfo, state: CardState) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let ahead = isDevelopmentAhead(info, state: state)
+        let cardVersion = ahead ? UpdateChecker.currentVersion : info.version
+
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 10) {
                 appIcon
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L("灵动岛 ") + info.version)
+                    Text(L("灵动岛 ") + cardVersion)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(.white)
-                    subtitle(info, state: state)
+                    subtitle(info, state: state, ahead: ahead)
+                }
+                if info.isPrerelease {
+                    Text(L("测试版"))
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.72))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(Color.white.opacity(0.12))
+                        )
                 }
                 Spacer(minLength: 0)
             }
@@ -475,12 +544,13 @@ struct SoftwareUpdateView: View {
                     } label: {
                         Text(L("现在更新"))
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(.white)
+                            .foregroundColor(Tokens.Control.onAccent)
                             .frame(maxWidth: .infinity)
-                            .frame(height: 34)
-                            .background(Capsule().fill(blue))
+                            .frame(height: 36)
+                            .background(RoundedRectangle(cornerRadius: Tokens.R.field, style: .continuous)
+                                .fill(Color.white))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(IslandPressStyle(scale: 0.98))
 
                     if model.deferred {
                         Text(L("已安排在今晚 23:00"))
@@ -497,12 +567,12 @@ struct SoftwareUpdateView: View {
                         } label: {
                             Text(L("今晚更新"))
                                 .font(.system(size: 11.5, weight: .medium))
-                                .foregroundColor(blue)
+                                .foregroundColor(.white.opacity(Tokens.A.secondary))
                                 .frame(maxWidth: .infinity)
                                 .padding(.top, 9)
                                 .padding(.bottom, 8)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(IslandPressStyle(scale: 0.98))
                     }
                 }
                 .padding(.horizontal, 14)
@@ -542,12 +612,12 @@ struct SoftwareUpdateView: View {
                     } label: {
                         Text(L("在访达中看一下安装包"))
                             .font(.system(size: 11.5, weight: .medium))
-                            .foregroundColor(blue)
+                            .foregroundColor(.white.opacity(Tokens.A.secondary))
                             .frame(maxWidth: .infinity)
                             .padding(.top, 9)
                             .padding(.bottom, 4)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(IslandPressStyle(scale: 0.98))
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
@@ -558,7 +628,7 @@ struct SoftwareUpdateView: View {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 11))
                         .foregroundColor(green)
-                    Text(L("已是最新版本"))
+                    Text(ahead ? L("当前开发版比 GitHub 正式版更新") : L("已是最新版本"))
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundColor(.white.opacity(0.7))
                     Spacer()
@@ -567,14 +637,20 @@ struct SoftwareUpdateView: View {
                 .padding(.vertical, 12)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.white.opacity(0.035))
+            RoundedRectangle(cornerRadius: Tokens.R.card, style: .continuous)
+                .fill(Tokens.S.card)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Tokens.R.card, style: .continuous)
+                .strokeBorder(Tokens.S.stroke, lineWidth: 0.7)
         )
     }
 
     @ViewBuilder
     private func notesArea(_ info: UpdateInfo, state: CardState) -> some View {
+        let ahead = isDevelopmentAhead(info, state: state)
         switch state {
         case .available, .downloading:
             if info.notes.isEmpty {
@@ -599,9 +675,12 @@ struct SoftwareUpdateView: View {
                 .padding(.top, 10)
             }
         case .upToDate:
-            Text(L("当前已经是最新版本，等新版本发布时再来这里。"))
+            Text(ahead
+                 ? aheadDescription(info)
+                 : L("当前已经是最新版本，等新版本发布时再来这里。"))
                 .font(.system(size: 11))
                 .foregroundColor(.white.opacity(0.45))
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 14)
                 .padding(.top, 8)
         case .done:
@@ -610,7 +689,7 @@ struct SoftwareUpdateView: View {
     }
 
     @ViewBuilder
-    private func subtitle(_ info: UpdateInfo, state: CardState) -> some View {
+    private func subtitle(_ info: UpdateInfo, state: CardState, ahead: Bool) -> some View {
         let sizeText = info.dmg.map { ByteSize.human($0.size) } ?? ""
         switch state {
         case .available:
@@ -622,9 +701,12 @@ struct SoftwareUpdateView: View {
                 .font(.system(size: 10.5))
                 .foregroundColor(.white.opacity(0.45))
         case .upToDate:
-            Text(L("当前版本"))
+            Text(ahead
+                 ? L("当前开发版") + " · GitHub " + remoteChannelName(info) + " \(info.version)"
+                 : L("当前版本"))
                 .font(.system(size: 10.5))
                 .foregroundColor(.white.opacity(0.45))
+                .lineLimit(2)
         case .done:
             Text(L("已下载到「下载」文件夹"))
                 .font(.system(size: 10.5))
@@ -648,7 +730,7 @@ struct SoftwareUpdateView: View {
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.white.opacity(0.1))
                     Capsule()
-                        .fill(LinearGradient(colors: [blue, Color(red: 0.35, green: 0.68, blue: 1)],
+                        .fill(LinearGradient(colors: [Color.white.opacity(0.72), Color.white],
                                              startPoint: .leading, endPoint: .trailing))
                         .frame(width: max(5, geo.size.width * CGFloat(model.progressFraction)))
                         .animation(.easeOut(duration: 0.25), value: model.progressFraction)

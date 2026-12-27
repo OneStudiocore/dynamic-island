@@ -11,6 +11,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let hotKeys = HotKeyManager()
     private var cancellables = Set<AnyCancellable>()
     private let petWindows = PetWindowController()
+    private var lastHandledURL: String?
+    private var lastHandledURLAt = Date.distantPast
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // 兼容 LaunchServices 的经典 GURL Apple Event；只实现 openURLs 在部分
+        // 已运行实例/冷启动组合下可能收不到首次回调。
+        NSAppleEventManager.shared().setEventHandler(
+            self,
+            andSelector: #selector(handleURLEvent(_:replyEvent:)),
+            forEventClass: UInt32(kInternetEventClass),
+            andEventID: UInt32(kAEGetURL)
+        )
+    }
+
+    /// 系统把 `dynamicisland://` / `lingdongdao://` 交给已运行或刚启动的 App。
+    func application(_ application: NSApplication, open urls: [URL]) {
+        handleIncomingURLs(urls)
+    }
+
+    @objc private func handleURLEvent(_ event: NSAppleEventDescriptor,
+                                      replyEvent: NSAppleEventDescriptor) {
+        guard let raw = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue,
+              let url = URL(string: raw) else { return }
+        handleIncomingURLs([url])
+    }
+
+    private func handleIncomingURLs(_ urls: [URL]) {
+        for url in urls {
+            let raw = url.absoluteString
+            // AppleEvent 与 openURLs 在个别系统版本上可能同时投递同一 URL，
+            // 短时间去重，避免文件选择器等动作弹两次。
+            if raw == lastHandledURL,
+               Date().timeIntervalSince(lastHandledURLAt) < 1.5 {
+                continue
+            }
+            guard let route = IslandRouter.parse(url) else { continue }
+            lastHandledURL = raw
+            lastHandledURLAt = Date()
+            NSApp.activate(ignoringOtherApps: true)
+            model.handleRoute(route)
+        }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installReturnKeyMonitor()
@@ -62,7 +104,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard UpdateChecker.autoCheckEnabled else { return }
                     if let deferDate = UserDefaults.standard.object(forKey: "update.deferUntil") as? Date,
                        deferDate > Date() { return }
-                    guard let info = try? await UpdateChecker.latest(),
+                    guard let info = try? await UpdateChecker.latest(
+                        includePrerelease: UpdateChecker.includePrereleaseEnabled
+                    ),
                           VersionCompare.isNewer(info.version, than: UpdateChecker.currentVersion) else { return }
                     SettingsState.shared.section = .about
                     self.settings.show()
@@ -615,9 +659,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setupHotKeys() {
         hotKeys.start { [weak self] in self?.model.hotKeyToggle() }
-        applyHotKeys()
 
-        // 设置里改开关或预设后，自动重新注册，无需重启
+        // 设置里改开关或预设后，自动重新注册，无需重启。
+        // combineLatest 订阅时会立即给出当前值，所以不再额外 apply 一次，避免启动重复注册。
         model.$hotKeyEnabled
             .combineLatest(model.$hotKeyPreset)
             .receive(on: RunLoop.main)
@@ -627,7 +671,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func applyHotKeys() {
         if model.hotKeyEnabled {
-            hotKeys.register(presetIndex: model.hotKeyPreset)
+            let status = hotKeys.register(presetIndex: model.hotKeyPreset)
+            if status != noErr {
+                let name = hotKeys.presetName(at: model.hotKeyPreset)
+                model.showTransient(
+                    .notice(L("快捷键注册失败，可能已被其他 App 占用") + "（\(name)）"),
+                    duration: 2.8
+                )
+            }
         } else {
             hotKeys.unregister()
         }
@@ -663,13 +714,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return out
     }
 
+    private var lastFullScreenCheck = Date.distantPast
+
     private func startFullScreenDetection() {
-        // 1 秒一次，按真实间隔而不是帧数：鼠标静止时主时钟降到 8Hz，
-        // 按帧数的订阅会被推迟到 2.5 秒一拍，全屏进入/退出反应就慢了。
-        PointerClock.shared.addEvery(seconds: 1.0) { [weak self] in
-            MainActor.assumeIsolated { self?.checkFullScreen() }
+        // 共享时钟仍按墙上时间唤醒；是否真的枚举窗口按场景分频。
+        // 用户正在操作、面板展开、提示停留或已经在全屏空间时保持 1s；
+        // 长时间静止在普通桌面时放宽到 5s，避免每秒复制整份窗口列表。
+        PointerClock.shared.addEvery(seconds: 0.5) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let active = self.model.expanded || self.model.hovered
+                    || self.model.transient != nil || self.model.isFullScreenApp
+                    || Date().timeIntervalSince(PointerClock.shared.lastMovementAt ?? .distantPast) < 15
+                let interval: TimeInterval = active ? 1.0 : 5.0
+                let now = Date()
+                guard now.timeIntervalSince(self.lastFullScreenCheck) >= interval else { return }
+                self.lastFullScreenCheck = now
+                self.checkFullScreen()
+            }
         }
         checkFullScreen()
+
+        // 【对标 Atoll 的事件驱动思想，独立实现】App、Space、屏幕变化合并补检；
+        // 200ms 内连续通知只复制一次窗口列表，周期兜底仍保留。
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleFullScreenCheck() }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleFullScreenCheck() }
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleFullScreenCheck() }
+        }
+    }
+
+    private var fullScreenEventWork: DispatchWorkItem?
+
+    private func scheduleFullScreenCheck() {
+        fullScreenEventWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.fullScreenEventWork = nil
+                self.checkFullScreen()
+            }
+        }
+        fullScreenEventWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
     }
 
     private var forceFullScreenForTest = false
@@ -689,16 +789,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let frontApp = NSWorkspace.shared.frontmostApplication
         let frontPID = frontApp?.processIdentifier
         let frontName = frontApp?.localizedName ?? ""
-        let options = CGWindowListOption(arrayLiteral: .optionOnScreenOnly, .excludeDesktopElements)
-        let windows = (CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]]) ?? []
         let scr = islandWindow?.screen ?? NSScreen.main
         let screenFrame = scr?.frame ?? .zero
 
         // 硬信号：全屏空间里菜单栏会被收掉，visibleFrame 顶到屏幕顶边。
         // 这个判断不看前台是谁，前台被系统报成 loginwindow 时也能兜住。
         var full = false
-        if let vf = scr?.visibleFrame, abs(vf.maxY - screenFrame.maxY) < 2, vf.height > 0 {
+        if let vf = scr?.visibleFrame,
+           WindowGeometry.visibleFrameIndicatesFullScreen(
+            screenMaxY: screenFrame.maxY,
+            visibleMaxY: vf.maxY,
+            visibleHeight: vf.height
+           ) {
             full = true
+        }
+
+        // 窗口列表只在 visibleFrame 无法直接判定时才复制；全屏视频/演示场景
+        // 此前仍会每秒拉一次全量 CGWindowList，是展开外的一条持续唤醒源。
+        let windows: [[String: Any]]
+        if full {
+            windows = []
+        } else {
+            let options = CGWindowListOption(arrayLiteral: .optionOnScreenOnly, .excludeDesktopElements)
+            windows = (CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]]) ?? []
         }
 
         // 前台拿不到、或被报成 loginwindow（锁屏/全屏空间常见）时，
@@ -763,6 +876,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func startOutsideClickMonitor() {
         NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
             MainActor.assumeIsolated {
+                guard !GUIControl.synthesizingMouse else { return }
                 guard let self, self.model.clickOutsideCollapse, self.model.expanded else { return }
                 guard !self.model.cameraAuthInFlight else { return } // 授权弹窗上点允许/拒绝，不当岛外点击
                 self.model.collapse()
@@ -816,8 +930,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func handleChatKey(_ event: NSEvent) -> Bool {
         guard model.expanded else { return false }
 
-        // Esc：先关浮层，其次停止生成，最后整个收起
-        if event.keyCode == 53 {
+        // Esc：先关浮层，其次停止生成，最后整个收起；Agent 合成的按键不触发这套本地收起逻辑。
+        if event.keyCode == 53, !GUIControl.synthesizingKey {
             if model.dismissTopLayer() { return true }
             model.forceExpanded = false   // 自检里强制展开时，Esc 也应该能收回
             model.collapse()
@@ -938,42 +1052,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ?? NSScreen.screens.first
         guard let screen else { return }
 
-        // 按屏幕比例自适应：以 1728pt（16" MacBook Pro 逻辑宽度）为基准，整体再收一档
-        let scale = min(max(screen.frame.width / 1728.0, 0.85), 1.7)
-        model.screenScale = scale
+        let scale = WindowGeometry.scale(screenWidth: screen.frame.width)
+        // @Published 相同值也会发通知；只在真实变化时更新，避免窗口重布局唤醒整棵视图树。
+        if model.screenScale != scale { model.screenScale = scale }
 
         // 顶部硬件形态：先按屏幕原生像素精确匹配已知机型（区分灵动岛/刘海），
         // 匹配不到再退回 safeAreaInsets 判断
         let cutout = screen.safeAreaInsets.top
-        model.topCutout = cutout
+        if model.topCutout != cutout { model.topCutout = cutout }
         let bs = screen.backingScaleFactor
         let nativeW = Int((screen.frame.width * bs).rounded())
         let nativeH = Int((screen.frame.height * bs).rounded())
-        if let profile = DisplayProfile.match(nativeWidth: nativeW, nativeHeight: nativeH) {
-            model.deviceKind = profile.form
-            model.touchScreen = profile.touch
-        } else if cutout > 0.5 {
-            model.deviceKind = .notch
-            model.touchScreen = false
+        let profile = DisplayProfile.match(nativeWidth: nativeW, nativeHeight: nativeH)
+        let detectedKind: DeviceKind
+        let detectedTouch: Bool
+        if let profile {
+            detectedKind = profile.form
+            detectedTouch = profile.touch
         } else {
-            model.deviceKind = .standard
-            model.touchScreen = false
+            detectedKind = cutout > 0.5 ? .notch : .standard
+            detectedTouch = false
         }
+        if model.deviceKind != detectedKind { model.deviceKind = detectedKind }
+        if model.touchScreen != detectedTouch { model.touchScreen = detectedTouch }
 
-        // 相机遮挡有多宽：优先用系统的辅助区实测（刘海两侧的可用矩形），
-        // 任何刘海机型都适用，不依赖机型表；测不到再查表，最后才按屏宽 12.2% 兜底。
-        var notchW: CGFloat = 0
-        if cutout > 0.5 {
-            if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
-                notchW = max(0, screen.frame.width - left.width - right.width)
-            }
-            if notchW < 40, let profile = DisplayProfile.match(nativeWidth: nativeW, nativeHeight: nativeH),
-               profile.notchWidth > 0 {
-                notchW = profile.notchWidth
-            }
-            if notchW < 40 { notchW = screen.frame.width * 0.122 }
+        // 【对标 DynamicNotchKit / NotchIsland】系统辅助区优先，纯函数统一处理降级与异常输入。
+        let auxiliaryGap: CGFloat?
+        if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+            auxiliaryGap = right.minX - left.maxX
+        } else {
+            auxiliaryGap = nil
         }
-        model.notchWidth = notchW
+        let notchW = CGFloat(WindowGeometry.notchWidth(
+            screenWidth: Double(screen.frame.width),
+            safeAreaTop: Double(cutout),
+            auxiliaryGap: auxiliaryGap.map(Double.init),
+            profileWidth: profile.map { Double($0.notchWidth) }
+        ))
+        if model.notchWidth != notchW { model.notchWidth = notchW }
 
         // 窗口必须能装下最大的展开面板（三栏代码控制台），否则 SwiftUI 内容
         // 比窗口宽时会左右对称溢出，左/中/右三栏一起被裁，视觉上就是歪的。
@@ -987,7 +1103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             notchClearance: model.notchClearance
         )
         let windowSize = CGSize(width: size.width, height: size.height)
-        model.windowSize = windowSize
+        if model.windowSize != windowSize { model.windowSize = windowSize }
 
         let origin = WindowGeometry.frameOrigin(
             windowWidth: size.width,

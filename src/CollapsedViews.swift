@@ -98,7 +98,8 @@ struct MusicPill: View {
                 ArtworkView(image: np.artwork, size: 21 * s, radius: 5.5 * s, accent: model.effectiveAccent)
             }
 
-            Equalizer(playing: np.isPlaying, color: model.effectiveAccent, scale: s)
+            Equalizer(playing: np.isPlaying, color: model.effectiveAccent, scale: s,
+                      reduceMotion: model.reduceMotion)
 
             Text(np.title)
                 .font(.system(size: 11.5 * s, weight: .medium))

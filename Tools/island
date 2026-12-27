@@ -1,0 +1,109 @@
+#!/bin/bash
+# 灵动岛 URL Scheme 命令行入口。
+# 用法：island help
+set -euo pipefail
+
+SCHEME="dynamicisland"
+
+urlencode() {
+    /usr/bin/python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"
+}
+
+open_url() {
+    local url="$1"
+    /usr/bin/open "$url"
+}
+
+usage() {
+    cat <<'EOF'
+灵动岛 CLI（通过 URL Scheme 唤起已安装的灵动岛）
+
+用法：
+  island open [面板]              打开主页/文件/聊天/剪贴板等待命面板
+  island hub <中心>               打开 recipes/agent/skills/scheduled/external/health/samples
+  island ask <文字>               把文字填入 AI 输入框（不会自动发送）
+  island summarize                读取剪贴板并生成总结草稿
+  island translate                读取剪贴板并生成翻译草稿
+  island compress                 打开文件选择，进入压缩流程
+  island convert                  打开文件选择，进入转换流程
+  island recipe [配方ID]          打开配方中心；给 ID 时生成预览，但不会自动执行
+  island settings [设置分区]      打开设置窗口
+  island version                  显示已安装 App 版本
+  island help                     显示帮助
+
+示例：
+  island open files
+  island hub recipes
+  island ask "总结一下今天的会议记录"
+  island recipe 8F1D...-....
+EOF
+}
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+    open)
+        panel="${1:-home}"
+        open_url "$SCHEME://open?panel=$(urlencode "$panel")"
+        ;;
+    hub)
+        hub="${1:-}"
+        [[ -n "$hub" ]] || { echo "缺少中心名称，例如 recipes / agent" >&2; exit 2; }
+        open_url "$SCHEME://open?hub=$(urlencode "$hub")"
+        ;;
+    ask|chat)
+        text="$*"
+        [[ -n "$text" ]] || { echo "缺少要填入的文字" >&2; exit 2; }
+        open_url "$SCHEME://ask?text=$(urlencode "$text")"
+        ;;
+    summarize)
+        open_url "$SCHEME://clipboard?action=summarize"
+        ;;
+    translate)
+        open_url "$SCHEME://clipboard?action=translate"
+        ;;
+    compress)
+        open_url "$SCHEME://workbench?op=compress"
+        ;;
+    convert)
+        open_url "$SCHEME://workbench?op=convert"
+        ;;
+    recipe|recipes)
+        id="${1:-}"
+        if [[ -n "$id" ]]; then
+            open_url "$SCHEME://recipe?id=$(urlencode "$id")"
+        else
+            open_url "$SCHEME://recipe"
+        fi
+        ;;
+    settings|preferences)
+        section="${1:-}"
+        if [[ -n "$section" ]]; then
+            open_url "$SCHEME://settings?section=$(urlencode "$section")"
+        else
+            open_url "$SCHEME://settings"
+        fi
+        ;;
+    version)
+        app="${ISLAND_APP:-}"
+        if [[ -z "$app" ]]; then
+            for candidate in "$HOME/Applications/灵动岛.app" "/Applications/灵动岛.app"; do
+                if [[ -d "$candidate" ]]; then app="$candidate"; break; fi
+            done
+        fi
+        if [[ -n "$app" && -f "$app/Contents/Info.plist" ]]; then
+            /usr/bin/defaults read "$app/Contents/Info" CFBundleShortVersionString
+        else
+            /usr/bin/defaults read "$(dirname "$0")/../src/Info" CFBundleShortVersionString
+        fi
+        ;;
+    help|-h|--help)
+        usage
+        ;;
+    *)
+        echo "未知命令：$cmd" >&2
+        usage >&2
+        exit 2
+        ;;
+esac

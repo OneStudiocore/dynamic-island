@@ -57,7 +57,7 @@ enum SnapshotMode {
         // 6c. 展开 · 文件暂存
         model.panel = .files
         model.stashedFiles = [
-            StashedFile(path: "/Users/niuniu/Desktop/截屏2026-11-07 13.08.09.png", addedAt: Date()),
+            StashedFile(path: AppLocations.home("Desktop/截屏2026-11-07 13.08.09.png"), addedAt: Date()),
             StashedFile(path: "/Applications/Safari.app", addedAt: Date())
         ]
         scenes.append(("06c", "展开 · 文件暂存", render(model)))
@@ -376,7 +376,7 @@ enum ChatPreviewMode {
                        SnapshotMode.render(model)))
 
         model.showModelPicker = false
-        let project = "/Users/niuniu/DoubaoWork/chats/2026-11-07/new-chat/灵动岛"
+        let project = AppLocations.home("DoubaoWork/chats/2026-11-07/new-chat/灵动岛")
         model.codexWorkspace = project
         model.codingMode = false
         model.codingSource = .local
@@ -494,7 +494,7 @@ enum WorkbenchPreviewMode {
         model.panel = .files
         model.partsWorkbenchOpen = true
 
-        let dir = "/Users/niuniu/Library/Mobile Documents/.Trash/录屏"
+        let dir = AppLocations.home("Library/Mobile Documents/.Trash/录屏")
         let names = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
         model.stashedFiles = names.prefix(12).map { StashedFile(path: dir + "/" + $0, addedAt: Date()) }
         if let first = model.stashedFiles.first { model.selectedStashedID = first.id }

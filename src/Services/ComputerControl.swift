@@ -123,6 +123,21 @@ enum ComputerControl {
         return ControlVerdict(isControl: false, confidence: 0.15, reason: "没命中操作动词", steps: [])
     }
 
+    /// 这句话需不需要「先看屏幕再定位」？
+    /// 纯「打开某个 App / 打开网址」这种不涉及界面的动作交给对话模型就够，
+    /// 不必占用视觉专用模型；一旦要点击、输入、滚动或按界面上的名字找人，就必须上视觉。
+    static func needsScreenVision(_ text: String) -> Bool {
+        let t = text.lowercased()
+        let visualWords = ["点击", "点一下", "点开", "单击", "双击", "右键", "滚动", "滑", "拖", "输入", "填写",
+                           "勾选", "选中", "菜单", "按钮", "列表", "截图", "屏幕", "界面", "窗口", "图标",
+                           "当前页面", "这个页面", "这里", "那里", "它", "切换", "关掉", "关闭", "地址栏"]
+        if visualWords.contains(where: { t.contains($0.lowercased()) }) { return true }
+        let verdict = ruleJudge(text)
+        guard verdict.isControl else { return true }
+        if verdict.steps.isEmpty { return false }
+        return verdict.steps.contains { $0.action != .openApp && $0.action != .openURL }
+    }
+
     /// 规则命中时顺手拆出最简单的动作，省一次模型调用
     private static func quickSteps(for text: String, action: ControlAction, verb: String) -> [ControlStep] {
         switch action {
@@ -130,6 +145,11 @@ enum ComputerControl {
             var name = text.replacingOccurrences(of: verb, with: "")
             for junk in ["帮我", "请", "一下", "打开", "启动", "这个应用", "吧", "。", "，"] {
                 name = name.replacingOccurrences(of: junk, with: "")
+            }
+            // 规则快路径只负责启动 App；“Safari 去某网站下载”这类后续动作交给 Agent。
+            if let boundary = name.range(of: #"(?:去|进入|访问|打开|搜索|下载|然后|接着)"#,
+                                         options: .regularExpression) {
+                name = String(name[..<boundary.lowerBound])
             }
             // 「打开 https://... 」当成开网页
             if let range = name.range(of: "http", options: .caseInsensitive),
@@ -220,7 +240,7 @@ enum ComputerControl {
                         ChatMessage("user", text)]
         guard let raw = try? await LlamaService.complete(
             baseURL: baseURL, model: model, messages: messages,
-            numCtx: 1024, temperature: 0.1, maxTokens: 180, timeout: 8
+            numCtx: LlamaService.unifiedNumCtx, temperature: 0.1, maxTokens: 180, timeout: 8
         ) else { return nil }
         guard let json = extractJSON(raw),
               let data = json.data(using: .utf8),

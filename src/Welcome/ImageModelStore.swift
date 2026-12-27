@@ -83,11 +83,9 @@ final class ImageModelStore: ObservableObject {
             }
         }
 
-        if let vols = try? fm.contentsOfDirectory(atPath: "/Volumes") {
-            for v in vols.sorted() where !v.hasPrefix(".") && v != "Macintosh HD" {
-                out.append(URL(fileURLWithPath: "/Volumes/\(v)/AI/comfyui/models"))
-                out.append(URL(fileURLWithPath: "/Volumes/\(v)/AI/ComfyUI/models"))
-            }
+        for v in AppLocations.mountedVolumeNames(includeSystemVolume: false) {
+            out.append(URL(fileURLWithPath: "/Volumes/\(v)/AI/comfyui/models"))
+            out.append(URL(fileURLWithPath: "/Volumes/\(v)/AI/ComfyUI/models"))
         }
         var seen = Set<String>()
         return out.filter { seen.insert($0.path).inserted }

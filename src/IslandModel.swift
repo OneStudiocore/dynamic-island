@@ -88,7 +88,7 @@ struct IslandGeometry: Equatable {
 /// 现在只维护「内容区需要多高」，外壳高度（顶栏 / 分隔线 / 内边距 / 段间距）只写一次，
 /// 面板总高一律由两者相加得出。
 /// AI 面板里的工作扩展页：技能商店 / 定时任务。
-enum WorkHubMode {
+enum WorkHubMode: Equatable {
     case skills
     case scheduled
     /// 本机别处正在跑的编码代理（Claude Code / Codex / DSH）
@@ -99,6 +99,10 @@ enum WorkHubMode {
     case health
     /// 面向新用户的三个安全示例流程
     case samples
+    /// v1.7 自动化配方与快捷动作
+    case recipes
+    /// 本地视觉模型 + GUI 工具的受控操控入口
+    case visionPilot
 }
 
 enum PanelMetrics {
@@ -144,11 +148,44 @@ enum PanelMetrics {
         static let music: CGFloat = 186
         /// 计时 / 剪贴板这类单卡片面板
         static let standard: CGFloat = 127
+
+        /// Skydive 风格紧凑操控条：顶部居中的宽胶囊，4K 下保持舒适可读宽度。
+        static let voicePilotWidth: CGFloat = 420
+        static let voicePilotInput: CGFloat = 46
+        static let voicePilotStatus: CGFloat = 28
+
+        static func voicePilotAnswerHeight(_ text: String) -> CGFloat {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return 0 }
+            let horizontalPadding: CGFloat = 26
+            let textWidth = voicePilotWidth - 32 - horizontalPadding
+            let font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
+            let rect = (trimmed as NSString).boundingRect(
+                with: CGSize(width: max(80, textWidth), height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: font],
+                context: nil
+            )
+            let lineHeight: CGFloat = 16
+            let lines = min(4, max(1, ceil(rect.height / lineHeight)))
+            return ceil(lines * lineHeight + 18)
+        }
+
+        static func voicePilotHeight(answer: String) -> CGFloat {
+            var h: CGFloat = 10 + voicePilotInput + 8
+                + voicePilotStatus + 12
+            let answerH = voicePilotAnswerHeight(answer)
+            if answerH > 0 { h += 8 + answerH }
+            return h.rounded()
+        }
     }
 
     // 外壳（ExpandedViews.content 里写死的那些数）
     static let topPad: CGFloat = 12
     static let bottomPad: CGFloat = 16
+    /// 聊天缩放条的底部间距。按 12pt 热区计算，2pt 是几何居中值；
+    /// 外框底部描边和投影会影响视觉重心，真机微调为 3pt。
+    static let chatResizeHandleBottomPad: CGFloat = 3
     /// 主页只把「底部」收干净；顶部必须和其他面板一样，
     /// 否则顶栏切页时整条菜单会上下跳 6pt（主页 6、别的页 12）。
     static let homeTopPad: CGFloat = 12
@@ -349,14 +386,43 @@ final class IslandModel: ObservableObject {
     }
 
     private var backdropWatch: Timer?
+    private var backdropRequestKey: String?
 
-    /// 量一次岛背后那块壁纸的亮度；换壁纸、展开主页时调用
+    /// 量一次岛背后那块壁纸的亮度；换壁纸、展开主页时调用。
+    /// 大图解码放到后台，避免展开动画第一帧被壁纸 IO/缩放卡住。
     func refreshBackdropLuma() {
+        if let debug = BackdropTone.debugOverride() {
+            if abs(debug - backdropLuma) > 0.01 { backdropLuma = debug }
+            return
+        }
+
         guard let screen = NSScreen.main else { return }
         let band = CGRect(x: screen.frame.midX - 320, y: screen.frame.maxY - 360,
                           width: 640, height: 300)
-        let value = BackdropTone.luma(behind: band, on: screen)
-        if abs(value - backdropLuma) > 0.01 { backdropLuma = value }
+        guard let url = NSWorkspace.shared.desktopImageURL(for: screen) else {
+            if abs(backdropLuma) > 0.01 { backdropLuma = 0 }
+            return
+        }
+
+        let frame = screen.frame
+        let key = BackdropTone.cacheKey(url: url, screenFrame: frame, rect: band)
+        if let cached = BackdropTone.cachedLuma(forKey: key) {
+            if abs(cached - backdropLuma) > 0.01 { backdropLuma = cached }
+            return
+        }
+        guard backdropRequestKey != key else { return }
+        backdropRequestKey = key
+
+        DispatchQueue.global(qos: .utility).async {
+            let value = BackdropTone.luma(url: url, screenFrame: frame, rect: band)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.backdropRequestKey == key else { return }
+                self.backdropRequestKey = nil
+                if abs(value - self.backdropLuma) > 0.01 {
+                    self.backdropLuma = value
+                }
+            }
+        }
     }
 
     /// 主页露着的时候低频复查，换了壁纸不用重开 App
@@ -456,13 +522,26 @@ final class IslandModel: ObservableObject {
         settingsVisible || (expanded && !codingMode && panel == .chat)
     }
 
-    /// 每 5 秒检查一次，但 AI 状态不可见时只保留轻量定时器、不发本地网络请求。
+    /// AI 界面可见时每 5 秒探测；不可见时彻底停掉定时器，避免收起后仍周期性唤醒。
     func startLlamaHealthWatch() {
+        updateLlamaHealthTimer()
+    }
+
+    func updateLlamaHealthTimer() {
+        guard llamaHealthVisible else {
+            healthTimer?.invalidate()
+            healthTimer = nil
+            return
+        }
         guard healthTimer == nil else { return }
-        Task { @MainActor in await probeLlamaHealth() }
         let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.llamaHealthVisible else { return }
+                guard let self else { return }
+                guard self.llamaHealthVisible else {
+                    self.healthTimer?.invalidate()
+                    self.healthTimer = nil
+                    return
+                }
                 await self.probeLlamaHealth()
             }
         }
@@ -472,6 +551,7 @@ final class IslandModel: ObservableObject {
     }
 
     func probeLlamaHealth() async {
+        updateLlamaHealthTimer()
         guard !chatBusy else { return }          // 正在生成时不掺一脚，免得抢连接
         guard let base = LlamaService.baseURL(llamaEndpoint) else {
             llamaConnected = false
@@ -630,10 +710,11 @@ final class IslandModel: ObservableObject {
     }
 
     @Published var llamaEndpoint: String =
-        UserDefaults.standard.string(forKey: "llamaEndpoint") ?? "http://127.0.0.1:11434"
+        UserDefaults.standard.string(forKey: "llamaEndpoint") ?? AppEndpoints.ollamaDefault
     @Published var llamaModels: [String] = []
-    /// Ollama capabilities 里带 vision 的模型名（真实判定，不靠名字猜）
+    /// Ollama capabilities 里带 vision / tools 的模型名（真实判定，不靠名字猜）
     @Published var visionModels: Set<String> = []
+    @Published var toolModels: Set<String> = []
     @Published var visionCapsLoaded = false
     /// 后端回报的真实输入（prompt）token，用来校准上下文环；输出 token 不计入上下文占用
     @Published var measuredContextTokens: Double = 0
@@ -646,6 +727,31 @@ final class IslandModel: ObservableObject {
     /// 至少探过一次，界面上不再显示"检测中"
     @Published var llamaHealthChecked = false
     @Published var llamaModel: String = UserDefaults.standard.string(forKey: "llamaModel") ?? ""
+    /// 视觉操控专用端点与模型：留空就沿用上面的本地 Ollama 槽位，互不抢占
+    @Published var guiEndpoint: String = UserDefaults.standard.string(forKey: "guiEndpoint") ?? ""
+    @Published var guiModel: String = UserDefaults.standard.string(forKey: "guiModel") ?? ""
+    /// 只有在「视觉操控」页点开始时置位，普通对话不受影响
+    @Published var visionUsesGuiEndpoint = false
+
+    /// 专用端点是否已配好（地址和模型名都不为空）
+    var guiEndpointActive: Bool {
+        !guiEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !guiModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// 视觉操控入口统一打标记：紧凑语音条和完整视觉页都调它，避免两条路径漏掉
+    func markVisionRun(needsScreenVision: Bool = true) {
+        visionUsesGuiEndpoint = needsScreenVision && guiEndpointActive
+    }
+
+    /// 专用端点按 Ollama 协议访问（路径拼 api/chat），所以末尾的 /v1 要去掉，
+    /// 用户填 8099 或 8099/v1 都当同一个服务。
+    var guiEndpointBase: URL? {
+        var raw = guiEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        while raw.hasSuffix("/") { raw.removeLast() }
+        if raw.hasSuffix("/v1") { raw.removeLast(3) }
+        return LlamaService.baseURL(raw)
+    }
 
     /// 哪些模型被用户点名「改用神经引擎版」，按模型名记，切回来还记得
     /// 设置页里「+」弹出的本机模型清单
@@ -691,6 +797,15 @@ final class IslandModel: ObservableObject {
     @Published var chatSearchVisible = false
     @Published var chatSearchText = ""
     @Published var workHubMode: WorkHubMode? = nil
+
+    /// 视觉操控的紧凑语音云会话。激活后顶部岛体从大面板切到中等云，而不是停留在完整工作台。
+    @Published var voicePilotActive = false
+    /// 本轮语音是否更像电脑操控任务；仅用于状态文案，最终分流仍走 sendChat/Agent 工具链。
+    @Published var voicePilotControlHint = false
+    var voicePilotStartTurnIndex = 0
+    private var voicePilotToken = UUID()
+    private var voicePilotTransitionUntil = Date.distantPast
+
     /// 外部 CLI 会话列表，打开「外部会话」页时现扫一次
     @Published var externalSessions: [ExternalSession] = []
     @Published var externalSessionsLoading = false
@@ -832,6 +947,8 @@ final class IslandModel: ObservableObject {
         let continuation: CheckedContinuation<String, Never>
     }
     private var pendingAgentToolCall: PendingAgentToolCall?
+    /// 最近一次内置工具返回的图片（如 GUI 截图），由 Agent 工具循环取走。
+    private var lastAgentToolImages: [String] = []
 
     /// `local.ask_user` 等待用户在输入框 / 快捷按钮回答时的挂起点。
     private var pendingQuestionContinuation: CheckedContinuation<String, Never>?
@@ -1492,6 +1609,13 @@ final class IslandModel: ObservableObject {
     /// 官方液态玻璃边缘带的宽度（pt，设计值）
     @Published var glassBand: Double =
         UserDefaults.standard.object(forKey: "ui.band") as? Double ?? 24
+    /// 玻璃 tint 的基准亮度：0 = 近黑 tint，1 = 纯白。
+    /// 纯黑桌面下官方折射材质几乎无采样信息，默认垫一点亮度让玻璃表面可被读出。
+    @Published var glassTintLuma: Double =
+        UserDefaults.standard.object(forKey: "ui.glassLuma") as? Double ?? 0.14
+    /// 玻璃顶部镜面高光强度：0 = 关闭；默认保留克制的边缘反光。
+    @Published var glassHighlight: Double =
+        UserDefaults.standard.object(forKey: "ui.glassHighlight") as? Double ?? 0.18
     /// 展开态是否使用官方液态玻璃材质；关掉则透明区像素级透出壁纸（零模糊）
     @Published var glassExpanded: Bool =
         UserDefaults.standard.object(forKey: "ui.glassExpanded") as? Bool ?? false
@@ -1895,6 +2019,22 @@ final class IslandModel: ObservableObject {
     var snapshotOverride: IslandGeometry?
     var snapshotHideLock = false
 
+    /// 紧凑语音云只展示本次进入后最新一条可阅读的 AI 文本；工具 JSON/思考块不进回答条。
+    var voicePilotAnswer: String {
+        guard voicePilotActive, voicePilotStartTurnIndex < chatTurns.count else { return "" }
+        for turn in chatTurns[voicePilotStartTurnIndex...].reversed() where turn.role == "assistant" {
+            var text = MCPToolSyntax.strip(turn.text)
+            text = text.replacingOccurrences(
+                of: #"(?s)<think>.*?(</think>|$)"#,
+                with: "",
+                options: .regularExpression
+            )
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { return text }
+        }
+        return ""
+    }
+
     var geometry: IslandGeometry {
         if let o = snapshotOverride { return o }
         // 展开态：标准面板 404×192；启动台 / AI 对话单独放大，看得清
@@ -1904,7 +2044,10 @@ final class IslandModel: ObservableObject {
             var h: CGFloat = 192
             // 代码控制台可能从主页/聊天任何位置进入，尺寸只认 codingMode，
             // 不再依赖 panel 恰好停在 .chat；否则会按主页高度收尾，下半截直接透明。
-            if codingMode {
+            if voicePilotActive {
+                w = PanelMetrics.Content.voicePilotWidth
+                h = PanelMetrics.Content.voicePilotHeight(answer: voicePilotAnswer)
+            } else if codingMode {
                 w = base + 680
                 h = PanelMetrics.height(PanelMetrics.Content.coding)
             } else {
@@ -1948,11 +2091,18 @@ final class IslandModel: ObservableObject {
             let size = CGSize(width: w * k * screenScale,
                               height: h * k * screenScale + extraH + headerExtra)
             let radius = min(CGFloat(cornerRadius), h * k / 2) * screenScale
-            // 刘海形态：贴住屏幕最顶（无 topInset），上圆角为 0 像真刘海；灵动岛形态悬浮全圆角
-            if effectiveDeviceKind == .notch {
-                return IslandGeometry(size: size, topInset: 0, topRadius: 0, bottomRadius: radius)
+            let attachedToTop = effectiveDeviceKind == .notch
+            let topInset = CGFloat(WindowGeometry.outerTopInset(
+                attachedToTop: attachedToTop,
+                userTopInset: compactTopInset,
+                compactScale: Double(compactScale)
+            ))
+            // 刘海形态：贴住屏幕最顶（无 topInset），上圆角为 0 像真刘海；灵动岛形态悬浮全圆角。
+            // 悬浮形态不能再写死 8pt：必须与收起胶囊的顶部锚点一致，展开时才不会向下跳。
+            if attachedToTop {
+                return IslandGeometry(size: size, topInset: topInset, topRadius: 0, bottomRadius: radius)
             }
-            return IslandGeometry(size: size, topInset: 8 * screenScale, topRadius: radius, bottomRadius: radius)
+            return IslandGeometry(size: size, topInset: topInset, topRadius: radius, bottomRadius: radius)
         }
 
         // 收起态 / 临时 HUD：更小、更贴近屏幕顶部
@@ -2015,7 +2165,12 @@ final class IslandModel: ObservableObject {
                                   bottomRadius: bottomR, xOffset: xOffset)
         }
         let radius = r * c
-        return IslandGeometry(size: size, topInset: CGFloat(compactTopInset) * c,
+        let topInset = CGFloat(WindowGeometry.outerTopInset(
+            attachedToTop: false,
+            userTopInset: compactTopInset,
+            compactScale: Double(c)
+        ))
+        return IslandGeometry(size: size, topInset: topInset,
                               topRadius: radius, bottomRadius: radius, xOffset: xOffset)
     }
 
@@ -2030,6 +2185,10 @@ final class IslandModel: ObservableObject {
         refreshWeather()
         volume = AudioService.shared.volume()
         lastVolume = volume
+        // 【对标 Veylit】音量由 CoreAudio 设备/音量/静音事件推送；共享时钟不再周期读取。
+        AudioService.shared.startMonitoring { [weak self] value in
+            self?.receiveVolume(value)
+        }
         refreshStats()
         pollNowPlaying()
 
@@ -2049,7 +2208,7 @@ final class IslandModel: ObservableObject {
             timer.remaining = max(0, timer.remaining - elapsed)
             if timer.remaining <= 0 { finishTimer() }
         }
-        if tickCount % 2 == 0 { refreshVolume() }
+        // 音量由 CoreAudio 属性监听推送，不再挂在共享时钟上周期读取。
         // 音乐没在放、也没开着音乐面板时，没必要每秒去问一遍 MediaRemote / QuickTime（AX 遍历不便宜）
         let musicHot = (nowPlaying?.isPlaying ?? false) || panel == .music || !lyricLines.isEmpty
         if tickCount % (musicHot ? 4 : 12) == 0 { pollNowPlaying() }
@@ -2087,6 +2246,9 @@ final class IslandModel: ObservableObject {
         if inside {
             collapseWork?.cancel()
             collapseWork = nil
+            // 视觉操控入口需要先真的收回药丸，再向下长成云；这半秒内光标仍在原面板区域，
+            // 不能被悬停检测立刻拉回大面板。
+            if Date() < voicePilotTransitionUntil { return }
             guard !hovered else { return }
             guard expandWork == nil else { return }
             if hoverExpandDelay > 0 {
@@ -2145,6 +2307,75 @@ final class IslandModel: ObservableObject {
         if timer.running { return .timer }
         if nowPlaying != nil { return .music }
         return panel
+    }
+
+    // MARK: - 视觉操控紧凑语音云
+
+    /// 从 AI 大面板进入：先收回普通药丸，再展开成中等云，保留用户要求的两段形变。
+    func enterVoicePilot() {
+        let token = UUID()
+        voicePilotToken = token
+        workHubMode = .visionPilot
+        voicePilotAnswerReset()
+
+        if expanded {
+            voicePilotTransitionUntil = Date().addingTimeInterval(0.52)
+            expandWork?.cancel()
+            collapseWork?.cancel()
+            withAnimation(Self.geometrySpring) {
+                hovered = false
+                pinned = false
+            }
+            beginMorph(0.42)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.46) { [weak self] in
+                self?.openVoicePilot(token: token)
+            }
+        } else {
+            openVoicePilot(token: token)
+        }
+    }
+
+    private func openVoicePilot(token: UUID) {
+        guard voicePilotToken == token else { return }
+        voicePilotTransitionUntil = .distantPast
+        voicePilotActive = true
+        voicePilotAnswerReset()
+        workHubMode = nil
+        panel = .chat
+        pinned = true
+        hovered = true
+        armPanelSwitchGrace(0.65)
+        beginMorph(0.56)
+    }
+
+    private func voicePilotAnswerReset() {
+        voicePilotStartTurnIndex = chatTurns.count
+        voicePilotControlHint = false
+    }
+
+    /// 用户主动展开完整对话，或出现审批/Agent 提问时回到既有聊天界面，绝不绕过批准链路。
+    func exitVoicePilotToChat() {
+        voicePilotToken = UUID()
+        voicePilotTransitionUntil = .distantPast
+        voicePilotActive = false
+        workHubMode = nil
+        panel = .chat
+        pinned = true
+        hovered = true
+        armPanelSwitchGrace(0.55)
+        beginMorph(0.5)
+    }
+
+    func closeVoicePilot() {
+        voicePilotToken = UUID()
+        voicePilotTransitionUntil = .distantPast
+        voicePilotActive = false
+        workHubMode = nil
+        withAnimation(Self.geometrySpring) {
+            hovered = false
+            pinned = false
+        }
+        beginMorph(0.42)
     }
 
     /// 正在生成回答时，鼠标移出也不收起（免得打断）；草稿不算。
@@ -2273,6 +2504,19 @@ final class IslandModel: ObservableObject {
         UserDefaults.standard.set(value, forKey: "llamaEndpoint")
         llamaConnected = false
         refreshLlamaModels()
+    }
+
+    /// 视觉操控专用端点：不动 Ollama 那个槽位
+    func saveGuiEndpoint(_ value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guiEndpoint = trimmed
+        UserDefaults.standard.set(trimmed, forKey: "guiEndpoint")
+    }
+
+    func saveGuiModel(_ value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guiModel = trimmed
+        UserDefaults.standard.set(trimmed, forKey: "guiModel")
     }
 
     func collapseIfIdleAndAway() {
@@ -3146,9 +3390,25 @@ final class IslandModel: ObservableObject {
 
             let base = LlamaService.baseURL(llamaEndpoint)
             let chosen = llamaModel.isEmpty ? (llamaModels.first ?? "") : llamaModel
+            let useAgentLoop = agentLoopEnabled
             chatBusy = true
             Task {
-                var verdict = ComputerControl.ruleJudge(text)
+                // 本地规则只用于语音云状态提示；启用 Agent 工具循环时不再先跑一遍
+                // 旧的“判定→审批卡→单步执行”链路，避免“打开微信”被误判后直接弹审批/画叉。
+                let ruleVerdict = ComputerControl.ruleJudge(text)
+                if useAgentLoop {
+                    await MainActor.run {
+                        self.controlCheckDone = false
+                        self.chatBusy = false
+                        if self.voicePilotActive {
+                            self.voicePilotControlHint = ruleVerdict.isControl
+                        }
+                        self.chatWithTools(prompt: text, images: images, alreadyAppended: true)
+                    }
+                    return
+                }
+
+                var verdict = ruleVerdict
                 // 规则已经定死要执行、且动作拆得出来，就不再多问模型
                 if !verdict.isControl || verdict.steps.isEmpty {
                     if let base, !chosen.isEmpty,
@@ -3159,10 +3419,11 @@ final class IslandModel: ObservableObject {
                 await MainActor.run {
                     self.controlCheckDone = false
                     self.chatBusy = false
-                    if verdict.isControl && !self.prefersAgentFileTools(text) {
+                    if self.voicePilotActive {
+                        self.voicePilotControlHint = verdict.isControl
+                    }
+                    if verdict.isControl {
                         self.runControl(text: text, images: images, verdict: verdict, alreadyAppended: true)
-                    } else if self.agentLoopEnabled {
-                        self.chatWithTools(prompt: text, images: images, alreadyAppended: true)
                     } else {
                         self.plainChat(prompt: text, images: images, alreadyAppended: true)
                     }
@@ -3207,7 +3468,7 @@ final class IslandModel: ObservableObject {
         }
         runChat(text: prompt, images: images, alreadyAppended: alreadyAppended) { [weak self] history in
             guard let self else { return }
-            try await self.streamIntoLastTurn(history: history, images: images)
+            _ = try await self.streamIntoLastTurn(history: history, images: images)
         }
     }
 
@@ -3245,7 +3506,10 @@ final class IslandModel: ObservableObject {
     /// 云端和本地共用一条出口，MCP 工具循环和普通聊天都走它。
     private func streamIntoLastTurn(history: [ChatMessage],
                                     images: [String],
-                                    preferStructuredOutput: Bool = false) async throws {
+                                    preferStructuredOutput: Bool = false,
+                                    nativeTools: [LlamaService.ToolDefinition]? = nil,
+                                    maxTokens: Int? = nil,
+                                    timeout: TimeInterval = 300) async throws -> [LlamaService.ToolCall] {
         if let cloud = activeCloudProvider {
             try await CloudChatService.chat(
                 provider: cloud, messages: history, temperature: aiTemperature,
@@ -3257,13 +3521,19 @@ final class IslandModel: ObservableObject {
                 onMetrics: { [weak self] promptTokens, _ in
                     self?.measuredContextTokens = Double(promptTokens)
                 })
-            return
+            return []
         }
 
-        guard let base = LlamaService.baseURL(llamaEndpoint) else { return }
-        var chosen = llamaModel.isEmpty ? (llamaModels.first ?? "") : llamaModel
+        // 视觉操控页单独配了端点时走那一条，普通对话继续用本地 Ollama 槽位
+        let usingGuiEndpoint = visionUsesGuiEndpoint && guiEndpointActive
+        let targetEndpoint = usingGuiEndpoint ? guiEndpoint : llamaEndpoint
+        let resolved = usingGuiEndpoint ? (guiEndpointBase ?? LlamaService.baseURL(guiEndpoint)) : LlamaService.baseURL(targetEndpoint)
+        guard let base = resolved else { return [] }
+        var chosen = usingGuiEndpoint
+            ? guiModel
+            : (llamaModel.isEmpty ? (llamaModels.first ?? "") : llamaModel)
         // 带图但当前模型看不了图时，自动换成列表里的视觉模型，别让模型瞎编
-        if !images.isEmpty, !canSeeImages(chosen) {
+        if !usingGuiEndpoint, !images.isEmpty, !canSeeImages(chosen) {
             if let vision = pickVisionModel(excluding: chosen) {
                 visionNotice = "已临时改用视觉模型 \(vision)"
                 chosen = vision
@@ -3272,14 +3542,22 @@ final class IslandModel: ObservableObject {
                 throw LlamaError.visionUnsupported(chosen)
             }
         }
-        // 点亮闪电且盘上真有 CoreML 包时，改走神经引擎；失败会回到下面的 GGUF 路径
-        if images.isEmpty, try await tryANE(history: history, chosen: chosen) {
-            return
+        // 原生工具只发给确实支持 tools 的最终模型；截图回灌后若降级到纯视觉模型，则退回文本协议。
+        let effectiveTools = (nativeTools?.isEmpty == false && supportsNativeTools(chosen)) ? nativeTools : nil
+        // Agent 循环需要容纳截图 token、工具 schema 和多轮结果；普通聊天仍沿用用户设置。
+        let effectiveCtx = preferStructuredOutput ? max(aiNumCtx, 8192) : aiNumCtx
+        let effectiveTemperature = preferStructuredOutput ? min(aiTemperature, 0.2) : aiTemperature
+        // 点亮闪电且盘上真有 CoreML 包时，改走神经引擎；结构化 Agent 循环不能走无工具协议的 ANE 快路。
+        if !preferStructuredOutput, images.isEmpty, try await tryANE(history: history, chosen: chosen) {
+            return []
         }
-        try await LlamaService.chat(
+        return try await LlamaService.chat(
             baseURL: base, model: chosen, messages: history,
-            numCtx: aiNumCtx, temperature: aiTemperature,
+            numCtx: effectiveCtx, temperature: effectiveTemperature,
+            maxTokens: maxTokens,
             think: preferStructuredOutput ? false : nil,
+            tools: effectiveTools,
+            timeout: timeout,
             onDelta: { [weak self] delta in
                 guard let self, let idx = self.chatTurns.indices.last else { return }
                 self.chatTurns[idx].text += delta
@@ -3406,14 +3684,8 @@ final class IslandModel: ObservableObject {
         return !llamaModel.isEmpty || !llamaModels.isEmpty
     }
 
-    /// 文件管理类指令优先交给 Agent 工具循环，而不是旧的“开 App / 跑 shell”规则控制。
-    private func prefersAgentFileTools(_ text: String) -> Bool {
-        let keywords = ["删除", "删掉", "移动文件", "移到", "改名", "重命名", "批量改",
-                        "写入文件", "新建文件", "创建文件", "整理文件", "归档文件"]
-        return keywords.contains { text.contains($0) }
-    }
-
-    func chatWithTools(prompt: String, images: [String], alreadyAppended: Bool = false) {
+    func chatWithTools(prompt: String, images initialImages: [String], alreadyAppended: Bool = false) {
+        var images = initialImages
         chatDraft = ""
         pendingImages.removeAll()
         showAttachMenu = false
@@ -3434,6 +3706,8 @@ final class IslandModel: ObservableObject {
             guard let self else { return }
             var extra: [ChatMessage] = []
             var failure: String?
+            var executedToolCalls = 0
+            var autoContinuations = 0
 
             // 打开自动朗读时改成「边生成边念」：不再等整段说完
             let live = self.autoSpeak
@@ -3442,15 +3716,32 @@ final class IslandModel: ObservableObject {
                                               voice: SpeechService.shared.voiceID)
             }
 
-            // 云端给 6 轮（可包含提问/审批后续跑）；本地小模型收敛弱，限制轮数避免反复调工具。
-            let maxToolRounds = self.activeCloudProvider != nil ? 6 : 4
+            // 长流程需要「截图 → 点击 → 再截图」多轮；本地模型也给足步数，靠审批和结果裁剪控风险。
+            let maxToolRounds = self.activeCloudProvider != nil ? 18 : 10
+            GUILoopGuard.shared.reset()
+            GUICandidates.focusHint = prompt
+            // 本机内置工具优先走原生 function-calling；MCP 外部工具仍可由文本协议补充。
+            // 原生工具定义只传给确实支持 tools 的本地模型，不影响云端或纯文本链路。
+            let nativeBuiltinTools = self.activeCloudProvider == nil && AgentToolCenter.isEnabled
+            // 本机内置工具走原生 function-calling；外部 MCP 工具继续由文本协议补充。
+            let useNativeTools = nativeBuiltinTools
+            let nativeDefinitions = nativeBuiltinTools ? AgentToolCenter.ollamaTools(for: prompt) : nil
             for round in 0..<maxToolRounds {
-                let history = self.buildHistory(extra: extra, includeAgentTools: true)
+                let history = self.buildHistory(extra: extra,
+                                                includeAgentTools: true,
+                                                nativeToolProtocol: useNativeTools,
+                                                compactExecution: true)
                 if round == 0 { self.screenCleanupAfterSend() }
+                let nativeCalls: [LlamaService.ToolCall]
                 do {
-                    try await self.streamIntoLastTurn(history: history,
-                                                       images: images,
-                                                       preferStructuredOutput: true)
+                    nativeCalls = try await self.streamIntoLastTurn(
+                        history: history,
+                        images: images,
+                        preferStructuredOutput: true,
+                        nativeTools: nativeDefinitions,
+                        maxTokens: 900,
+                        timeout: 300
+                    )
                 } catch {
                     let cancelled = Task.isCancelled || (error as? URLError)?.code == .cancelled
                     if !cancelled { failure = "（生成失败：\(error.localizedDescription)）" }
@@ -3459,12 +3750,44 @@ final class IslandModel: ObservableObject {
                 }
 
                 let answer = self.chatTurns.last?.text ?? ""
-                let call = round < maxToolRounds - 1 ? MCPToolSyntax.parse(answer) : nil
+                let canCallMoreTools = round < maxToolRounds - 1
+                let textCall = MCPToolSyntax.parse(answer)
+                let nativeCall = nativeCalls
+                    .first(where: { !$0.toolName.isEmpty })
+                    .map { MCPToolSyntax.Call(tool: $0.toolName, argsJSON: $0.argumentsJSON) }
+                let call = canCallMoreTools ? (nativeCall ?? textCall) : nil
                 if call != nil, live {
                     // 这一段是给工具用的，不是给人听的话，别把工具名念出来
                     StreamingSpeaker.shared.stop()
                 }
-                guard round < maxToolRounds - 1, let call else { break }
+
+                if call == nil {
+                    let strippedAnswer = MCPToolSyntax.strip(answer)
+                    // 原生 tool_calls 模式下，模型没有发起调用通常就是最终答复；
+                    // 不再用关键词启发式强行续跑，避免完成后又多打两三轮到上下文爆满。
+                    let shouldNudge = !useNativeTools
+                        && canCallMoreTools
+                        && AgentToolCenter.shouldAutoContinue(
+                            prompt: prompt,
+                            answer: strippedAnswer,
+                            executedToolCalls: executedToolCalls,
+                            autoContinuationCount: autoContinuations
+                        )
+                    guard shouldNudge else { break }
+
+                    autoContinuations += 1
+                    extra.append(ChatMessage("assistant", strippedAnswer))
+                    extra.append(ChatMessage("user", """
+                    【系统续跑】不要把控制权交还给用户，也不要等待用户补充下一步。
+                    原始目标：\(prompt)
+
+                    如果目标还没完成，立刻选择并调用下一个最合适的工具；若确实遇到密码、支付、验证码、系统授权、最终保存/下载确认或用户明确要求停下的节点，再说明阻塞原因。不要重复已经成功完成的动作。
+                    """))
+                    if let idx = self.chatTurns.indices.last { self.chatTurns[idx].text = "" }
+                    continue
+                }
+
+                guard let call else { break }
                 if live {
                     StreamingSpeaker.shared.begin(rate: SpeechService.shared.rate,
                                                   voice: SpeechService.shared.voiceID)
@@ -3477,19 +3800,34 @@ final class IslandModel: ObservableObject {
                     self.chatTurns[idx].text = "正在\(label)…"
                 }
 
+                if let blocked = GUILoopGuard.shared.beforeRun(call) {
+                    if let idx = self.chatTurns.indices.last {
+                        self.chatTurns[idx].text = blocked + "试过的编号：\(GUILoopGuard.shared.blockedIndices)。"
+                    }
+                    failure = nil
+                    break
+                }
+
                 let result: String
                 if AgentToolCenter.isBuiltin(call.tool) {
                     if AgentToolCenter.isInteractive(call.tool) {
                         result = await requestAgentQuestion(call)
                     } else if AgentToolCenter.requiresApproval(call.tool) {
-                        // 变更类工具：先确认备份策略，再走“单次批准 / 本会话授权”。
-                        if let snapshot = await ensureBackupPolicy(for: call.tool) {
+                        // 文件 / 命令类工具先确认备份策略；GUI 操控不产生文件快照。
+                        let snapshot: Bool? = AgentToolCenter.needsBackupConfirmation(call.tool)
+                            ? await ensureBackupPolicy(for: call.tool)
+                            : false
+                        if let snapshot {
                             let category = AgentToolCenter.category(for: call.tool)
-                            if AgentGrantStore.shared.isGranted(category) {
+                            let grants = AgentGrantStore.shared
+                            if grants.isGranted(category) {
+                                let approvalMode = grants.isExplicitlyGranted(category)
+                                    ? "本会话已授权：\(category)"
+                                    : "低风险自动执行：\(category)"
                                 result = await executeAgentCall(
                                     call,
                                     snapshot: snapshot,
-                                    approvalMode: "本会话已授权：\(category)")
+                                    approvalMode: approvalMode)
                             } else {
                                 result = await requestAgentApproval(call,
                                                                     originalPrompt: prompt,
@@ -3511,20 +3849,64 @@ final class IslandModel: ObservableObject {
                     }
                 }
 
-                extra.append(ChatMessage("assistant", MCPToolSyntax.strip(answer)))
-                extra.append(ChatMessage("user", """
-                【工具 \(call.tool) 的返回】
-                \(String(result.prefix(6000)))
+                GUILoopGuard.shared.afterRun(call, result: result)
+                executedToolCalls += 1
+                let toolImages = self.lastAgentToolImages
+                self.lastAgentToolImages = []
 
-                请基于这个结果继续回答；还需要别的工具就再调一个，不用了就给出最终答案，不要再重复上面的工具块。
-                """))
+                // 长任务可能连续截图/读目录；只保留最新图片，并把较早的大段工具输出裁短。
+                for index in extra.indices where extra[index].role == "user" {
+                    extra[index].images = []
+                    if extra[index].text.hasPrefix("【工具"), extra[index].text.count > 2200 {
+                        extra[index].text = String(extra[index].text.prefix(2200))
+                            + "\n〔较早的工具返回已精简，只保留前段关键信息〕"
+                    }
+                }
+                if !toolImages.isEmpty { images = toolImages }
+
+                let userRejected = result.contains("用户拒绝") || result.contains("用户取消")
+                let continuationInstruction: String
+                if userRejected {
+                    continuationInstruction = "用户没有批准本次操作。不要重复请求同一个动作；直接说明已停止，并询问是否换一种方式。"
+                } else {
+                    continuationInstruction = """
+                    这是中间结果，不是任务结束。不要复述结果，不要写长段解释；下一步必须直接调用最合适的工具。需要观察就截图/查状态，需要操作就调用 GUI、浏览器或文件工具；普通步骤之间不要询问用户是否继续。只有任务完成、到达用户指定停止点，或遇到密码、支付、验证码、系统授权、最终保存/下载确认时才用简短文字停下说明。
+                    """
+                }
+
+                // 命中明确错误签名时，追加针对性恢复动作，避免小模型无视报错重复同一调用。
+                let recoveryHint = userRejected
+                    ? nil
+                    : AgentRecoveryHint.hint(tool: call.tool, result: result)
+
+                let assistantEcho = nativeCall != nil
+                    ? "调用工具 \(call.tool)"
+                    : MCPToolSyntax.strip(answer)
+                extra.append(ChatMessage("assistant", assistantEcho))
+                extra.append(ChatMessage("user", """
+                【原始目标】
+                \(prompt)
+
+                【工具 \(call.tool) 的返回】
+                \(String(result.prefix(5000)))
+
+                \(continuationInstruction)
+                \(recoveryHint.map { "\n【针对本次结果的恢复要求】\n\($0)\n" } ?? "")
+                还需要工具就立即发起下一次调用；不要再重复已经完成的调用。
+                \(GUILoopGuard.shared.blockedIndices.isEmpty ? "" : "已经点过但没进展的编号：\(GUILoopGuard.shared.blockedIndices)，换一个目标或先滚动/展开再试。")
+                """, images: toolImages))
 
                 if let idx = self.chatTurns.indices.last { self.chatTurns[idx].text = "" }
             }
 
             if let idx = self.chatTurns.indices.last {
                 self.chatTurns[idx].text = MCPToolSyntax.strip(self.chatTurns[idx].text)
-                if self.chatTurns[idx].text.isEmpty, let failure { self.chatTurns[idx].text = failure }
+                if self.chatTurns[idx].text.isEmpty, let failure {
+                    self.chatTurns[idx].text = failure
+                } else if self.chatTurns[idx].text.isEmpty, failure == nil, executedToolCalls > 0 {
+                    self.chatTurns[idx].text = "已完成本轮 \(executedToolCalls) 个操作。"
+                    self.chatTurns[idx].thought = ""
+                }
                 self.chatTurns[idx].failed = (failure != nil)
             }
             if failure == nil { self.llamaConnected = true }
@@ -3537,6 +3919,8 @@ final class IslandModel: ObservableObject {
             if failure == nil, !answer.isEmpty {
                 MemoryStore.shared.remember(question: prompt, answer: answer)
             }
+            // 这一轮操控结束，专用端点不再影响后续对话
+            self.visionUsesGuiEndpoint = false
         }
         chatTask = task
     }
@@ -3590,8 +3974,10 @@ final class IslandModel: ObservableObject {
                            approval: approvalMode,
                            backupDir: execution.backupDir,
                            result: execution.text)
+            self.lastAgentToolImages = execution.images
             return execution.text
         } catch {
+            self.lastAgentToolImages = []
             if error is AgentBackupError {
                 // 快照过大等策略错误后，下一次变更重新询问备份方式，而不是一直沿用自动快照。
                 agentBackupPolicy = nil
@@ -3652,6 +4038,9 @@ final class IslandModel: ObservableObject {
         case "local.run_shell": reason = "终端命令可能修改文件或系统状态"
         case "local.delete_file": reason = "删除文件需要你确认"
         case "local.move_file", "local.batch_rename": reason = "移动 / 改名文件需要你确认"
+        case "local.open_app", "local.open_url": reason = "打开应用或网页会离开当前工作区，需要你确认"
+        case "local.mouse_action": reason = "虚拟鼠标可能点错按钮，需要你确认"
+        case "local.keyboard_action": reason = "虚拟键盘可能输入或触发快捷键，需要你确认"
         default: reason = "写入 / 覆盖文件需要你确认"
         }
 
@@ -3676,6 +4065,14 @@ final class IslandModel: ObservableObject {
             brief = "会先移入废纸篓；若未确认系统备份，还会在 Agent 备份目录留一份删除前副本。"
         case "local.move_file", "local.batch_rename":
             brief = "移动 / 改名前会按备份策略保存原文件，目标重名时请确认是否覆盖。"
+        case "local.open_app":
+            brief = "批准后会启动指定应用；应用内的点击、输入和下载仍会逐步请求确认。"
+        case "local.open_url":
+            brief = "批准后会用默认浏览器打开这个网址；网页中的下载、支付或授权操作仍需你确认。"
+        case "local.mouse_action":
+            brief = "批准后会把鼠标移动到指定位置并发送点击 / 滚动事件；涉及支付、删除、授权弹窗时请直接接管。"
+        case "local.keyboard_action":
+            brief = "批准后会向当前前台 App 发送文字或快捷键；密码、验证码和系统授权请由你手动输入。"
         default:
             brief = "文件内容会按下面的正文写入；覆盖已有文件前请确认。"
         }
@@ -3683,7 +4080,9 @@ final class IslandModel: ObservableObject {
         pendingTicket = ticket
         pendingApproval = [step]
         approvalDetail = preview.detail
-        if call.tool == "local.run_shell" {
+        if ["local.open_app", "local.open_url", "local.mouse_action", "local.keyboard_action"].contains(call.tool) {
+            approvalBrief = brief
+        } else if call.tool == "local.run_shell" {
             approvalBrief = brief + (snapshot
                 ? " 终端命令可能改到无法预判的文件，自动快照不能覆盖命令内部行为，请谨慎确认。"
                 : " 你已确认时间机器 / 外置盘备份就绪。")
@@ -3912,21 +4311,35 @@ final class IslandModel: ObservableObject {
         if let pending = pendingAgentToolCall, pending.ticketID == ticket.id {
             pendingAgentToolCall = nil
             ApprovalBridge.archive(id: ticket.id)
+            let agentCategory = AgentToolCenter.category(for: pending.call.tool)
             guard reply.approved else {
+                AgentAudit.logApproval(ticketID: ticket.id,
+                                       tool: pending.call.tool,
+                                       approved: false,
+                                       approver: reply.approver,
+                                       scope: "内置工具",
+                                       note: reply.note,
+                                       argumentsJSON: pending.call.argsJSON)
                 pending.continuation.resume(returning: "用户拒绝了这次操作，工具没有执行。请直接说明未执行，并询问是否要换一种方式。")
                 return
             }
-            let category = AgentToolCenter.category(for: pending.call.tool)
             if rememberAgentGrant {
-                AgentGrantStore.shared.grant(category)
+                AgentGrantStore.shared.grant(agentCategory)
             }
+            AgentAudit.logApproval(ticketID: ticket.id,
+                                   tool: pending.call.tool,
+                                   approved: true,
+                                   approver: reply.approver,
+                                   scope: rememberAgentGrant ? "本会话允许 \(agentCategory)" : "单次批准",
+                                   note: reply.note,
+                                   argumentsJSON: pending.call.argsJSON)
             chatBusy = true
             Task {
                 let result = await self.executeAgentCall(
                     pending.call,
                     snapshot: pending.snapshot,
                     approvalMode: rememberAgentGrant
-                        ? "用户批准并在本会话允许 \(category)"
+                        ? "用户批准并在本会话允许 \(agentCategory)"
                         : "用户单次批准")
                 pending.continuation.resume(returning: result)
             }
@@ -3937,29 +4350,75 @@ final class IslandModel: ObservableObject {
             pendingMCPCall = nil
             ApprovalBridge.archive(id: ticket.id)
             guard reply.approved else {
+                AgentAudit.logApproval(ticketID: ticket.id,
+                                       tool: pending.call.tool,
+                                       approved: false,
+                                       approver: reply.approver,
+                                       scope: "MCP 工具",
+                                       note: reply.note,
+                                       argumentsJSON: pending.call.argsJSON)
                 pending.continuation.resume(returning: "用户拒绝了这次 MCP 工具调用，工具没有执行。请直接说明未执行，并询问是否要换一种方式。")
                 return
             }
+            AgentAudit.logApproval(ticketID: ticket.id,
+                                   tool: pending.call.tool,
+                                   approved: true,
+                                   approver: reply.approver,
+                                   scope: "MCP 单次批准",
+                                   note: reply.note,
+                                   argumentsJSON: pending.call.argsJSON)
             chatBusy = true
             Task {
                 let result: String
                 do {
                     result = try await MCPHub.shared.callTool(id: pending.call.tool,
                                                               argumentsJSON: pending.call.argsJSON)
+                    AgentAudit.log(tool: pending.call.tool,
+                                   category: "MCP",
+                                   target: pending.call.tool,
+                                   argumentsJSON: pending.call.argsJSON,
+                                   approval: "MCP 用户批准",
+                                   backupDir: nil,
+                                   result: result)
                 } catch {
-                    result = "工具调用失败：\(error.localizedDescription)"
+                    let failure = "工具调用失败：\(error.localizedDescription)"
+                    AgentAudit.log(tool: pending.call.tool,
+                                   category: "MCP",
+                                   target: pending.call.tool,
+                                   argumentsJSON: pending.call.argsJSON,
+                                   approval: "MCP 用户批准 / 执行失败",
+                                   backupDir: nil,
+                                   result: failure)
+                    result = failure
                 }
                 await MainActor.run { pending.continuation.resume(returning: result) }
             }
             return
         }
 
+        let legacyArguments = ticket.steps
+            .map { "\($0.action): \($0.arg)" }
+            .joined(separator: "\n")
         guard reply.approved else {
+            AgentAudit.logApproval(ticketID: ticket.id,
+                                   tool: "computer_control",
+                                   approved: false,
+                                   approver: reply.approver,
+                                   scope: "传统控制单",
+                                   note: reply.note,
+                                   argumentsJSON: legacyArguments)
             appendAssistant("「\(reply.approver)」没批：\(reply.note.isEmpty ? "没写理由" : reply.note)。单子作废，电脑一下都没动。")
             ApprovalBridge.archive(id: ticket.id)
             return
         }
 
+        AgentAudit.logApproval(ticketID: ticket.id,
+                               tool: "computer_control",
+                               approved: true,
+                               approver: reply.approver,
+                               scope: "传统控制单",
+                               note: reply.note,
+                               argumentsJSON: legacyArguments)
         chatBusy = true
         chatTurns.append(.init(role: "assistant", text: ""))
 
@@ -3985,6 +4444,13 @@ final class IslandModel: ObservableObject {
                     lines.append("")
                     lines.append("过程 MD：\(url.path)")
                 }
+                AgentAudit.log(tool: "computer_control",
+                               category: "电脑控制",
+                               target: ticket.id,
+                               argumentsJSON: legacyArguments,
+                               approval: "用户单次批准",
+                               backupDir: nil,
+                               result: lines.joined(separator: "\n"))
                 if let idx = chatTurns.indices.last {
                     chatTurns[idx].text = lines.joined(separator: "\n")
                 }
@@ -4113,18 +4579,29 @@ final class IslandModel: ObservableObject {
         guard let base = LlamaService.baseURL(llamaEndpoint) else { return }
         let models = llamaModels.isEmpty ? ((try? await LlamaService.models(baseURL: base)) ?? []) : llamaModels
         guard !models.isEmpty else { return }
-        var found: Set<String> = []
-        await withTaskGroup(of: (String, Bool).self) { group in
+        var vision: Set<String> = []
+        var tools: Set<String> = []
+        await withTaskGroup(of: (String, Bool, Bool).self) { group in
             for m in models {
                 group.addTask {
                     let caps = (try? await LlamaService.capabilities(baseURL: base, model: m)) ?? []
-                    return (m, caps.contains("vision"))
+                    return (m, caps.contains("vision"), caps.contains("tools"))
                 }
             }
-            for await (name, ok) in group where ok { found.insert(name) }
+            for await (name, canVision, canTool) in group {
+                if canVision { vision.insert(name) }
+                if canTool { tools.insert(name) }
+            }
         }
-        visionModels = found
+        visionModels = vision
+        toolModels = tools
         visionCapsLoaded = true
+    }
+
+    /// 当前模型是否支持 Ollama 原生工具调用；能力未拉取时只对已知本机模型保守开启。
+    private func supportsNativeTools(_ name: String) -> Bool {
+        if visionCapsLoaded { return toolModels.contains(name) }
+        return name.contains("qwen") || name.contains("gemma") || name.contains("gpt-oss")
     }
 
     /// 这个模型能不能看图：能力表拉到就以能力表为准，没拉到才退回按名字猜
@@ -4523,31 +5000,45 @@ final class IslandModel: ObservableObject {
     }
 
     /// 组历史：system 里带灵动岛实时数据；只有最新一轮保留图片，旧的用占位文字省 token
-    private func buildHistory(extra: [ChatMessage] = [], includeAgentTools: Bool = false) -> [ChatMessage] {
-        var system = islandContextSystem()
+    private func buildHistory(extra: [ChatMessage] = [],
+                              includeAgentTools: Bool = false,
+                              nativeToolProtocol: Bool = false,
+                              compactExecution: Bool = false) -> [ChatMessage] {
+        var system: String
+        if compactExecution {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "zh_CN")
+            formatter.dateFormat = "yyyy-MM-dd HH:mm EEEE"
+            system = """
+            你是灵动岛的本机操作 Agent，当前时间：\(formatter.string(from: Date()))。
+            只围绕用户的完整目标和最新工具结果行动；不要输出与任务无关的应用介绍、天气、记忆或长篇计划。
+            """
+        } else {
+            system = islandContextSystem()
+        }
 
-        // 屏幕上下文：这一次提问临时挂上的，发完就撤
-        if let block = screenContextBlock, !block.isEmpty {
+        // 屏幕上下文：这一次提问临时挂上的，发完就撤。GUI Agent 直接使用截图，不再重复注入 OCR 大文本。
+        if !compactExecution, let block = screenContextBlock, !block.isEmpty {
             system += "\n\n" + block
         }
 
-        // 长期记忆：按这条问题去翻旧账
+        // 长期记忆：按这条问题去翻旧账；紧凑执行循环中跳过，降低每轮 prompt 预处理耗时。
         let question = chatTurns.dropLast().last { $0.role == "user" }?.text ?? ""
-        if MemoryStore.shared.enabled, !question.isEmpty {
+        if !compactExecution, MemoryStore.shared.enabled, !question.isEmpty {
             let block = MemoryStore.shared.contextBlock(for: question)
             memoryHits = block.isEmpty ? 0 : block.components(separatedBy: "\n").filter { $0.hasPrefix("· ") }.count
             if !block.isEmpty { system += "\n\n" + block }
         }
 
-        // 外部工具清单
+        // 外部 MCP 工具清单：原生 function-calling 只映射内置工具，MCP 仍以文本说明补充。
         if MCPHub.shared.autoCall, MCPHub.shared.hasTools {
             let block = MCPHub.shared.promptBlock()
             if !block.isEmpty { system += "\n\n" + block }
         }
 
-        // 内置 Agent 工具：云端和已配置的本地模型都注入；普通问答不注入，避免模型无故吐工具块。
+        // 内置 Agent 工具：原生 tools 只注入行为规则和 API schema；文本协议注入完整 JSON 说明。
         if includeAgentTools, (activeCloudProvider != nil || localChatConfigured),
-           let block = AgentToolCenter.promptBlock() {
+           let block = nativeToolProtocol ? AgentToolCenter.behaviorPromptBlock() : AgentToolCenter.promptBlock() {
             system += "\n\n" + block
         }
 
@@ -5291,22 +5782,23 @@ final class IslandModel: ObservableObject {
 
     // MARK: - 音量
 
-    private func refreshVolume() {
-        let v = AudioService.shared.volume()
+    private func receiveVolume(_ v: Double) {
+        guard v.isFinite else { return }
+        let value = min(max(v, 0), 1)
         if lastVolume < 0 {
-            lastVolume = v
-            volume = v
+            lastVolume = value
+            volume = value
             return
         }
-        if abs(v - lastVolume) > 0.012 {
-            lastVolume = v
-            volume = v
+        if abs(value - lastVolume) > 0.012 {
+            lastVolume = value
+            volume = value
             if !selfAdjustingVolume && showVolumeHUD && !inQuietHours {
                 showTransient(.volume, duration: hudDuration)
             }
-        } else if abs(v - volume) > 0.0005 {
+        } else if abs(value - volume) > 0.0005 {
             // 外部音量可能在阈值内缓慢变化；但数值真没变时不要重复 @Published 唤醒整棵视图树。
-            volume = v
+            volume = value
         }
     }
 
@@ -5642,18 +6134,10 @@ final class IslandModel: ObservableObject {
         }
     }
 
-    /// 找可用的 ffmpeg：优先外置盘自带的静态包，其次常见安装路径
+    /// 找可用的 ffmpeg：App 包内 → 外置 DynamicIsland/bin → Homebrew → /usr/local。
+    /// 路径解析统一走 `AppLocations`，兼容非 `macos` 卷名的外置数据盘。
     private static var ffmpegURL: URL? {
-        let candidates: [String] = [
-            Bundle.main.resourcePath.map { $0 + "/ffmpeg" },
-            "/Volumes/macos/DynamicIsland/bin/ffmpeg",
-            "/opt/homebrew/bin/ffmpeg",
-            "/usr/local/bin/ffmpeg",
-        ].compactMap { $0 }
-        for c in candidates where FileManager.default.isExecutableFile(atPath: c) {
-            return URL(fileURLWithPath: c)
-        }
-        return nil
+        AppLocations.bundledTool(named: "ffmpeg")
     }
 
     /// 问 AI：图片进多模态附件，可读文本塞进输入草稿，再切到对话页
@@ -5674,6 +6158,124 @@ final class IslandModel: ObservableObject {
         }
         partsWorkbenchOpen = false
         panel = .chat
+    }
+
+    // MARK: - v1.7 快捷动作
+
+    enum QuickTextAction {
+        case summarize
+        case translate
+    }
+
+    /// 从系统文件选择器明确挑文件，再进入对应工作台操作页。
+    /// 这里不自动把文件塞进源槽：仍需用户从左列拖入，保持工作台统一交互。
+    func pickFilesForQuickOp(_ op: WorkbenchOp) {
+        let openPanel = NSOpenPanel()
+        openPanel.allowsMultipleSelection = true
+        openPanel.canChooseDirectories = false
+        openPanel.canChooseFiles = true
+        openPanel.prompt = op == .compress ? "压缩这些文件" : "转换这些文件"
+        guard openPanel.runModal() == .OK, !openPanel.urls.isEmpty else { return }
+
+        stash(urls: openPanel.urls)
+        workHubMode = nil
+        panel = .files
+        partsWorkbenchOpen = true
+        openOp(op)
+        showTransient(.notice(L("文件已加入左列，请拖入源槽")), duration: 1.8)
+    }
+
+    /// 读取剪贴板并生成可确认的 AI 草稿；不自动发送，避免误消耗模型或覆盖当前对话。
+    func prepareClipboardAction(_ action: QuickTextAction) {
+        let raw = NSPasteboard.general.string(forType: .string)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !raw.isEmpty else {
+            showTransient(.notice(L("剪贴板里没有可用文字")), duration: 1.5)
+            return
+        }
+
+        let clipped = String(raw.prefix(12_000))
+        switch action {
+        case .summarize:
+            chatDraft = L("请总结下面的剪贴板内容，保留关键结论、数字和待办：\n\n") + clipped
+        case .translate:
+            chatDraft = L("请翻译下面的内容：如果主要是中文就译成自然英文，否则译成简体中文；保留原有分段和术语：\n\n") + clipped
+        }
+        workHubMode = nil
+        panel = .chat
+    }
+
+    // MARK: - URL Scheme / CLI 路由
+
+    /// 处理 `dynamicisland://` 深链。外部入口只做导航、草稿和预览，不直接执行危险操作。
+    func handleRoute(_ route: IslandRoute) {
+        switch route {
+        case let .open(panelName, hubName):
+            if let hubName {
+                openHub(named: hubName)
+            } else {
+                workHubMode = nil
+                if let panelName, let target = IslandPanel(rawValue: panelName) {
+                    panel = target
+                }
+            }
+            revealFromExternalRoute()
+
+        case .ask(let text):
+            workHubMode = nil
+            panel = .chat
+            chatDraft = text
+            revealFromExternalRoute()
+
+        case .clipboard(let action):
+            revealFromExternalRoute()
+            prepareClipboardAction(action == "translate" ? .translate : .summarize)
+
+        case .workbench(let opName):
+            revealFromExternalRoute()
+            pickFilesForQuickOp(opName == "convert" ? .convert : .compress)
+
+        case .recipe(let id):
+            openHub(named: "recipes")
+            RecipeStore.shared.focusRecipe(id: id)
+            revealFromExternalRoute()
+
+        case .settings(let rawSection):
+            let section = rawSection.flatMap { SettingsSection(rawValue: $0) }
+            openSettings(section: section)
+        }
+    }
+
+    @discardableResult
+    func openHub(named id: String) -> Bool {
+        let mode: WorkHubMode?
+        switch id {
+        case "skills": mode = .skills
+        case "scheduled": mode = .scheduled
+        case "external": mode = .external
+        case "agent": mode = .agent
+        case "health": mode = .health
+        case "samples": mode = .samples
+        case "recipes": mode = .recipes
+        default: mode = nil
+        }
+        guard let mode else { return false }
+        panel = .chat
+        workHubMode = mode
+        return true
+    }
+
+    private func revealFromExternalRoute() {
+        collapseWork?.cancel()
+        collapseWork = nil
+        expandWork?.cancel()
+        expandWork = nil
+        locked = true
+        pinned = true
+        withAnimation(Self.spring) {
+            hovered = true
+        }
+        beginMorph()
     }
 
     // MARK: - 操作页（压缩 / 转换）
@@ -6068,6 +6670,8 @@ final class IslandModel: ObservableObject {
         d.set(glassStrength, forKey: "ui.glass")
         d.set(glassExpanded, forKey: "ui.glassExpanded")
         d.set(glassBand, forKey: "ui.band")
+        d.set(glassTintLuma, forKey: "ui.glassLuma")
+        d.set(glassHighlight, forKey: "ui.glassHighlight")
         d.set(panelScale, forKey: "ui.panelScale")
         d.set(cornerRadius, forKey: "ui.radius")
         d.set(compactTopInset, forKey: "ui.compactTop")
@@ -6189,7 +6793,14 @@ final class IslandModel: ObservableObject {
         launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 
-    func openSettings() {
+    func openSettings(section: SettingsSection? = nil, anchor: String? = nil) {
+        let targetSection = section ?? SettingsState.shared.section
+        if let section {
+            SettingsState.shared.section = section
+        }
+        if let anchor {
+            SettingsSearchCenter.shared.jump = .init(section: targetSection, anchor: anchor)
+        }
         onOpenSettings?()
     }
 

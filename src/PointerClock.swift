@@ -33,6 +33,8 @@ final class PointerClock {
     private var timed: [(interval: TimeInterval, last: CFTimeInterval, handler: () -> Void)] = []
     private(set) var location: CGPoint = NSEvent.mouseLocation
     private var lastEmitted: CGPoint?
+    /// 最近一次真实位移时间；低频轮询可用它判断用户是否还在操作电脑。
+    private(set) var lastMovementAt: Date?
     /// 鼠标从什么时候开始没动过；一动就清空
     private var stillSince: Date?
 
@@ -82,6 +84,7 @@ final class PointerClock {
         location = p
         let moved = (lastEmitted != p)
         lastEmitted = p
+        if moved { lastMovementAt = Date() }
         for h in handlers { h(p, moved) }
         let now = CACurrentMediaTime()
         for i in dividers.indices {

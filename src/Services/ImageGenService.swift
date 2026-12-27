@@ -46,7 +46,7 @@ final class ImageGenService {
 
     /// 端点可在设置里改，默认本机 ComfyUI
     var endpoint: String {
-        UserDefaults.standard.string(forKey: "imggen.endpoint") ?? "http://127.0.0.1:8188"
+        UserDefaults.standard.string(forKey: "imggen.endpoint") ?? AppEndpoints.comfyUIDefault
     }
 
     /// 当前跑着的任务：用来支持「停止」——先掐本地等待，再让服务端中断采样，别白烧 GPU

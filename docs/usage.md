@@ -66,6 +66,68 @@
 - 完成后可直接把产出槽里的文件拖到桌面、访达窗口或外置盘；同盘默认按访达拖拽规则移动，跨盘默认复制，按住 Option 可强制复制。
 - 右侧同时提供「问 AI」「打开」「在访达显示」「隔空投送」和「移出暂存」。
 
+## 自动化配方与快捷动作
+
+在 AI 侧边栏点「快捷配方」（魔法棒图标）打开配方中心。v1.7 第一阶段提供**手动触发的文件夹整理配方**和高频快捷入口；文件夹监听、定时触发和 App 联动会在后续版本继续补。
+
+### 快捷动作
+
+- **压缩文件 / 转换格式**：通过系统文件选择器把文件加入工作台左列，再按页面提示拖入源槽。不会绕过工作台“必须从左列拖入源槽”的交互。
+- **总结剪贴板 / 翻译剪贴板**：读取当前剪贴板文字并生成 AI 输入草稿，不会自动发送，确认后再回车。
+
+### 文件夹配方
+
+内置「整理下载」「整理桌面」「下载按月份归档」，也可以新建自定义文件夹：
+
+1. 选择要整理的文件夹和分类方式：按类型、类型 + 月份，或只按月份。
+2. 点「生成预览」，查看前几项移动映射、文件数量、总大小和跳过项。
+3. 确认后才执行；重名文件会自动追加 `1`、`2` 序号，不覆盖已有文件。
+4. 只整理所选文件夹的顶层文件，不会递归进入已有子文件夹。
+
+为避免误操作，`/`、系统目录、`/Applications` 和用户主目录本身不能作为配方根；下载、桌面、文稿子目录和外置盘目录可以选择。
+
+执行前会自动复制受影响文件到 `~/Documents/灵动岛/Agent备份/`。如果总大小超过 2GB，会要求先确认时间机器或外置盘备份；确认已有系统备份后，本次只保存移动清单。
+
+每次执行的完整映射、失败原因和恢复说明保存在：
+
+```text
+~/Documents/灵动岛/Recipe记录/runs/<时间批次>/
+```
+
+在「最近执行与撤销」里可以把成功移动的文件移回原位置；如果原位置后来出现同名文件，撤销时不会覆盖，而会生成带“撤销时重名”后缀的新文件。配方移动和撤销也会写入 Agent 月度审计记录。
+
+## URL Scheme 与命令行
+
+v1.7 开发版注册 `dynamicisland://` 和 `lingdongdao://` 两种 URL Scheme，并在 `Tools/island` 提供命令行封装。
+
+```bash
+./Tools/island open files          # 打开文件面板
+./Tools/island hub recipes         # 打开配方中心
+./Tools/island ask "总结剪贴板"     # 填入 AI 输入框，但不自动发送
+./Tools/island summarize           # 生成剪贴板总结草稿
+./Tools/island convert             # 拉起文件选择并进入转换流程
+./Tools/island recipe              # 打开配方中心
+./Tools/island recipe <配方 UUID>   # 定位配方并生成预览，不自动执行
+./Tools/island settings            # 打开设置窗口
+```
+
+也可以直接用系统 `open`：
+
+```bash
+open 'dynamicisland://open?hub=recipes'
+open 'dynamicisland://ask?text=你好'
+open 'dynamicisland://workbench?op=compress'
+```
+
+安全边界：网页和外部 App 也能唤起 URL，因此深链只负责导航、填草稿、生成配方预览或拉起系统文件选择器；不会通过 URL 自动执行文件整理、删除、移动、Agent 命令或发送 AI 消息。
+
+如果希望在任意目录直接输入 `island`，可自行建立软链接：
+
+```bash
+mkdir -p ~/bin
+ln -sf "$(pwd)/Tools/island" ~/bin/island
+```
+
 ## 授权与「要我动手？」卡片
 
 灵动岛想动电脑时（跑命令、跑 AppleScript、打开 App），会先攒着不执行，在对话里弹一张卡片：
@@ -131,8 +193,8 @@ AI 侧边栏「更多」中还提供：
 
 ```bash
 ./build.sh          # 编译成 灵动岛.app（增量走 SwiftPM，失败退回全量 swiftc）
-./Tools/run-tests.sh  # 纯逻辑测试：验签、路径守卫、审批文案、SSE、剪贴板、窗口几何、设置快照
-./Tools/make-dmg.sh 1.6.0  # 打 DMG，输出 sha256
+./Tools/run-tests.sh  # 纯逻辑测试：验签、路径守卫、配方规划、URL 路由、审批文案、SSE、剪贴板、窗口几何、设置快照
+./Tools/make-dmg.sh 1.7.0  # 打 DMG，输出 sha256
 ```
 
 有 Developer ID 证书时可以带签名和公证：
@@ -140,7 +202,7 @@ AI 侧边栏「更多」中还提供：
 ```bash
 SIGN_IDENTITY="Developer ID Application: xxx (TEAMID)" \
 NOTARY_PROFILE="island-notary" \
-./Tools/make-dmg.sh 1.6.0
+./Tools/make-dmg.sh 1.7.0
 ```
 
 ## 排查与帮助

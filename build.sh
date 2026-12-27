@@ -65,6 +65,9 @@ if "$SWIFTC" -O Tools/make-icon.swift -o build/make-icon \
    && ./build/make-icon build \
    && iconutil -c icns build/AppIcon.iconset -o build/AppIcon.icns; then
   cp build/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
+elif [ -f build/AppIcon.icns ]; then
+  cp build/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
+  echo "==> 图标重新生成失败，复用上次的 build/AppIcon.icns"
 else
   echo "==> 图标生成失败，跳过（App 会用系统默认图标）"
 fi

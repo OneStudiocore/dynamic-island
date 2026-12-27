@@ -17,6 +17,11 @@ final class DictationService: ObservableObject {
     /// 每次有新的识别结果就回调，参数是当前整段文字（不是增量）
     var onText: ((String) -> Void)?
 
+    /// 语音视觉任务使用：检测到一段有效文字后，停顿一段时间自动结束。
+    var autoStopOnSilence = false
+    var silenceInterval: TimeInterval = 1.5
+    var onAutoFinalized: ((String) -> Void)?
+
     private let engine = AVAudioEngine()
     private var recognizer: SFSpeechRecognizer?
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -26,6 +31,8 @@ final class DictationService: ObservableObject {
     private var startToken = UUID()
     private var levelTick = 0
     private var tapInstalled = false
+    private var silenceWorkItem: DispatchWorkItem?
+    private var autoFinalized = false
 
     var isAvailable: Bool {
         SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))?.isAvailable == true
@@ -40,6 +47,8 @@ final class DictationService: ObservableObject {
         message = nil
         transcript = ""
         level = 0
+        autoFinalized = false
+        silenceWorkItem?.cancel()
         let token = UUID()
         startToken = token
 
@@ -58,11 +67,34 @@ final class DictationService: ObservableObject {
 
     func stop() {
         startToken = UUID()
+        silenceWorkItem?.cancel()
+        silenceWorkItem = nil
         guard recording else { return }
         session = UUID()
         recording = false
         level = 0
         teardown()
+    }
+
+    private func scheduleSilenceCheck() {
+        guard autoStopOnSilence, recording, !autoFinalized else { return }
+        silenceWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.finishBySilence()
+        }
+        silenceWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + silenceInterval, execute: work)
+    }
+
+    private func finishBySilence() {
+        guard autoStopOnSilence, recording, !autoFinalized else { return }
+        let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        autoFinalized = true
+        silenceWorkItem?.cancel()
+        silenceWorkItem = nil
+        onAutoFinalized?(text)
+        stop()
     }
 
     // MARK: - 权限
@@ -140,6 +172,7 @@ final class DictationService: ObservableObject {
                 guard self.session == current else { return }
                 // 讲话大概 0.02~0.25，压到 0~1 给波形用
                 self.level = min(1, max(0, (value - 0.008) * 9))
+                if self.level > 0.08 { self.scheduleSilenceCheck() }
             }
         }
         tapInstalled = true
@@ -153,6 +186,9 @@ final class DictationService: ObservableObject {
                     let text = result.bestTranscription.formattedString
                     self.transcript = text
                     self.onText?(text)
+                    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        self.scheduleSilenceCheck()
+                    }
                     if result.isFinal {
                         self.stop()
                     }

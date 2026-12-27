@@ -104,6 +104,10 @@ enum UpdateChecker {
         (UserDefaults.standard.object(forKey: "update.auto") as? Bool) ?? true
     }
 
+    static var includePrereleaseEnabled: Bool {
+        UserDefaults.standard.bool(forKey: "update.prerelease")
+    }
+
 }
 
 // MARK: - 体积格式化

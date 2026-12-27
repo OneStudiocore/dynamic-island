@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import Carbon
 
 // 轻量断言（不引 XCTest：仓库是纯 swiftc 工程，测试脚本直接编这一份）
 var passed = 0
@@ -211,6 +212,17 @@ check("缩放有上下限") {
     try expectEqual(WindowGeometry.scale(screenWidth: 1728), 1.0)
     try expectEqual(WindowGeometry.scale(screenWidth: 3000), 1.7)
 }
+check("悬浮岛收起与展开共用顶部锚点") {
+    try expectEqual(WindowGeometry.outerTopInset(attachedToTop: false,
+                                                 userTopInset: 5,
+                                                 compactScale: 0.8), 4)
+    try expectEqual(WindowGeometry.outerTopInset(attachedToTop: true,
+                                                 userTopInset: 5,
+                                                 compactScale: 0.8), 0)
+    try expectEqual(WindowGeometry.outerTopInset(attachedToTop: false,
+                                                 userTopInset: -3,
+                                                 compactScale: 1), 0)
+}
 check("窗口不小于紧凑面板") {
     let s = WindowGeometry.desiredSize(screenWidth: 1512, screenHeight: 982, scale: 0.875,
                                        panelWidth: 560, panelScale: 1.1,
@@ -236,6 +248,53 @@ check("半点的抖动不重设窗口") {
                                             target: (0.3, 0, 1280, 864.2)))
     try expect(WindowGeometry.needsReframe(current: (0, 0, 1280, 864),
                                            target: (0, 0, 1280, 870)))
+}
+
+check("刘海宽度：无刘海永远为零") {
+    try expectEqual(WindowGeometry.notchWidth(screenWidth: 1440, safeAreaTop: 0,
+                                              auxiliaryGap: 200, profileWidth: 196), 0)
+    try expectEqual(WindowGeometry.notchWidth(screenWidth: .nan, safeAreaTop: 32,
+                                              auxiliaryGap: 200, profileWidth: 196), 0)
+}
+check("刘海宽度：系统辅助区优先于机型表") {
+    try expectEqual(WindowGeometry.notchWidth(screenWidth: 1512, safeAreaTop: 32,
+                                              auxiliaryGap: 203, profileWidth: 180), 203)
+}
+check("刘海宽度：异常间隙降级到机型再按比例") {
+    try expectEqual(WindowGeometry.notchWidth(screenWidth: 1512, safeAreaTop: 32,
+                                              auxiliaryGap: -1, profileWidth: 194), 194)
+    try expectEqual(WindowGeometry.notchWidth(screenWidth: 1000, safeAreaTop: 32,
+                                              auxiliaryGap: nil, profileWidth: nil), 122)
+    try expectEqual(WindowGeometry.notchWidth(screenWidth: 300, safeAreaTop: 32,
+                                              auxiliaryGap: 999, profileWidth: nil), 300)
+}
+check("visibleFrame 直接判定全屏且拒绝坏输入") {
+    try expect(WindowGeometry.visibleFrameIndicatesFullScreen(screenMaxY: 1000,
+                                                              visibleMaxY: 1000, visibleHeight: 1000))
+    try expect(!WindowGeometry.visibleFrameIndicatesFullScreen(screenMaxY: 1000,
+                                                               visibleMaxY: 975, visibleHeight: 975))
+    try expect(!WindowGeometry.visibleFrameIndicatesFullScreen(screenMaxY: 1000,
+                                                               visibleMaxY: 1000, visibleHeight: 0))
+}
+check("全屏窗口匹配点坐标和像素坐标") {
+    try expect(WindowGeometry.windowMatchesScreen(width: 1512, height: 982,
+                                                  screenWidth: 1512, screenHeight: 982, backingScale: 2))
+    try expect(WindowGeometry.windowMatchesScreen(width: 3024, height: 1964,
+                                                  screenWidth: 1512, screenHeight: 982, backingScale: 2))
+    try expect(!WindowGeometry.windowMatchesScreen(width: 1200, height: 800,
+                                                   screenWidth: 1512, screenHeight: 982, backingScale: 2))
+    try expect(!WindowGeometry.windowMatchesScreen(width: .infinity, height: 982,
+                                                   screenWidth: 1512, screenHeight: 982, backingScale: 2))
+}
+check("快捷键新增 Option-Space 且旧下标不变") {
+    try MainActor.assumeIsolated {
+        try expectEqual(HotKeyManager.presets[0].name, "⌥⌘ I")
+        try expectEqual(HotKeyManager.presets[1].name, "⌥⌘ 空格")
+        try expectEqual(HotKeyManager.presets[2].name, "⌃⌥ 空格")
+        try expectEqual(HotKeyManager.presets[3].name, "⌥ 空格")
+        try expectEqual(HotKeyManager.presets[3].keyCode, UInt32(kVK_Space))
+        try expectEqual(HotKeyManager.presets[3].modifiers, UInt32(optionKey))
+    }
 }
 
 // MARK: - 7. 设置导出与恢复
@@ -407,6 +466,30 @@ check("裸工具调用可从正文剥离") {
     try expect(call.argsJSON.contains("printf"), "命令参数丢失")
     try expectEqual(MCPToolSyntax.strip(text), "前后")
 }
+check("自训小模型的裸动作 JSON 能翻译成工具调用") {
+    let bare = try expectNonNil(MCPToolSyntax.parse("{\"index\": 2}"), "裸 index 没翻译")
+    try expectEqual(bare.tool, "local.mouse_action")
+    try expect(bare.argsJSON.contains("\"index\":2") || bare.argsJSON.contains("\"index\" : 2"), "index 丢了")
+    try expect(bare.argsJSON.contains("click"), "没补默认 click")
+
+    let named = try expectNonNil(
+        MCPToolSyntax.parse("{\"name\":\"gui.control\",\"arguments\":{\"action\":\"click\",\"index\":5}}"),
+        "带 name 的动作没翻译")
+    try expectEqual(named.tool, "local.mouse_action")
+    try expect(named.argsJSON.contains("5"), "index 丢了")
+
+    let openApp = try expectNonNil(
+        MCPToolSyntax.parse("{\"name\":\"open_app\",\"arguments\":{\"name\":\"Safari\"}}"),
+        "open_app 没翻译")
+    try expectEqual(openApp.tool, "local.open_app")
+    try expect(openApp.argsJSON.contains("Safari"), "应用名丢了")
+
+    let point = try expectNonNil(MCPToolSyntax.parse("{\"x\":0.5,\"y\":0.25}"), "坐标没翻译")
+    try expectEqual(point.tool, "local.mouse_action")
+
+    try expect(MCPToolSyntax.parse("候选控件：0 窗口标题「demo」") == nil)
+    try expectEqual(MCPToolSyntax.strip("开始 {\"index\": 2} 结束"), "开始  结束")
+}
 check("空工具名、坏 JSON 和未闭合块不执行") {
     try expect(MCPToolSyntax.parse("tool {\"tool\":\"  \",\"args\":{}}") == nil)
     try expect(MCPToolSyntax.parse("tool {bad json}") == nil)
@@ -493,6 +576,556 @@ check("百分比夹在 0…100，窗口未知时不显示假数") {
     try expectEqual(ContextMeter.percent(tokens: 2048, limit: 4096), 50)
     try expectEqual(ContextMeter.percent(tokens: 9000, limit: 4096), 100)
     try expectEqual(ContextMeter.percent(tokens: 500, limit: 0), 0)
+}
+
+// MARK: - 16. 自动化配方规划
+
+check("配方按扩展名归类，未知类型落入其他") {
+    try expectEqual(RecipeCategory.classify(fileName: "photo.HEIC"), .images)
+    try expectEqual(RecipeCategory.classify(fileName: "movie.mov"), .videos)
+    try expectEqual(RecipeCategory.classify(fileName: "report.PDF"), .documents)
+    try expectEqual(RecipeCategory.classify(fileName: "setup.dmg"), .installers)
+    try expectEqual(RecipeCategory.classify(fileName: "mystery.dat"), .other)
+}
+
+check("月份分组固定为 yyyy-MM") {
+    var c = DateComponents()
+    c.year = 2026
+    c.month = 1
+    c.day = 2
+    let date = Calendar(identifier: .gregorian).date(from: c)!
+    try expectEqual(RecipePlanner.monthGroup(from: date), "2026-01")
+}
+
+check("目标路径支持类型、类型月份和纯月份三种结构") {
+    let root = URL(fileURLWithPath: "/tmp/Downloads")
+    let byCategory = RecipePlanner.destinationURL(
+        fileName: "a.jpg", root: root, category: .images, month: "2026-12", strategy: .category)
+    try expectEqual(byCategory.path, "/tmp/Downloads/图片/a.jpg")
+
+    let byCategoryMonth = RecipePlanner.destinationURL(
+        fileName: "a.jpg", root: root, category: .images, month: "2026-12", strategy: .categoryMonth)
+    try expectEqual(byCategoryMonth.path, "/tmp/Downloads/图片/2026-12/a.jpg")
+
+    let byMonth = RecipePlanner.destinationURL(
+        fileName: "a.jpg", root: root, category: .images, month: "2026-12", strategy: .month)
+    try expectEqual(byMonth.path, "/tmp/Downloads/2026-12/a.jpg")
+}
+
+check("重名目标自动追加序号，不覆盖已有文件") {
+    let root = tmpRoot.appendingPathComponent("recipe-collision", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let desired = root.appendingPathComponent("a.png")
+    let source = root.appendingPathComponent("source.png")
+    try Data().write(to: desired)
+    var occupied = Set<String>()
+
+    let first = RecipePlanner.uniqueDestination(desired, source: source, occupied: &occupied)
+    try expectEqual(first.lastPathComponent, "a 1.png")
+    occupied.insert(first.path)
+    let second = RecipePlanner.uniqueDestination(desired, source: source, occupied: &occupied)
+    try expectEqual(second.lastPathComponent, "a 2.png")
+}
+
+check("配方只整理顶层文件，跳过隐藏项和子文件夹并处理目标重名") {
+    let root = tmpRoot.appendingPathComponent("recipe-downloads", isDirectory: true)
+    try? FileManager.default.removeItem(at: root)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try Data("img".utf8).write(to: root.appendingPathComponent("a.jpg"))
+    try Data("movie".utf8).write(to: root.appendingPathComponent("b.mp4"))
+    try Data("hidden".utf8).write(to: root.appendingPathComponent(".DS_Store"))
+    try FileManager.default.createDirectory(at: root.appendingPathComponent("已有文件夹"),
+                                            withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: root.appendingPathComponent("图片"),
+                                            withIntermediateDirectories: true)
+    try Data("old".utf8).write(to: root.appendingPathComponent("图片/a.jpg"))
+
+    let plan = try RecipePlanner.makePlan(root: root.path, strategy: .category)
+    try expectEqual(plan.items.count, 2)
+    try expectEqual(plan.skippedHidden, 1)
+    // 「已有文件夹」和已存在的分类目录「图片」都不会被递归整理。
+    try expectEqual(plan.skippedDirectories, 2)
+
+    let imageMove = try expectNonNil(plan.items.first { $0.category == "图片" }, "应生成图片移动项")
+    try expect((imageMove.destinationPath as NSString).lastPathComponent == "a 1.jpg",
+               "与目标目录已有文件重名时应追加序号：\(imageMove.destinationPath)")
+    try expect(imageMove.destinationPath.contains("/图片/"), "图片应进入图片分类目录")
+    try expect(plan.items.contains { $0.category == "视频" }, "视频应进入视频分类目录")
+}
+
+check("系统目录和用户主目录不能作为配方根") {
+    try expect(!RecipePlanner.isAllowedRoot("/"))
+    try expect(!RecipePlanner.isAllowedRoot("/System"))
+    try expect(!RecipePlanner.isAllowedRoot(NSHomeDirectory()))
+    try expect(RecipePlanner.isAllowedRoot(NSHomeDirectory() + "/Downloads"))
+    try expect(RecipePlanner.isAllowedRoot("/Volumes/External/资料"))
+}
+
+// MARK: - URL 路由
+
+check("URL Scheme 能解析面板、中心和中文草稿") {
+    try expectEqual(
+        IslandRouter.parse(URL(string: "dynamicisland://open?panel=files")!),
+        .open(panel: "files", hub: nil)
+    )
+    try expectEqual(
+        IslandRouter.parse(URL(string: "lingdongdao://open?hub=recipes")!),
+        .open(panel: nil, hub: "recipes")
+    )
+    try expectEqual(
+        IslandRouter.parse(URL(string: "dynamicisland://ask?text=%E6%80%BB%E7%BB%93%E4%B8%80%E4%B8%8B")!),
+        .ask(text: "总结一下")
+    )
+    try expectEqual(
+        IslandRouter.parse(URL(string: "dynamicisland:/recipe")!),
+        .recipe(id: nil)
+    )
+}
+
+check("URL Scheme 拒绝未知面板、非法配方 ID 和不支持的动作") {
+    try expectEqual(IslandRouter.parse(URL(string: "other://open?panel=files")!), nil)
+    try expectEqual(IslandRouter.parse(URL(string: "dynamicisland://open?panel=root")!), nil)
+    try expectEqual(IslandRouter.parse(URL(string: "dynamicisland://recipe?id=not-uuid")!), nil)
+    try expectEqual(IslandRouter.parse(URL(string: "dynamicisland://clipboard")!), nil)
+    try expectEqual(IslandRouter.parse(URL(string: "dynamicisland://delete-everything")!), nil)
+}
+
+check("URL Scheme 支持剪贴板、快捷工作台和设置路由") {
+    try expectEqual(
+        IslandRouter.parse(URL(string: "dynamicisland://clipboard?action=translate")!),
+        .clipboard(action: "translate")
+    )
+    try expectEqual(
+        IslandRouter.parse(URL(string: "dynamicisland://workbench?op=compress")!),
+        .workbench(op: "compress")
+    )
+    try expectEqual(
+        IslandRouter.parse(URL(string: "dynamicisland://settings")!),
+        .settings(section: nil)
+    )
+}
+
+// MARK: - 候选清单：AX 溢出菜单项过滤 / 名字归一
+
+check("AX 自动生成的溢出菜单项被识别为噪声") {
+    for title in [
+        "可对“Apple”快捷方式执行的更多操作",
+        "可对“极限竞速：地平线5网页版在线免费玩”快捷方式执行的更多操作",
+        "“应用商店”的更多操作",
+        "“Apple”的更多选项",
+        "More actions for “Apple”",
+        "Show more actions for “Apple”"
+    ] {
+        try expect(GUICandidates.isAuxiliaryNoise(title), "应判为噪声：\(title)")
+    }
+}
+
+check("真实按钮不会被误杀") {
+    for title in [
+        "更多操作",
+        "更多",
+        "添加扩展程序，保持井然有序、简化任务并提升浏览体验",
+        "返回",
+        "Apple",
+        "应用商店",
+        "买日历. 开始于2026年12月20日 15:00，结束于16:00。"
+    ] {
+        try expect(!GUICandidates.isAuxiliaryNoise(title), "不该判为噪声：\(title)")
+    }
+}
+
+check("名字归一去掉 AX 截断省略号") {
+    try expectEqual(GUICandidates.normalizedTitle("夜览…"), "夜览")
+    try expectEqual(GUICandidates.normalizedTitle("夜览..."), "夜览")
+    try expectEqual(GUICandidates.normalizedTitle("  夜览  "), "夜览")
+    try expectEqual(GUICandidates.normalizedTitle("买日历. 开始于2026年12月20日 15:00，结束于16:00。"),
+                    "买日历. 开始于2026年12月20日 15:00，结束于16:00。")
+}
+
+
+// MARK: - AppLocations 路径解析
+
+check("home 相对路径用 NSString 拼接，不依赖写死用户名") {
+    let got = AppLocations.home("Desktop/a.png")
+    let expected = (NSHomeDirectory() as NSString).appendingPathComponent("Desktop/a.png")
+    try expectEqual(got, expected)
+    try expect(got.hasPrefix("/Users/"), "主目录应在 /Users 下：\(got)")
+}
+
+check("应用支持目录落在 DynamicIsland 子目录") {
+    let url = AppLocations.supportDirectory("ANE")
+    try expect(url.path.hasSuffix("Application Support/DynamicIsland/ANE"), url.path)
+}
+
+check("外置优先目录始终是 DynamicIsland/<子目录> 结构（盘在不在都成立）") {
+    let url = AppLocations.externalDirectoryOrPreferred("VideoGen")
+    try expect(url.path.hasPrefix("/Volumes/"), url.path)
+    try expect(url.path.hasSuffix("DynamicIsland/VideoGen"), url.path)
+}
+
+check("dataDirectory 与外置优先目录在有外置数据盘时一致") {
+    if AppLocations.externalIslandRoot() != nil {
+        try expectEqual(AppLocations.dataDirectory("ANE").path,
+                        AppLocations.externalDirectory("ANE")?.path)
+    }
+}
+
+check("不存在的工具名返回 nil，且缓存失效可重复解析") {
+    try expectEqual(AppLocations.bundledTool(named: "island-no-such-tool-\(UUID().uuidString)"), nil)
+    AppLocations.invalidateExternalRootCache()
+    _ = AppLocations.externalIslandRoot()
+    AppLocations.invalidateExternalRootCache()
+}
+
+// MARK: - CoordinateNormalizer 坐标换算
+
+check("标准 0...1 坐标原样通过且无提示") {
+    let r = try CoordinateNormalizer.normalize(x: 0.5, y: 1.0)
+    try expectEqual(r.x, 0.5); try expectEqual(r.y, 1.0)
+    try expect(r.note == nil, "不应有换算提示：\(String(describing: r.note))")
+}
+
+check("0-999 刻度自动除以 1000") {
+    let r = try CoordinateNormalizer.normalize(x: 500, y: 250)
+    try expectEqual(r.x, 0.5); try expectEqual(r.y, 0.25)
+    try expect(r.note?.contains("1000") == true, "应提示千级换算")
+}
+
+check("轻微越界被钳制而不是报错") {
+    let r = try CoordinateNormalizer.normalize(x: 1.01, y: -0.01)
+    try expectEqual(r.x, 1.0); try expectEqual(r.y, 0.0)
+    try expect(r.note?.contains("钳制") == true, "应提示钳制")
+}
+
+check("大幅越界直接拒绝") {
+    var threw = false
+    do { _ = try CoordinateNormalizer.normalize(x: 5000, y: 0.5) }
+    catch CoordinateNormalizer.Failure.outOfRange { threw = true }
+    try expect(threw, "5000 属于像素级/异常值，应抛 outOfRange")
+}
+
+check("非有限坐标拒绝") {
+    var threw = false
+    do { _ = try CoordinateNormalizer.normalize(x: .nan, y: 0.5) }
+    catch CoordinateNormalizer.Failure.nonFinite { threw = true }
+    try expect(threw, "NaN 应抛 nonFinite")
+}
+
+// MARK: - AgentRecoveryHint 失败恢复提示
+
+check("辅助功能权限错误给出授权引导且不建议重试") {
+    let h = AgentRecoveryHint.hint(tool: "local.mouse_action",
+                                   result: "灵动岛还没有辅助功能权限。请在系统设置中允许。")
+    try expect(h?.contains("辅助功能") == true, "应提示辅助功能授权")
+    try expect(h?.contains("不要重复") == true, "应明确不要盲目重试")
+}
+
+check("网页 NOT_FOUND 建议换方式而非重复同文案") {
+    let h = AgentRecoveryHint.hint(tool: "local.web_click",
+                                   result: "页面上没找到写着「折扣」的可点元素。候选（前 40 个）：...")
+    try expect(h?.contains("不要用完全相同的文字再点一次") == true, "应阻止原样重复")
+}
+
+check("坐标错误给格式纠正") {
+    let h = AgentRecoveryHint.hint(tool: "local.mouse_action",
+                                   result: "坐标不合法：x=5000。请使用 0...1 的归一化坐标。")
+    try expect(h?.contains("0...1") == true, "应说明正确坐标格式")
+}
+
+check("空候选引导走截图坐标") {
+    let h = AgentRecoveryHint.hint(tool: "local.gui_candidates",
+                                   result: "候选控件：无（当前界面没有可读控件，可直接根据截图给坐标）")
+    try expect(h?.contains("截图") == true, "应引导截图坐标")
+}
+
+check("正常成功结果不注入恢复提示") {
+    try expect(AgentRecoveryHint.hint(tool: "local.mouse_action",
+                                      result: "单击 (50%, 50%)，屏幕点 100,200。") == nil,
+               "成功返回不应有恢复提示")
+}
+
+check("无关工具的普通文本不命中") {
+    try expect(AgentRecoveryHint.hint(tool: "local.read_file",
+                                      result: "文件内容：hello world") == nil,
+               "普通文件结果不应误判")
+}
+
+// MARK: - PathGuard 路径沙箱
+
+check("正常授权根内路径放行") {
+    let base = AppLocations.home(".pg-tests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(atPath: base + "/allowed",
+                                            withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(atPath: base) }
+    try expect(PathGuard.isInside(base + "/allowed/a/b.txt", root: base + "/allowed"),
+               "根内文件应放行")
+}
+
+check("前缀相似目录不得误放行（/a 与 /ab）") {
+    let base = AppLocations.home(".pg-tests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(atPath: base + "/a", withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(atPath: base + "/ab", withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(atPath: base) }
+    try expect(!PathGuard.isInside(base + "/ab/x.txt", root: base + "/a"),
+               "必须按路径段比较前缀")
+}
+
+check(".. 路径段拒绝，但文件名中的连续点不误伤") {
+    try expect(PathGuard.containsParentTraversal("/a/../etc") == true, "目录回溯应识别")
+    try expect(PathGuard.containsParentTraversal("/a/report..final.txt") == false,
+               "文件名里的两个点不是父目录段")
+    let base = AppLocations.home(".pg-tests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(atPath: base, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(atPath: base) }
+    try expect(PathGuard.isInside(base + "/report..final.txt", root: base),
+               "含连续点的合法文件名应在根内")
+    try expect(!PathGuard.isInside(base + "/allowed/../../escape", root: base + "/allowed"),
+               "词法回溯必须拒绝")
+}
+
+check("系统目录即使作为根内目标也拒绝") {
+    try expect(!PathGuard.isInside("/etc/passwd", root: "/"), "/etc 属于禁止根")
+    try expect(!PathGuard.isInside("/private/etc/passwd", root: "/private"), "/private 禁止")
+}
+
+check("父目录软链逃逸：已存在文件与未创建的新叶子都要拦截") {
+    let fm = FileManager.default
+    let base = AppLocations.home(".pg-symlink-\(UUID().uuidString)")
+    let allowed = base + "/allowed"
+    try fm.createDirectory(atPath: allowed, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(atPath: base) }
+    // allowed/escape -> /etc；hosts 存在，newfile 不存在（模拟 Agent 新建文件）。
+    try fm.createSymbolicLink(atPath: allowed + "/escape", withDestinationPath: "/etc")
+
+    let existing = PathGuard.canonical(allowed + "/escape/hosts")
+    try expect(!existing.hasPrefix(allowed + "/escape"),
+               "已存在文件应沿软链解析出授权根：\(existing)")
+    try expect(!PathGuard.isInside(allowed + "/escape/hosts", root: allowed),
+               "经软链访问 /etc 已存在文件必须拒绝")
+
+    let newLeaf = PathGuard.canonical(allowed + "/escape/island_new_file.txt")
+    try expect(!newLeaf.hasPrefix(allowed),
+               "不存在的叶子也要沿已存在的软链父目录解析出授权根：\(newLeaf)")
+    try expect(!PathGuard.isInside(allowed + "/escape/island_new_file.txt", root: allowed),
+               "经软链在系统目录新建文件必须拒绝")
+}
+
+// MARK: - ScrollPlanner 滚动量规整
+
+check("缺省滚动量为向下 5 行") {
+    try expectEqual(ScrollPlanner.lines(raw: nil), -5)
+}
+
+check("滚动量限幅到 ±12 并取整") {
+    try expectEqual(ScrollPlanner.lines(raw: 999), 12)
+    try expectEqual(ScrollPlanner.lines(raw: -999), -12)
+    try expectEqual(ScrollPlanner.lines(raw: 2.4), 2)
+}
+
+check("NaN/无穷大返回 nil 而不是 trap") {
+    try expect(ScrollPlanner.lines(raw: .nan) == nil, "NaN 应返回 nil")
+    try expect(ScrollPlanner.lines(raw: .infinity) == nil, "无穷大应返回 nil")
+}
+
+check("滚动拆块保持方向且每块不超过 3 行") {
+    let down = ScrollPlanner.chunks(total: -5)
+    try expectEqual(down, [-3, -2])
+    let up = ScrollPlanner.chunks(total: 12)
+    try expectEqual(up, [3, 3, 3, 3])
+    try expect(ScrollPlanner.chunks(total: 0).isEmpty, "0 行应为空")
+}
+
+// MARK: - EndpointProbe 端点诊断
+
+check("视觉端点保持独立默认槽且裁剪尾斜杠") {
+    let suite = "endpoint-probe-test-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defaults.removePersistentDomain(forName: suite)
+    defer { defaults.removePersistentDomain(forName: suite) }
+    try expectEqual(AppEndpoints.gui(base: defaults), AppEndpoints.guiShimDefault)
+    defaults.set("http://127.0.0.1:9999/", forKey: AppEndpoints.DefaultsKey.guiEndpoint)
+    try expectEqual(AppEndpoints.gui(base: defaults), "http://127.0.0.1:9999/")
+    try expectEqual(AppEndpoints.normalizedBase(" http://127.0.0.1:9999/// "),
+                    "http://127.0.0.1:9999")
+}
+
+check("端点 URL 展示移除 query 密码与账号密码") {
+    let shown = EndpointProbe.displayURL("http://admin:p4ss@127.0.0.1:8099/api?token=secret&x=1")
+    try expect(shown.contains("127.0.0.1:8099"), "应保留主机端口")
+    try expect(!shown.contains("p4ss"), "不得保留 URL 密码")
+    try expect(!shown.contains("secret"), "不得保留 query token")
+}
+
+check("HTTP 状态与网络错误归类") {
+    try expectEqual(EndpointProbe.classify(httpStatus: 200, error: nil), .reachable)
+    try expectEqual(EndpointProbe.classify(httpStatus: 404, error: nil), .degraded)
+    let refused = NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost)
+    try expectEqual(EndpointProbe.classify(httpStatus: nil, error: refused), .unreachable)
+    let badURL = NSError(domain: NSURLErrorDomain, code: NSURLErrorBadURL)
+    try expectEqual(EndpointProbe.classify(httpStatus: nil, error: badURL), .invalidURL)
+}
+
+check("诊断包写入端点健康表与 JSON") {
+    let fm = FileManager.default
+    let base = AppLocations.home(".pg-health-\(UUID().uuidString)")
+    try fm.createDirectory(atPath: base, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(atPath: base) }
+    let statuses = [
+        EndpointProbe.Status(name: "测试服务", url: "http://127.0.0.1:1", healthPath: "/health",
+                             state: .unreachable, detail: "连接被拒绝", latencyMS: 3)
+    ]
+    let dir = try DiagnosticExporter.writeBundle(
+        version: "test",
+        reportText: "体检",
+        destinationDirectory: URL(fileURLWithPath: base),
+        defaultsRaw: [:],
+        logs: [],
+        health: statuses
+    )
+    let md = try String(contentsOf: dir.appendingPathComponent("诊断信息.md"), encoding: .utf8)
+    try expect(md.contains("端点健康探测"), "应含健康表标题")
+    try expect(md.contains("连接被拒绝"), "应含错误详情")
+    let json = try Data(contentsOf: dir.appendingPathComponent("endpoint-health.json"))
+    let decoded = try JSONDecoder().decode([EndpointProbe.Status].self, from: json)
+    try expectEqual(decoded.count, 1)
+    try expectEqual(decoded.first?.state, .unreachable)
+}
+
+// MARK: - AuditSanitizer 审计脱敏
+
+check("审计文本脱敏 JSON/环境变量/Bearer/URL 密码") {
+    let raw = """
+    {"cloudApiKey":"sk-xyz-123","model":"m1","nested":{"token":"abc"}},
+    CLOUD_API_KEY=sk-env
+    Authorization: Bearer abc.def.ghi
+    https://admin:p4ss@example.com/path
+    """
+    let safe = AuditSanitizer.redact(raw)
+    try expect(!safe.contains("sk-xyz-123"), "JSON API Key 应脱敏")
+    try expect(!safe.contains("sk-env"), "环境变量密钥应脱敏")
+    try expect(!safe.contains("abc.def.ghi"), "Bearer Token 应脱敏")
+    try expect(!safe.contains("p4ss"), "URL 密码应脱敏")
+    try expect(safe.contains("m1"), "非敏感模型名应保留")
+    try expect(safe.contains("example.com/path"), "URL 主机与路径应保留")
+    try expect(AuditSanitizer.redact(nil).isEmpty, "nil 归一为空字符串")
+}
+
+// MARK: - DiagnosticExporter 诊断包
+
+check("诊断配置只导出白名单且过滤密钥") {
+    let raw: [String: Any] = [
+        "llamaEndpoint": "http://127.0.0.1:11434",
+        "guiEndpoint": "http://127.0.0.1:8099",
+        "cloudApiKey": "sk-secret-123",
+        "someToken": "tok",
+        "unknownPref": "x",
+        "ui.panelScale": 1.0,
+    ]
+    let safe = DiagnosticExporter.safeDefaults(from: raw)
+    let keys = safe.map { $0.key }
+    try expect(keys.contains("llamaEndpoint"), "白名单端点应保留")
+    try expect(keys.contains("ui.panelScale"), "白名单界面项应保留")
+    try expect(!keys.contains("cloudApiKey"), "API Key 不得导出")
+    try expect(!keys.contains("someToken"), "令牌不得导出")
+    try expect(!keys.contains("unknownPref"), "未知键默认不导出")
+    try expect(safe.first { $0.key == "llamaEndpoint" }?.value.contains("11434") == true,
+               "端点值应可读")
+}
+
+check("日志尾部裁剪到指定行数") {
+    let text = (1...10).map { "line\($0)" }.joined(separator: "\n") + "\n"
+    let tail = DiagnosticExporter.tailLines(text, maxLines: 3)
+    try expectEqual(tail, "line8\nline9\nline10")
+}
+
+check("writeBundle 生成诊断 md 与日志尾部且不含密钥") {
+    let fm = FileManager.default
+    let base = AppLocations.home(".pg-diag-\(UUID().uuidString)")
+    try fm.createDirectory(atPath: base, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(atPath: base) }
+
+    let logURL = URL(fileURLWithPath: base).appendingPathComponent("audit.jsonl")
+    try "secret-arg-line\nline2\nline3".write(to: logURL, atomically: true, encoding: .utf8)
+    let dir = try DiagnosticExporter.writeBundle(
+        version: "9.9.9-test",
+        reportText: "OK · 辅助功能：已授权",
+        destinationDirectory: URL(fileURLWithPath: base),
+        defaultsRaw: ["llamaModel": "m1", "apiKey": "sk-xyz"],
+        logs: [DiagnosticExporter.LogFile(name: "audit-tail.jsonl", url: logURL)]
+    )
+
+    let md = try String(contentsOf: dir.appendingPathComponent("诊断信息.md"), encoding: .utf8)
+    try expect(md.contains("9.9.9-test"), "应含版本")
+    try expect(md.contains("辅助功能"), "应含体检文本")
+    try expect(md.contains("llamaModel"), "应含白名单模型配置")
+    try expect(!md.contains("sk-xyz"), "md 不得含密钥")
+    let copiedLog = try String(contentsOf: dir.appendingPathComponent("audit-tail.jsonl"),
+                               encoding: .utf8)
+    try expect(copiedLog.contains("line3"), "应复制日志尾部")
+}
+
+// MARK: - 暂存持久化（独立临时目录，不碰真实用户数据）
+
+check("暂存路径归一化、去重并拒绝非文件 URL") {
+    try MainActor.assumeIsolated {
+        let directory = tmpRoot.appendingPathComponent("stash-store", isDirectory: true)
+        let store = StashStore(directory: directory)
+        let payload = tmpRoot.appendingPathComponent("stash-payload.txt")
+        try Data("payload".utf8).write(to: payload)
+        let alias = URL(fileURLWithPath: directory.path + "/../stash-payload.txt")
+        let added = store.stash([payload, alias, URL(string: "https://example.com/file")!])
+        try expectEqual(added, 1)
+        try expectEqual(store.files.first?.path, payload.standardizedFileURL.path)
+        try expectEqual(StashStore(directory: directory).files.count, 1)
+    }
+}
+
+check("外置盘文件离线后暂存引用仍保留") {
+    try MainActor.assumeIsolated {
+        let directory = tmpRoot.appendingPathComponent("offline-stash", isDirectory: true)
+        let payload = tmpRoot.appendingPathComponent("offline-payload.txt")
+        try Data("offline".utf8).write(to: payload)
+        let store = StashStore(directory: directory)
+        try expectEqual(store.stash([payload]), 1)
+        try FileManager.default.removeItem(at: payload)
+        let reloaded = StashStore(directory: directory)
+        try expectEqual(reloaded.files.count, 1)
+        try expect(reloaded.files.first?.exists == false)
+        // 后续任意保存也不能顺手删掉离线记录。
+        try expect(reloaded.addNote("keep offline entry"))
+        try expectEqual(StashStore(directory: directory).files.count, 1)
+    }
+}
+
+check("笔记、待办与速记原子保存后可读回") {
+    try MainActor.assumeIsolated {
+        let directory = tmpRoot.appendingPathComponent("roundtrip-stash", isDirectory: true)
+        let store = StashStore(directory: directory)
+        try expect(!store.addNote(" \n "))
+        try expect(store.addNote("  hello island  \n"))
+        try expect(store.addTodo("test"))
+        store.saveScratchpad("draft")
+        let reloaded = StashStore(directory: directory)
+        try expectEqual(reloaded.notes.first?.text, "hello island")
+        try expectEqual(reloaded.todos.first?.title, "test")
+        try expectEqual(reloaded.scratchpad, "draft")
+        for name in ["notes.json", "stash.json", "todos.json"] {
+            let data = try Data(contentsOf: directory.appendingPathComponent(name))
+            _ = try JSONSerialization.jsonObject(with: data)
+        }
+    }
+}
+
+check("损坏 JSON 不崩溃也不覆盖原文件现场") {
+    try MainActor.assumeIsolated {
+        let directory = tmpRoot.appendingPathComponent("corrupt-stash", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let notesURL = directory.appendingPathComponent("notes.json")
+        try Data("{broken".utf8).write(to: notesURL)
+        let store = StashStore(directory: directory)
+        try expect(store.notes.isEmpty)
+        try expectEqual(try Data(contentsOf: notesURL), Data("{broken".utf8))
+    }
 }
 
 // MARK: - 汇总

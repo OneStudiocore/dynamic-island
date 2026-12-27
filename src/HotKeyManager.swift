@@ -22,6 +22,11 @@ final class HotKeyManager {
         Preset(name: "⌃⌥ 空格",
                keyCode: UInt32(kVK_Space),
                modifiers: UInt32(controlKey | optionKey)),
+        // 【对标 NotchIsland / Hotkey.swift】提供单独的 Option–Space 预设。
+        // 追加在末尾，已有用户保存的预设下标不会因此改变。
+        Preset(name: "⌥ 空格",
+               keyCode: UInt32(kVK_Space),
+               modifiers: UInt32(optionKey)),
         Preset(name: "⌘ D",
                keyCode: UInt32(kVK_ANSI_D),
                modifiers: UInt32(cmdKey))
@@ -33,37 +38,58 @@ final class HotKeyManager {
     private var hotKeyRef: EventHotKeyRef?
     private var eventHandler: EventHandlerRef?
     private var onTrigger: (() -> Void)?
+    private(set) var lastRegistrationStatus: OSStatus = noErr
 
     func start(onTrigger: @escaping () -> Void) {
         self.onTrigger = onTrigger
-        installHandler()
+        let status = installHandler()
+        if status != noErr {
+            lastRegistrationStatus = status
+            NSLog("[DynamicIsland][HotKey] 事件处理器安装失败：%d", status)
+        }
     }
 
-    private func installHandler() {
-        guard eventHandler == nil else { return }
+    @discardableResult
+    private func installHandler() -> OSStatus {
+        guard eventHandler == nil else { return noErr }
         var eventSpec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
                                       eventKind: UInt32(kEventHotKeyPressed))
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
-        InstallEventHandler(GetApplicationEventTarget(),
-                            hotKeyCallback,
-                            1,
-                            &eventSpec,
-                            selfPtr,
-                            &eventHandler)
+        return InstallEventHandler(GetApplicationEventTarget(),
+                                   hotKeyCallback,
+                                   1,
+                                   &eventSpec,
+                                   selfPtr,
+                                   &eventHandler)
     }
 
-    /// 按预设下标注册；重复调用先注解旧热键，避免叠加
-    func register(presetIndex: Int) {
+    /// 按预设下标注册；重复调用先注解旧热键，避免叠加。
+    /// 【自研优化】把 Carbon 的真实错误返回给调用层，组合键冲突不再静默失败。
+    @discardableResult
+    func register(presetIndex: Int) -> OSStatus {
         unregister()
         let idx = min(max(presetIndex, 0), Self.presets.count - 1)
         let preset = Self.presets[idx]
         let hotKeyID = EventHotKeyID(signature: Self.signature, id: UInt32(idx + 1))
-        RegisterEventHotKey(preset.keyCode,
-                            preset.modifiers,
-                            hotKeyID,
-                            GetApplicationEventTarget(),
-                            0,
-                            &hotKeyRef)
+        var newRef: EventHotKeyRef?
+        let status = RegisterEventHotKey(preset.keyCode,
+                                         preset.modifiers,
+                                         hotKeyID,
+                                         GetApplicationEventTarget(),
+                                         0,
+                                         &newRef)
+        lastRegistrationStatus = status
+        guard status == noErr else {
+            NSLog("[DynamicIsland][HotKey] 注册 %@ 失败：%d", preset.name, status)
+            return status
+        }
+        hotKeyRef = newRef
+        return noErr
+    }
+
+    func presetName(at index: Int) -> String {
+        let idx = min(max(index, 0), Self.presets.count - 1)
+        return Self.presets[idx].name
     }
 
     func unregister() {
@@ -71,6 +97,7 @@ final class HotKeyManager {
             UnregisterEventHotKey(ref)
             hotKeyRef = nil
         }
+        lastRegistrationStatus = noErr
     }
 
     fileprivate func fire() {

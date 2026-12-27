@@ -49,7 +49,7 @@ final class ModelPullService: ObservableObject {
     ]
 
     private var endpoint: String {
-        let raw = UserDefaults.standard.string(forKey: "llamaEndpoint") ?? "http://127.0.0.1:11434"
+        let raw = UserDefaults.standard.string(forKey: "llamaEndpoint") ?? AppEndpoints.ollamaDefault
         var s = raw.trimmingCharacters(in: .whitespaces)
         if s.hasSuffix("/") { s.removeLast() }
         return s

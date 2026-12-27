@@ -516,11 +516,108 @@ enum MCPToolSyntax {
         let argsJSON: String
     }
 
-    /// 找工具调用：优先 ```tool {json} ```，也兼容小模型直接吐的裸 `tool {...}`
+    /// 找工具调用：优先 ```tool {json} ```，也兼容小模型直接吐的裸 `tool {...}`，
+    /// 最后兜底自训小模型那种只吐动作本体的形状（`{"index":2}` /
+    /// `{"name":"gui.control","arguments":{...}}`）。
     static func parse(_ text: String) -> Call? {
-        if let body = fencedBody(text) { return decode(body) }
-        if let (_, body) = bareRange(text) { return decode(body) }
+        if let body = fencedBody(text) {
+            if let call = decode(body) { return call }
+            if let call = looseCall(body) { return call }
+        }
+        if let (_, body) = bareRange(text) {
+            if let call = decode(body) { return call }
+            if let call = looseCall(body) { return call }
+        }
+        return looseCall(text)
+    }
+
+    /// 微调模型学的是「从候选清单里挑一个编号」，训练目标就是裸 JSON。
+    /// 这里把它的动作本体翻译成 App 的工具调用，不然解析不到就变成只会念稿。
+    static func looseCall(_ text: String) -> Call? {
+        for (_, body) in objects(in: text) {
+            if let call = decodeAlias(body) { return call }
+        }
         return nil
+    }
+
+    private static func decodeAlias(_ body: String) -> Call? {
+        guard let data = body.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+
+        let aliases: [String: String] = [
+            "gui.control": "local.mouse_action",
+            "mouse_action": "local.mouse_action",
+            "local.mouse_action": "local.mouse_action",
+            "open_app": "local.open_app",
+            "local.open_app": "local.open_app",
+            "open_url": "local.open_url",
+            "local.open_url": "local.open_url",
+            "ask_user": "local.ask_user",
+            "local.ask_user": "local.ask_user"
+        ]
+
+        let rawName = (obj["name"] as? String) ?? (obj["tool"] as? String)
+        if let rawName {
+            let key = rawName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard let tool = aliases[key] else { return nil }
+            var payload = (obj["arguments"] as? [String: Any]) ?? (obj["args"] as? [String: Any]) ?? [:]
+            if payload.isEmpty {
+                // 有的样本把参数摊在外层
+                for (k, v) in obj where !["name", "tool", "arguments", "args"].contains(k) { payload[k] = v }
+            }
+            if tool == "local.mouse_action", payload["action"] == nil { payload["action"] = "click" }
+            return Call(tool: tool, argsJSON: jsonString(payload))
+        }
+
+        // 裸动作本体：{"index": 2} 或 {"x":0.5,"y":0.5}
+        var payload: [String: Any] = [:]
+        if let index = obj["index"] as? Int {
+            payload["action"] = (obj["action"] as? String) ?? "click"
+            payload["index"] = index
+        } else if obj["x"] != nil, obj["y"] != nil {
+            payload["action"] = (obj["action"] as? String) ?? "click"
+            payload["x"] = obj["x"]
+            payload["y"] = obj["y"]
+        } else {
+            return nil
+        }
+        return Call(tool: "local.mouse_action", argsJSON: jsonString(payload))
+    }
+
+    private static func jsonString(_ obj: [String: Any]) -> String {
+        guard let d = try? JSONSerialization.data(withJSONObject: obj),
+              let s = String(data: d, encoding: .utf8) else { return "{}" }
+        return s
+    }
+
+    /// 扫出文本里所有平衡的 {...} 片段
+    private static func objects(in text: String) -> [(Range<String.Index>, String)] {
+        var found: [(Range<String.Index>, String)] = []
+        var i = text.startIndex
+        while i < text.endIndex {
+            guard text[i] == "{" else { i = text.index(after: i); continue }
+            var depth = 0, inString = false, escaped = false
+            var idx = i
+            var end: String.Index?
+            while idx < text.endIndex {
+                let ch = text[idx]
+                if inString {
+                    if escaped { escaped = false }
+                    else if ch == "\\" { escaped = true }
+                    else if ch == "\"" { inString = false }
+                } else if ch == "\"" { inString = true }
+                else if ch == "{" { depth += 1 }
+                else if ch == "}" {
+                    depth -= 1
+                    if depth == 0 { end = idx; break }
+                }
+                idx = text.index(after: idx)
+            }
+            guard let close = end else { break }
+            found.append((i..<text.index(after: close), String(text[i...close])))
+            i = text.index(after: close)
+        }
+        return found
     }
 
     private static func fencedBody(_ text: String) -> String? {
@@ -592,6 +689,10 @@ enum MCPToolSyntax {
             s.removeSubrange(a.lowerBound..<b.upperBound)
         }
         while let (range, _) = bareRange(s) {
+            s.removeSubrange(range)
+        }
+        // 自训小模型那种裸动作 JSON 也别露给用户
+        for (range, body) in objects(in: s).reversed() where decodeAlias(body) != nil {
             s.removeSubrange(range)
         }
         return s.trimmingCharacters(in: .whitespacesAndNewlines)

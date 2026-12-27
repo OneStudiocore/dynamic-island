@@ -11,7 +11,7 @@ struct SettingsEntry: Identifiable, Hashable {
     var keys: [String]          // 口语说法、别称、常见问法
 
     /// 面包屑：通用 › 提示 HUD
-    var crumb: String { section.title + " › " + title }
+    var crumb: String { section.sidebarTitle + " › " + title }
 }
 
 /// 手写的设置索引。宁可少而准，也别把没做锚点的卡片写进来
@@ -55,9 +55,10 @@ enum SettingsIndex {
         .init(section: .appearance, anchor: "a.size", title: L("尺寸"),
               detail: L("灵动岛的宽度、高度、圆角"), keys: ["大小", "尺寸", "宽度", "高度", "变宽", "变窄", "圆角"]),
         .init(section: .appearance, anchor: "a.glass", title: L("液态玻璃"),
-              detail: L("展开态的玻璃质感与死黑程度"), keys: ["玻璃", "质感", "死黑", "透明"]),
+              detail: L("纯黑背景下的玻璃亮度、顶部高光与展开态质感"), keys: ["玻璃", "质感", "死黑", "纯黑", "高光", "反光", "透明"]),
         .init(section: .appearance, anchor: "a.collapsed", title: L("收起态（非展开）"),
-              detail: L("没展开时那一小条的样式"), keys: ["收起", "小条", "未展开", "收起态"]),
+              detail: L("顶部距离、长度、厚度与收起比例；展开时沿用同一顶部锚点"),
+              keys: ["收起", "小条", "未展开", "收起态", "顶部间距", "展开下移", "刘海间距"]),
         .init(section: .appearance, anchor: "a.form", title: L("形态"),
               detail: L("贴顶悬浮 / 展开上半死黑"), keys: ["形态", "悬浮", "死黑"]),
 
@@ -109,7 +110,7 @@ enum SettingsIndex {
         .init(section: .help, anchor: "page", title: L("排障"),
               detail: L("体检、日志、对着源码找原因"), keys: ["排障", "排查", "日志", "自检", "出问题", "坏了", "故障"]),
         .init(section: .about, anchor: "page", title: L("检查更新"),
-              detail: L("版本号和更新"), keys: ["更新", "版本", "升级"]),
+              detail: L("版本号、正式版与测试版更新"), keys: ["更新", "版本", "升级", "测试版", "预发布", "beta", "prerelease"]),
     ]
 }
 
@@ -381,10 +382,10 @@ private struct SettingsAnchorModifier: ViewModifier {
         content
             .id(id)
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color(red: 0.55, green: 0.82, blue: 1).opacity(search.highlight == id ? 0.9 : 0),
-                                  lineWidth: 1.5)
-                    .shadow(color: Color(red: 0.45, green: 0.75, blue: 1).opacity(search.highlight == id ? 0.45 : 0),
+                RoundedRectangle(cornerRadius: Tokens.R.card, style: .continuous)
+                    .strokeBorder(Color.white.opacity(search.highlight == id ? 0.55 : 0),
+                                  lineWidth: 1.2)
+                    .shadow(color: Color.white.opacity(search.highlight == id ? 0.16 : 0),
                             radius: 10)
                     .allowsHitTesting(false)
                     .animation(.easeOut(duration: 0.3), value: search.highlight)
@@ -439,10 +440,10 @@ struct SettingsSearchPanel: View {
                                     if idx == 0 && usedModel {
                                         Text(L("千问选中"))
                                             .font(.system(size: 8))
-                                            .foregroundColor(Color(red: 0.6, green: 0.84, blue: 1).opacity(0.8))
-                                            .padding(.horizontal, 4)
-                                            .padding(.vertical, 1)
-                                            .background(Capsule().fill(Color.white.opacity(0.05)))
+                                            .foregroundColor(.white.opacity(Tokens.A.secondary))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 2)
+                                            .background(Capsule().fill(Tokens.Control.fill))
                                     }
                                 }
                                 Text(e.crumb + " · " + e.detail)
@@ -457,8 +458,8 @@ struct SettingsSearchPanel: View {
                         }
                         .padding(.horizontal, 12)
                         .frame(height: 38)
-                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(Color.white.opacity(hot ? 0.06 : 0)))
+                        .background(RoundedRectangle(cornerRadius: Tokens.R.row, style: .continuous)
+                            .fill(hot ? Tokens.S.cardHover : Color.clear))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -477,13 +478,13 @@ struct SettingsSearchPanel: View {
         .padding(.vertical, 5)
         .frame(width: 400, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(Color(red: 0.12, green: 0.125, blue: 0.145))
+            RoundedRectangle(cornerRadius: Tokens.R.sheet, style: .continuous)
+                .fill(Tokens.S.floating)
                 .shadow(color: .black.opacity(0.45), radius: 20, y: 8)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6)
+            RoundedRectangle(cornerRadius: Tokens.R.sheet, style: .continuous)
+                .strokeBorder(Tokens.S.stroke, lineWidth: 0.7)
         )
     }
 }

@@ -301,14 +301,15 @@ enum AgentAudit {
         f.locale = Locale(identifier: "zh_CN")
         let url = directory.appendingPathComponent("agent-\(f.string(from: Date())).jsonl")
 
+        // 【借鉴 Claude Computer Use 审计最小化】落盘前统一脱敏，避免工具参数/错误文本中的密钥进入 JSONL。
         let record = Record(time: ApprovalBridge.nowText(),
                             tool: tool,
                             category: category,
-                            target: String(target.prefix(500)),
-                            argumentsJSON: String(argumentsJSON.prefix(20_000)),
+                            target: AuditSanitizer.redact(String(target.prefix(500))),
+                            argumentsJSON: AuditSanitizer.redact(String(argumentsJSON.prefix(20_000))),
                             approval: approval,
                             backupDir: backupDir?.path,
-                            result: String(result.prefix(2_000)))
+                            result: AuditSanitizer.redact(String(result.prefix(2_000))))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
         guard let data = try? encoder.encode(record),
@@ -321,5 +322,24 @@ enum AgentAudit {
         } else {
             try? line.write(to: url, atomically: true, encoding: .utf8)
         }
+    }
+
+    /// 单独记录审批决定。审批同意/拒绝发生在工具真正执行之前，不能只靠执行结果日志反推；
+    /// 尤其是“拒绝”和 MCP 调用，此前可能没有任何审计行。
+    static func logApproval(ticketID: String,
+                            tool: String,
+                            approved: Bool,
+                            approver: String,
+                            scope: String,
+                            note: String,
+                            argumentsJSON: String = "") {
+        let decision = approved ? "approved / \(scope)" : "denied / \(scope)"
+        log(tool: "approval.\(tool)",
+            category: "审批",
+            target: ticketID,
+            argumentsJSON: argumentsJSON,
+            approval: decision,
+            backupDir: nil,
+            result: "\(approver)：\(note.isEmpty ? (approved ? "同意" : "拒绝") : note)")
     }
 }

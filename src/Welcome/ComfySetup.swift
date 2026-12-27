@@ -84,11 +84,9 @@ final class ComfySetup: ObservableObject {
         let home = fm.homeDirectoryForCurrentUser
         var out: [URL] = []
         out.append(home.appendingPathComponent("Library/Application Support/DynamicIsland/ComfyUI"))
-        if let vols = try? fm.contentsOfDirectory(atPath: "/Volumes") {
-            for v in vols.sorted() where !v.hasPrefix(".") {
-                out.append(URL(fileURLWithPath: "/Volumes/\(v)/AI/ComfyUI"))
-                out.append(URL(fileURLWithPath: "/Volumes/\(v)/ComfyUI"))
-            }
+        for v in AppLocations.mountedVolumeNames() {
+            out.append(URL(fileURLWithPath: "/Volumes/\(v)/AI/ComfyUI"))
+            out.append(URL(fileURLWithPath: "/Volumes/\(v)/ComfyUI"))
         }
         out.append(home.appendingPathComponent("ComfyUI"))
         out.append(home.appendingPathComponent("Documents/ComfyUI"))
@@ -96,7 +94,7 @@ final class ComfySetup: ObservableObject {
     }
 
     static func serverAlive(timeout: TimeInterval = 1.2) async -> Bool {
-        guard let url = URL(string: (UserDefaults.standard.string(forKey: "imggen.endpoint") ?? "http://127.0.0.1:8188") + "/system_stats") else { return false }
+        guard let url = URL(string: (UserDefaults.standard.string(forKey: "imggen.endpoint") ?? AppEndpoints.comfyUIDefault) + "/system_stats") else { return false }
         var req = URLRequest(url: url)
         req.timeoutInterval = timeout
         do {

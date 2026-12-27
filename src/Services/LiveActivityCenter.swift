@@ -39,6 +39,13 @@ final class LiveActivityCenter {
     var onEvent: ((LiveEvent) -> Void)?
 
     private var timer: Timer?
+    private var timerInterval: TimeInterval = 0
+    private var powerSource: CFRunLoopSource?
+    private var defaultsObserver: NSObjectProtocol?
+    private var lowPowerObserver: NSObjectProtocol?
+    private var lastBluetoothPoll = Date.distantPast
+    private var lastMicPoll = Date.distantPast
+    private var lastPowerPoll = Date.distantPast
     private var lastPercent: Int?
     private var lastCharging: Bool?
     private var lastExternal: Bool?
@@ -47,37 +54,129 @@ final class LiveActivityCenter {
     private var lastMicInUse: Bool?
     private var started = false
 
+    private enum PollInterval {
+        static let mic: TimeInterval = 4
+        static let bluetooth: TimeInterval = 6
+        /// 电量百分比/充满等兜底轮询；插拔与低电量模式主要走系统通知。
+        static let powerFallback: TimeInterval = 30
+    }
+
+    private func defaultsBool(_ key: String, fallback: Bool) -> Bool {
+        UserDefaults.standard.object(forKey: key) as? Bool ?? fallback
+    }
+
+    private var powerEnabled: Bool { defaultsBool("live.power", fallback: true) }
+    private var bluetoothEnabled: Bool { defaultsBool("live.bluetooth", fallback: true) }
+    private var micEnabled: Bool { defaultsBool("live.mic", fallback: false) }
+
     func start() {
         guard !started else { return }
         started = true
-        // 先静默采一次基线，避免刚启动就把“正在充电”弹出来
-        if let b = Self.battery() {
+
+        // 只给已开启的事件采基线；默认关闭的麦克风不应在启动时做 CoreAudio 查询。
+        if powerEnabled, let b = Self.battery() {
             lastPercent = b.percent
             lastCharging = b.charging
             lastExternal = b.external
+            lastLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
-        lastBluetooth = Self.connectedBluetoothNames()
-        lastLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-        lastMicInUse = Self.micInUse()
+        if bluetoothEnabled {
+            lastBluetooth = Self.connectedBluetoothNames()
+            lastBluetoothPoll = Date()
+        }
+        if micEnabled {
+            lastMicInUse = Self.micInUse()
+            lastMicPoll = Date()
+        }
+        lastPowerPoll = Date()
 
-        let t = Timer(timeInterval: 4.0, repeats: true) { [weak self] _ in
-            self?.tick()
-        }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
+        installSystemNotifications()
+        reconfigurePolling()
     }
 
     func stop() {
         timer?.invalidate()
         timer = nil
+        timerInterval = 0
+        if let powerSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSource, .defaultMode)
+        }
+        powerSource = nil
+        if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
+        if let lowPowerObserver { NotificationCenter.default.removeObserver(lowPowerObserver) }
+        defaultsObserver = nil
+        lowPowerObserver = nil
         started = false
     }
 
+    private func installSystemNotifications() {
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        if let source = IOPSNotificationCreateRunLoopSource({ ctx in
+            guard let ctx else { return }
+            let center = Unmanaged<LiveActivityCenter>.fromOpaque(ctx).takeUnretainedValue()
+            MainActor.assumeIsolated {
+                center.checkPower()
+                center.checkLowPower()
+            }
+        }, context)?.takeRetainedValue() {
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
+            powerSource = source
+        }
+
+        lowPowerObserver = NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkLowPower() }
+        }
+
+        defaultsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reconfigurePolling() }
+        }
+    }
+
+    /// 按当前开启的事件域决定唯一低频 Timer；全部走系统通知时不保留周期唤醒。
+    private func reconfigurePolling() {
+        guard started else { return }
+        let interval: TimeInterval? = micEnabled
+            ? PollInterval.mic
+            : bluetoothEnabled
+                ? PollInterval.bluetooth
+                : powerEnabled ? PollInterval.powerFallback : nil
+
+        guard let interval else {
+            timer?.invalidate()
+            timer = nil
+            timerInterval = 0
+            return
+        }
+        guard timer == nil || abs(timerInterval - interval) > 0.1 else { return }
+
+        timer?.invalidate()
+        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        t.tolerance = min(1.0, interval * 0.2)
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+        timerInterval = interval
+    }
+
     private func tick() {
-        checkPower()
-        checkLowPower()
-        checkBluetooth()
-        checkMic()
+        let now = Date()
+        if powerEnabled, now.timeIntervalSince(lastPowerPoll) >= PollInterval.powerFallback {
+            lastPowerPoll = now
+            checkPower()
+        }
+        if bluetoothEnabled, now.timeIntervalSince(lastBluetoothPoll) >= PollInterval.bluetooth {
+            lastBluetoothPoll = now
+            checkBluetooth()
+        }
+        if micEnabled, now.timeIntervalSince(lastMicPoll) >= PollInterval.mic {
+            lastMicPoll = now
+            checkMic()
+        }
     }
 
     // MARK: 电源
@@ -90,6 +189,7 @@ final class LiveActivityCenter {
     }
 
     private func checkPower() {
+        guard powerEnabled else { return }
         guard let b = Self.battery() else { return }
         defer {
             lastPercent = b.percent
@@ -151,6 +251,7 @@ final class LiveActivityCenter {
     // MARK: 低电量模式
 
     private func checkLowPower() {
+        guard powerEnabled else { return }
         let now = ProcessInfo.processInfo.isLowPowerModeEnabled
         defer { lastLowPower = now }
         guard let prev = lastLowPower, prev != now else { return }
@@ -161,6 +262,7 @@ final class LiveActivityCenter {
     // MARK: 蓝牙
 
     private func checkBluetooth() {
+        guard bluetoothEnabled else { return }
         let now = Self.connectedBluetoothNames()
         defer { lastBluetooth = now }
         guard let prev = lastBluetooth else { return }
@@ -201,6 +303,7 @@ final class LiveActivityCenter {
     // MARK: 麦克风
 
     private func checkMic() {
+        guard micEnabled else { return }
         let now = Self.micInUse()
         defer { lastMicInUse = now }
         guard let prev = lastMicInUse else { return }

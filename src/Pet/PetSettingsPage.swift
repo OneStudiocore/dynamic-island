@@ -170,7 +170,7 @@ private struct PetBody: View {
                     }
                 }
             }
-            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

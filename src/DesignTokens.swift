@@ -26,20 +26,46 @@ enum Tokens {
     /// 圆角阶梯
     enum R {
         static let chip: CGFloat = 7    // 标签、小按钮、列表行
+        static let field: CGFloat = 8   // 输入框、普通按钮、选择器
+        static let row: CGFloat = 8     // 侧栏与列表选中行
         static let card: CGFloat = 12   // 卡片、浮层、内容容器
         static let sheet: CGFloat = 16  // 高层浮层、下拉面板
     }
 
-    /// 表面色：整个 app 只允许这四种“底”，不再新增深灰。
+    /// 表面色：整个 app 的层级底统一从这里取，避免每页各调一组灰。
     enum S {
+        /// 设置窗口等大窗口底色
+        static let window = Color(red: 0.075, green: 0.078, blue: 0.086)
+        /// 侧栏等结构区域
+        static let sidebar = Color.white.opacity(0.025)
+        /// 设置页分组卡片
+        static let card = Color.white.opacity(0.045)
+        /// 卡片悬停/选中
+        static let cardHover = Color.white.opacity(0.070)
         /// 浮起来的层：下拉菜单、气泡卡片
         static let floating = Color(red: 0.105, green: 0.112, blue: 0.128)
         /// 凹进去的内容区：对话区、输入框、列表槽
         static let sunken = Color(red: 0.052, green: 0.058, blue: 0.068)
         /// 轻量填充：chip、未选中的胶囊
         static let chip = Color.white.opacity(0.055)
-        /// 描边：统一一根
-        static let stroke = Color.white.opacity(0.10)
+        /// 统一描边
+        static let stroke = Color.white.opacity(0.08)
+        static let strokeStrong = Color.white.opacity(0.14)
+    }
+
+    /// 控件填充与强调色。功能页使用中性白，不使用系统蓝；状态色除外。
+    enum Control {
+        static let accent = Color.white
+        /// 设置页保留用户熟悉的蓝色开关、滑块与选中态；岛面功能页仍使用中性白。
+        static let settingsAccent = Color(red: 0.36, green: 0.66, blue: 1.0)
+        static let settingsAccentSoft = Color(red: 0.36, green: 0.66, blue: 1.0).opacity(0.18)
+        static let settingsAccentStroke = Color(red: 0.36, green: 0.66, blue: 1.0).opacity(0.28)
+        static let fill = Color.white.opacity(0.070)
+        static let fillHover = Color.white.opacity(0.100)
+        static let fillActive = Color.white.opacity(0.150)
+        static let fieldFill = Color.white.opacity(0.055)
+        static let fieldStroke = Color.white.opacity(0.080)
+        static let onAccent = Color.black
     }
 
     /// 间距阶梯
@@ -49,5 +75,13 @@ enum Tokens {
         static let s: CGFloat = 8
         static let m: CGFloat = 12
         static let l: CGFloat = 16
+        static let xl: CGFloat = 20
+    }
+
+    /// 统一动效节奏：普通控件不回弹，只有跟手物理交互才使用更活泼的弹簧。
+    enum Motion {
+        static let press = Animation.spring(response: 0.24, dampingFraction: 0.90)
+        static let selection = Animation.easeOut(duration: 0.16)
+        static let panel = Animation.spring(response: 0.34, dampingFraction: 0.86)
     }
 }

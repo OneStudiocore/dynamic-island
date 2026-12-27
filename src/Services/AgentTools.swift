@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 
 // MARK: - 内置 Agent 工具
 
@@ -31,6 +32,8 @@ struct AgentApprovalPreview {
 struct AgentToolResult {
     let text: String
     var backupDir: URL?
+    /// 需要作为视觉工具结果回灌给模型的 data URL 图片。
+    var images: [String] = []
 }
 
 /// `local.ask_user` 的解析结果。
@@ -66,6 +69,15 @@ enum AgentToolCenter {
             description: "列出 Mac 上某个文件夹里的文件和子文件夹。path 支持 ~，不传时列用户主目录。",
             schemaJSON: #"""
             {"type":"object","properties":{"path":{"type":"string","description":"文件夹路径，例如 ~/Downloads；留空表示主目录"},"include_hidden":{"type":"boolean","description":"是否包含以 . 开头的隐藏文件，默认 false"}},"required":[]}
+            """#,
+            risk: .readOnly
+        ),
+        AgentToolInfo(
+            id: "local.search_files",
+            displayName: "搜索文件与应用",
+            description: "用 Spotlight 按文件名、应用名搜索个人目录和 /Volumes 下的外置盘；没有结果时再列目录，判断外置盘是否挂载或索引是否缺失。",
+            schemaJSON: #"""
+            {"type":"object","properties":{"query":{"type":"string","description":"文件名、应用名或关键词，例如 微信、报告.pdf、WeChat"},"path":{"type":"string","description":"可选，只搜索这个目录；默认搜索个人目录和 /Volumes"},"limit":{"type":"integer","description":"最多返回条数，默认 50，最大 200"}},"required":["query"]}
             """#,
             risk: .readOnly
         ),
@@ -131,6 +143,70 @@ enum AgentToolCenter {
             risk: .dangerous
         ),
         AgentToolInfo(
+            id: "local.open_app",
+            displayName: "打开应用",
+            description: "按应用名打开一个 macOS 应用，例如 Safari、访达、系统设置。只负责启动，不代替后续点击和输入。",
+            schemaJSON: #"""
+            {"type":"object","properties":{"name":{"type":"string","description":"应用名称，例如 Safari"}},"required":["name"]}
+            """#,
+            risk: .write
+        ),
+        AgentToolInfo(
+            id: "local.open_url",
+            displayName: "打开网址",
+            description: "用默认浏览器打开一个 http/https 网址。默认自动执行；不会自动点击网页内容。",
+            schemaJSON: #"""
+            {"type":"object","properties":{"url":{"type":"string","description":"完整网址，例如 https://www.microsoft.com/software-download/"}},"required":["url"]}
+            """#,
+            risk: .write
+        ),
+        AgentToolInfo(
+            id: "local.gui_state",
+            displayName: "查看电脑控制权限",
+            description: "查看当前前台 App、屏幕尺寸，以及辅助功能权限是否就绪。不需要参数，也不会移动鼠标或输入。",
+            schemaJSON: #"{"type":"object","properties":{}}"#,
+            risk: .readOnly
+        ),
+        AgentToolInfo(
+            id: "local.gui_screenshot",
+            displayName: "截取屏幕",
+            description: "截取当前屏幕并作为图片返回，用于确认界面元素位置和点击后的变化。坐标体系为 0...1 归一化坐标。",
+            schemaJSON: #"{"type":"object","properties":{}}"#,
+            risk: .readOnly
+        ),
+        AgentToolInfo(
+            id: "local.gui_candidates",
+            displayName: "界面控件清单",
+            description: "返回当前界面的编号候选控件清单，每行「编号 类型「名称」」，与截取屏幕配合使用。优先用编号点击（index），比估算坐标更准。",
+            schemaJSON: #"{"type":"object","properties":{}}"#,
+            risk: .readOnly
+        ),
+        AgentToolInfo(
+            id: "local.mouse_action",
+            displayName: "虚拟鼠标操作",
+            description: "移动、单击、双击、右键点击或滚动。优先传 index（界面控件清单里的编号），系统会用无障碍矩形算出精确坐标；没有编号时再传 x/y 归一化坐标（左上角 0,0，右下角 1,1）。低风险连续操控默认自动执行，敏感确认节点仍需交给用户。",
+            schemaJSON: #"""
+            {"type":"object","properties":{"action":{"type":"string","enum":["move","click","double_click","right_click","scroll"],"description":"鼠标动作"},"index":{"type":"integer","description":"界面控件清单里的编号，推荐优先使用"},"x":{"type":"number","description":"横向位置，0 到 1；没有 index 时必填"},"y":{"type":"number","description":"纵向位置，0 到 1；没有 index 时必填"},"scroll_delta":{"type":"number","description":"仅 scroll 使用：正数向上，负数向下，建议 -10 到 10"}},"required":["action"]}
+            """#,
+            risk: .dangerous
+        ),
+        AgentToolInfo(
+            id: "local.keyboard_action",
+            displayName: "虚拟键盘输入",
+            description: "输入一段文本，或发送快捷键。hotkey 的 keys 使用小写键名并用 + 连接，例如 cmd+l、cmd+c、return、escape。默认连续执行；密码、支付、验证码和最终保存确认必须交给用户。",
+            schemaJSON: #"""
+            {"type":"object","properties":{"action":{"type":"string","enum":["type","hotkey"],"description":"type 为输入文本，hotkey 为快捷键"},"text":{"type":"string","description":"action=type 时要输入的文本"},"keys":{"type":"string","description":"action=hotkey 时的组合键，例如 cmd+l"}},"required":["action"]}
+            """#,
+            risk: .dangerous
+        ),
+        AgentToolInfo(
+            id: "local.web_click",
+            displayName: "网页按文字点击",
+            description: "在 Safari 当前页面里按可见文字直接点击链接或按钮（走 DOM，不看截图）。官网、商店这类一屏上百个链接的页面优先用这个，比在候选清单里挑编号可靠得多。text 传页面上看得见的按钮文字。",
+            schemaJSON: #"{"type":"object","properties":{"text":{"type":"string","description":"页面上看得见的按钮/链接文字，例如 了解更多、折扣专区"}},"required":["text"]}"#,
+            risk: .readOnly
+        ),
+        AgentToolInfo(
             id: askToolID,
             displayName: "向用户确认",
             description: "缺少关键信息、有多个方案、或需要用户做决定时，主动弹出问题等待回答。不要用它问已经能读到的信息。",
@@ -166,6 +242,10 @@ enum AgentToolCenter {
         case "local.move_file", "local.batch_rename": return "file.organize"
         case "local.delete_file": return "file.delete"
         case "local.run_shell": return "shell"
+        case "local.open_app", "local.open_url": return "app.open"
+        case "local.mouse_action", "local.keyboard_action", "local.web_click": return "gui.control"
+        case "local.gui_screenshot", "local.gui_state": return "gui.read"
+        case "local.search_files": return "file.search"
         case askToolID: return "interactive"
         default:
             if requiresApproval(id) { return "unknown.dangerous" }
@@ -173,31 +253,161 @@ enum AgentToolCenter {
         }
     }
 
-    /// 喂给模型的工具说明，沿用现有 ```tool JSON 协议，云端和本地模型都能解析。
-    static func promptBlock(limit: Int = 10) -> String? {
+    /// 多步文件 / 网页 / GUI 任务交给 Agent 工具循环，而不是旧的单步规则控制器。
+    static func prefersStructuredLoop(for text: String) -> Bool {
+        let fileKeywords = ["删除", "删掉", "移动文件", "移到", "改名", "重命名", "批量改",
+                            "写入文件", "新建文件", "创建文件", "整理文件", "归档文件"]
+        let guiKeywords = ["打开", "启动", "点开", "鼠标", "点击", "单击", "双击", "右键", "滚动", "输入文字", "快捷键",
+                           "网页", "网站", "官网", "浏览器", "微信", "qq", "safari", "chrome", "edge",
+                           "下载", "填写", "表单", "下拉菜单", "安装向导", "下一步", "地址栏",
+                           "截屏", "截图", "屏幕", "gui_screenshot", "mouse_action",
+                           "keyboard_action", "open_url", "open_app",
+                           "官网", "网页", "web_click", "页面上"]
+        let searchKeywords = ["搜索文件", "找文件", "查找文件", "文件在哪", "索引", "spotlight",
+                              "mdfind", "外置盘", "移动硬盘", "u盘", "U盘", "/Volumes"]
+        let lowered = text.lowercased()
+        let wantsSearch = searchKeywords.contains { lowered.contains($0.lowercased()) }
+        return fileKeywords.contains { text.contains($0) }
+            || guiKeywords.contains { lowered.contains($0.lowercased()) }
+            || wantsSearch
+    }
+
+    /// 本地小模型完成一个中间动作后容易用“请告诉我下一步”收尾。
+    /// 这里只识别明显的等待式回复；真正的敏感操作和用户明确停止点不自动催跑。
+    static func shouldAutoContinue(prompt: String,
+                                   answer: String,
+                                   executedToolCalls: Int,
+                                   autoContinuationCount: Int) -> Bool {
+        guard autoContinuationCount < 2 else { return false }
+        let actionable = executedToolCalls > 0 || prefersStructuredLoop(for: prompt)
+        guard actionable else { return false }
+
+        let blockedPhrases = [
+            "密码", "支付", "付款", "验证码", "短信验证", "指纹", "面容",
+            "系统权限", "辅助功能权限", "屏幕录制权限", "保存位置", "下载位置",
+            "需要你手动", "请你接管", "请手动", "无法代替你",
+            "用户拒绝", "没有执行", "已取消", "权限被拒绝"
+        ]
+        if blockedPhrases.contains(where: { answer.contains($0) }) { return false }
+
+        let waitingPhrases = [
+            "准备好", "告知下一步", "告诉我下一步", "下一步指示", "下一步操作",
+            "是否继续", "要不要继续", "需要我继续吗", "等待您", "等待你",
+            "等你确认", "等您确认", "请确认后", "请告诉我", "您确认后", "你确认后",
+            "告知我您准备", "告诉我你准备", "准备好后告知", "准备好后告诉"
+        ]
+        let normalized = answer.replacingOccurrences(of: "\n", with: " ")
+        return waitingPhrases.contains { normalized.localizedCaseInsensitiveContains($0) }
+    }
+
+    /// 这些工具可能改动用户文件，首次执行前需要确认备份策略；GUI 操作不涉及文件快照。
+    static func needsBackupConfirmation(_ id: String) -> Bool {
+        switch id {
+        case "local.write_file", "local.move_file", "local.batch_rename",
+             "local.delete_file", "local.run_shell":
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// 工具调用行为规则；文本协议和 Ollama 原生 tools 共用。
+    static func behaviorPromptBlock() -> String? {
         guard isEnabled, !tools.isEmpty else { return nil }
+        return #"""
+        你是灵动岛的本机操作 Agent。用户给的是完整目标，不是每一步的按钮指令；开始后要自主连续完成「观察 → 动作 → 再观察 → 下一步」。
+
+        规则：
+        1. 一次只调用一个工具；不确定路径就先查看目录，不确定界面位置就先截图。
+        2. 拿到工具返回后立即判断下一步；能直接回答的问题不要调工具。
+        3. 工具返回的文件名、数字、路径和界面状态要原样使用，不要编造没读到的内容。
+        4. 打开 App/网址、截图、界面观察、连续鼠标键盘操控和文件搜索属于低风险操作，本会话可自动执行并写审计；文件写入/移动/删除、任意 shell 仍必须经过人工批准。拿到成功结果前，不要声称已经执行。
+        5. 删除、移动、批量改名前必须先核对路径；批量操作要给出明确文件列表，不能用猜的通配符。删除操作不能因为用户一句模糊指令就静默执行。
+        6. 操作图形界面时先截图，不要凭应用名瞎猜按钮坐标；点击、滚动或输入后再次截图确认。坐标使用 0...1 归一化值，左上角 (0,0)，右下角 (1,1)。
+        7. 浏览器任务优先走确定路径：open_app 打开浏览器或 open_url 直达网页；需要输入网址时用 keyboard_action 发送 cmd+l、输入网址并回车。密码、支付、授权、下载保存位置、系统权限和验证码必须交给用户。
+        8. 找不到 App、文件或外置盘时不要立刻画叉结束：先用 search_files 查 Spotlight，再用 list_files 查看 /Volumes 和常见目录；应用中文名可能对应英文包名（例如 微信=WeChat、访达=Finder）。若外置盘未挂载、Spotlight 无索引或系统权限拒绝，明确说明需要用户处理的那一步，并给出已尝试的路径。
+        9. macOS 路径逻辑：用户文件通常在 /Users/当前用户；外置盘和磁盘映像在 /Volumes；系统应用在 /System/Applications，第三方应用常在 /Applications；~ 表示当前用户主目录。遇到权限、登录、支付、验证码、最终保存确认时停止并交给用户。
+        10. 缺少关键路径、方案选择或用户授权时才向用户提问，不要猜重要决定。
+        11. 不读取或写入密钥、凭证、钥匙串。
+        12. 不要在普通步骤之间询问“准备好了吗 / 是否继续 / 请告知下一步”；审批由系统卡片处理，批准后直接继续。只有任务完成、到达用户指定停止点，或遇到密码、支付、验证码、系统权限、最终保存/下载确认时才暂停。
+        13. open_app / open_url 只负责把界面带到起点；随后必须继续截图、定位、点击、滚动或输入，不能打开页面后就结束。
+        """#
+    }
+
+    /// 喂给文本工具协议的完整说明，云端和不支持原生 tools 的本地模型使用。
+    static func promptBlock(limit: Int = 20) -> String? {
+        guard let rules = behaviorPromptBlock() else { return nil }
         let list = tools.prefix(limit).map { tool in
             "- \(tool.id)：\(tool.description)\n  参数 schema：\(tool.schemaJSON)"
         }.joined(separator: "\n")
 
-        return #"""
-        你可以直接在这台 Mac 上完成任务。需要调用工具时，在回答最后单独输出一个代码块，格式严格如下：
+        return rules + #"""
+
+        需要调用工具时，在回答最后单独输出一个代码块，格式严格如下：
 
         ```tool
         {"tool": "local.list_files", "args": {"path": "~/Downloads"}}
         ```
 
-        规则：
-        1. 一次只调用一个工具，参数必须是合法 JSON；不确定路径就先用 list_files 看目录。
-        2. 拿到【工具返回】后再继续回答；能直接回答的问题不要调工具。
-        3. 工具返回的文件名、数字、路径要原样引用，不要编造没读到的内容。
-        4. write_file、move_file、batch_rename、delete_file 和 run_shell 会先弹出人工批准；在拿到成功结果前，不要声称已经写入、移动、删除或执行。
-        5. 删除、移动、批量改名前必须先用 list_files / read_file 核对路径；批量操作要给出明确文件列表，不能用猜的通配符。
-        6. 缺少关键路径、方案选择或用户授权时，调用 local.ask_user 主动提问，不要猜重要决定。
-        7. 不要尝试读取或写入密钥、凭证、钥匙串；即使用户要求，也应说明风险并让用户手动处理。
-
         可用内置工具：
         """# + "\n" + list
+    }
+
+    /// 按当前目标裁剪原生工具，避免每轮都把十几份 schema 塞进上下文。
+    static func ollamaTools(for goal: String? = nil, limit: Int = 20) -> [LlamaService.ToolDefinition] {
+        guard isEnabled else { return [] }
+        let selected: [AgentToolInfo]
+        if let goal, !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let text = goal.lowercased()
+            var ids: Set<String> = [askToolID, "local.system_info"]
+            let guiWords = [
+                "点击", "单击", "双击", "右键", "鼠标", "键盘", "输入", "快捷键", "滚动",
+                "截图", "屏幕", "浏览器", "网页", "网址", "下载", "按钮", "窗口", "前台",
+                "safari", "chrome", "edge", "url", "http", "www", "gui", "app", "应用"
+            ]
+            let fileWords = [
+                "文件", "文件夹", "目录", "移动", "重命名", "改名", "删除", "整理",
+                "下载的文件", "文档", "表格", "图片", "压缩", "转换", "path", "folder",
+                "搜索", "查找", "索引", "spotlight", "mdfind", "外置盘", "硬盘", "/volumes"
+            ]
+            let shellWords = ["终端", "命令", "shell", "脚本", "运行"]
+            let wantsGUI = guiWords.contains { text.contains($0) }
+            let wantsFiles = fileWords.contains { text.contains($0) }
+            let wantsShell = shellWords.contains { text.contains($0) }
+
+            if wantsGUI {
+                ids.formUnion([
+                    "local.open_app", "local.open_url", "local.gui_state",
+                    "local.gui_screenshot", "local.gui_candidates",
+                    "local.mouse_action", "local.keyboard_action", "local.web_click"
+                ])
+            }
+            if wantsFiles {
+                ids.formUnion([
+                    "local.list_files", "local.search_files", "local.read_file", "local.write_file",
+                    "local.move_file", "local.batch_rename", "local.delete_file"
+                ])
+            }
+            if wantsShell { ids.insert("local.run_shell") }
+
+            // 没识别出明确域时不要误裁剪；混合任务取并集，仍比全量小。
+            let recognized = wantsGUI || wantsFiles || wantsShell
+            selected = recognized ? tools.filter { ids.contains($0.id) } : tools
+        } else {
+            selected = tools
+        }
+
+        return selected.prefix(limit).map { tool in
+            let parameters = (try? JSONDecoder().decode(
+                LlamaService.JSONValue.self,
+                from: Data(tool.schemaJSON.utf8)
+            )) ?? .object([:])
+            return LlamaService.ToolDefinition(function: .init(
+                name: tool.id,
+                description: tool.description,
+                parameters: parameters
+            ))
+        }
     }
 
     // MARK: - 执行入口
@@ -289,6 +499,59 @@ enum AgentToolCenter {
             return AgentApprovalPreview(target: command,
                                         summary: "在 \(target) 运行命令",
                                         detail: nil)
+        case "local.open_app":
+            guard let name = args["name"] as? String, !name.isEmpty else {
+                throw AgentToolError.missingArgument("name")
+            }
+            let canonical = ComputerControl.canonicalAppName(name)
+            return AgentApprovalPreview(target: canonical,
+                                        summary: "打开应用：\(canonical)",
+                                        detail: nil)
+        case "local.open_url":
+            guard let url = args["url"] as? String,
+                  let parsed = URL(string: url),
+                  let scheme = parsed.scheme?.lowercased(),
+                  ["http", "https"].contains(scheme) else {
+                throw AgentToolError.invalidArgument("url 必须是合法的 http/https 网址")
+            }
+            return AgentApprovalPreview(target: url,
+                                        summary: "用默认浏览器打开网址",
+                                        detail: url)
+        case "local.mouse_action":
+            let action = args["action"] as? String ?? "click"
+            let x = doubleValue(args["x"])
+            let y = doubleValue(args["y"])
+            let whereText: String
+            if let x, let y {
+                whereText = "屏幕位置 \(Int(x * 100))%, \(Int(y * 100))%"
+            } else {
+                whereText = "当前鼠标位置"
+            }
+            let title: String
+            switch action {
+            case "move": title = "移动鼠标"
+            case "double_click": title = "双击"
+            case "right_click": title = "右键点击"
+            case "scroll": title = "滚动鼠标"
+            default: title = "单击"
+            }
+            return AgentApprovalPreview(target: whereText,
+                                        summary: "\(title)：\(whereText)",
+                                        detail: "前台应用：\(GUIControl.frontmostAppName())")
+        case "local.keyboard_action":
+            let action = args["action"] as? String ?? "type"
+            if action == "hotkey" {
+                let keys = args["keys"] as? String ?? ""
+                return AgentApprovalPreview(target: keys,
+                                            summary: "发送快捷键 \(keys)",
+                                            detail: "前台应用：\(GUIControl.frontmostAppName())")
+            } else {
+                let text = args["text"] as? String ?? ""
+                let preview = text.count > 160 ? String(text.prefix(160)) + "…" : text
+                return AgentApprovalPreview(target: preview,
+                                            summary: "输入文本（\(text.count) 字符）",
+                                            detail: "前台应用：\(GUIControl.frontmostAppName())\n\n\(preview)")
+            }
         default:
             return nil
         }
@@ -315,6 +578,75 @@ enum AgentToolCenter {
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return [:] }
         return obj
+    }
+
+    private static func doubleValue(_ value: Any?) -> Double? {
+        if let number = value as? NSNumber { return number.doubleValue }
+        if let text = value as? String { return Double(text) }
+        return nil
+    }
+
+    private static func intValue(_ value: Any?) -> Int? {
+        if let number = value as? NSNumber { return number.intValue }
+        if let text = value as? String { return Int(text.trimmingCharacters(in: .whitespaces)) }
+        return nil
+    }
+
+    /// 有 index 时优先用无障碍矩形换算坐标；没有 index 才用模型给的归一化坐标。
+    private static func performMouse(action: String,
+                                     index: Int?,
+                                     x: Double?,
+                                     y: Double?,
+                                     scrollDelta: Double?) throws -> String {
+        guard let index else {
+            return try GUIControl.mouse(action: action, x: x, y: y, scrollDelta: scrollDelta)
+        }
+
+        guard let candidate = GUICandidates.candidate(at: index) else {
+            let snap = GUICandidates.snapshot(forceRefresh: true)
+            let total = snap.candidates.count
+            throw AgentToolError.invalidArgument(
+                total == 0
+                ? "当前界面没有可用的编号清单（共 0 项），请改用 x/y 归一化坐标。"
+                : "清单里没有第 \(index) 项，当前共 \(total) 项（编号 0...\(total - 1)），请重新确认编号。"
+            )
+        }
+
+        let info = GUIControl.screenInfo()
+        guard info.pointWidth > 0, info.pointHeight > 0 else {
+            throw AgentToolError.invalidArgument("屏幕尺寸读取失败，请改用 x/y 坐标。")
+        }
+
+        // 「窗口」候选在点击类动作下代表“把那个窗口切到前台”，不是点它的某个像素；
+        // 滚动则直接把光标移到窗口中心发滚轮事件，不做窗口提升拦截。
+        if candidate.role == "窗口", action != "scroll" {
+            let raised = GUICandidates.activateWindow(candidate)
+            GUICandidates.invalidate()
+            return raised
+                ? "已切换到第 \(index) 项 窗口「\(candidate.title)」"
+                : "已激活第 \(index) 项 窗口所属应用「\(candidate.title)」，但窗口未能置前，可再确认窗口标题。"
+        }
+
+        let center = candidate.center
+        let nx = Double((center.x - info.originX) / info.pointWidth)
+        let ny = Double((center.y - info.originY) / info.pointHeight)
+        guard (0...1).contains(nx), (0...1).contains(ny) else {
+            throw AgentToolError.invalidArgument("第 \(index) 项不在主屏幕范围内，请改用 x/y 坐标。")
+        }
+
+        let output = try GUIControl.mouse(action: action, x: nx, y: ny, scrollDelta: scrollDelta)
+        let label: String
+        switch action {
+        case "move": label = "移动鼠标到"
+        case "scroll": label = "在"
+        case "double_click": label = "双击"
+        case "right_click": label = "右键单击"
+        default: label = "单击"
+        }
+        if action == "scroll" {
+            return "滚动第 \(index) 项 \(candidate.role)「\(candidate.title)」区域，\(output)"
+        }
+        return "\(label)第 \(index) 项 \(candidate.role)「\(candidate.title)」，\(output)"
     }
 
     private struct RenamePair {
@@ -375,6 +707,14 @@ enum AgentToolCenter {
         case "local.list_files":
             return AgentToolResult(text: try listFiles(path: args["path"] as? String,
                                                        includeHidden: args["include_hidden"] as? Bool ?? false))
+        case "local.search_files":
+            guard let query = args["query"] as? String, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw AgentToolError.missingArgument("query")
+            }
+            let limit = (args["limit"] as? NSNumber)?.intValue ?? 50
+            return AgentToolResult(text: try searchFiles(query: query,
+                                                         path: args["path"] as? String,
+                                                         limit: limit))
         case "local.read_file":
             guard let path = args["path"] as? String, !path.isEmpty else {
                 throw AgentToolError.missingArgument("path")
@@ -421,6 +761,53 @@ enum AgentToolCenter {
             }
             return AgentToolResult(text: try runShell(command: command,
                                                      workingDirectory: args["working_directory"] as? String))
+        case "local.open_app":
+            guard let name = args["name"] as? String, !name.isEmpty else {
+                throw AgentToolError.missingArgument("name")
+            }
+            return AgentToolResult(text: try openApplication(name))
+        case "local.open_url":
+            guard let url = args["url"] as? String,
+                  let parsed = URL(string: url),
+                  let scheme = parsed.scheme?.lowercased(),
+                  ["http", "https"].contains(scheme) else {
+                throw AgentToolError.invalidArgument("url 必须是合法的 http/https 网址")
+            }
+            return AgentToolResult(text: openURL(parsed))
+        case "local.gui_state":
+            return AgentToolResult(text: GUIControl.stateDescription())
+        case "local.gui_candidates":
+            let snap = GUICandidates.snapshot(forceRefresh: true)
+            let info = GUIControl.screenInfo()
+            return AgentToolResult(text: "前台应用：\(snap.appName)\n\(snap.text)\n\(info.promptText) 点击时优先传 index。")
+        case "local.gui_screenshot":
+            let dataURL = try GUIControl.screenshotDataURL()
+            let info = GUIControl.screenInfo()
+            let snap = GUICandidates.snapshot(forceRefresh: true)
+            return AgentToolResult(
+                text: "截图已返回。前台应用：\(snap.appName)\n\(snap.text)\n\(info.promptText) 优先用 index 点击清单里的控件；清单里没有目标时才用 0...1 归一化坐标。",
+                images: [dataURL])
+        case "local.mouse_action":
+            let action = args["action"] as? String ?? "click"
+            let output = try performMouse(action: action,
+                                          index: intValue(args["index"]),
+                                          x: doubleValue(args["x"]),
+                                          y: doubleValue(args["y"]),
+                                          scrollDelta: doubleValue(args["scroll_delta"]))
+            GUICandidates.invalidate()
+            return AgentToolResult(text: output)
+        case "local.web_click":
+            let text = (args["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !text.isEmpty else { throw AgentToolError.invalidArgument("text 不能为空") }
+            return AgentToolResult(text: WebClick.click(text: text))
+        case "local.keyboard_action":
+            let action = args["action"] as? String ?? "type"
+            let output = try GUIControl.keyboard(
+                action: action,
+                text: args["text"] as? String,
+                keys: args["keys"] as? String)
+            GUICandidates.invalidate()
+            return AgentToolResult(text: output)
         case askToolID:
             throw AgentToolError.interactiveHandledByUI
         default:
@@ -532,6 +919,109 @@ enum AgentToolCenter {
             "truncated": truncated,
             "entries": Array(entries.prefix(limit))
         ]
+        let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted])
+        return String(data: data, encoding: .utf8) ?? "{}"
+    }
+
+    // MARK: - Spotlight 搜索
+
+    private static func searchFiles(query rawQuery: String,
+                                    path rawPath: String?,
+                                    limit requestedLimit: Int) throws -> String {
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty, !query.contains("\n") else {
+            throw AgentToolError.invalidArgument("搜索关键词不能为空或包含换行")
+        }
+        let limit = min(200, max(10, requestedLimit))
+
+        let roots: [URL]
+        if let rawPath, !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            roots = [try resolveReadPath(rawPath, mustBeDirectory: true)]
+        } else {
+            var defaults = [URL(fileURLWithPath: NSHomeDirectory())]
+            let volumesURL = URL(fileURLWithPath: "/Volumes")
+            if let volumes = try? FileManager.default.contentsOfDirectory(
+                at: volumesURL,
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles]
+            ) {
+                for url in volumes {
+                    let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                    if values?.isDirectory == true, values?.isSymbolicLink != true {
+                        defaults.append(url)
+                    }
+                }
+            }
+            roots = defaults
+        }
+
+        var seen = Set<String>()
+        var entries: [[String: Any]] = []
+        var searchedRoots: [String] = []
+        var failedRoots: [[String: String]] = []
+
+        for root in roots {
+            searchedRoots.append(root.path)
+            let nameResult = runProcess("/usr/bin/mdfind",
+                                        arguments: ["-onlyin", root.path, "-name", query],
+                                        timeout: 12)
+            var lines = nameResult.output
+                .split(separator: "\n", omittingEmptySubsequences: true)
+                .map(String.init)
+
+            // 文件名没命中时再走一次 Spotlight 全文/元数据索引，覆盖中文显示名与内容关键词。
+            if lines.isEmpty, nameResult.timedOut == false {
+                let fullResult = runProcess("/usr/bin/mdfind",
+                                            arguments: ["-onlyin", root.path, query],
+                                            timeout: 12)
+                lines = fullResult.output
+                    .split(separator: "\n", omittingEmptySubsequences: true)
+                    .map(String.init)
+                if fullResult.timedOut {
+                    failedRoots.append(["path": root.path, "reason": "Spotlight 搜索超时"])
+                }
+            } else if nameResult.timedOut {
+                failedRoots.append(["path": root.path, "reason": "Spotlight 文件名搜索超时"])
+            }
+
+            for line in lines {
+                if entries.count >= limit { break }
+                let candidate = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !candidate.isEmpty, !seen.contains(candidate) else { continue }
+                guard let url = try? canonicalAllowedPath(candidate),
+                      FileManager.default.fileExists(atPath: url.path) else { continue }
+                seen.insert(url.path)
+                let values = try? url.resourceValues(forKeys: [
+                    .isDirectoryKey, .fileSizeKey, .contentModificationDateKey
+                ])
+                entries.append([
+                    "name": url.lastPathComponent,
+                    "path": url.path,
+                    "type": (values?.isDirectory ?? false) ? "dir" : "file",
+                    "size": values?.fileSize ?? 0,
+                    "modified": values?.contentModificationDate?.ISO8601Format() ?? ""
+                ])
+            }
+            if entries.count >= limit { break }
+        }
+
+        var payload: [String: Any] = [
+            "query": query,
+            "roots": searchedRoots,
+            "count": entries.count,
+            "truncated": entries.count >= limit,
+            "entries": entries
+        ]
+        if !failedRoots.isEmpty { payload["warnings"] = failedRoots }
+        if entries.isEmpty {
+            let mountedVolumes = (try? FileManager.default.contentsOfDirectory(atPath: "/Volumes")) ?? []
+            payload["hint"] = """
+            Spotlight 没有返回可访问结果。请继续用 local.list_files 检查搜索根目录；\
+            外置盘应挂载在 /Volumes 下，当前挂载项：\(mountedVolumes.joined(separator: ", "))。\
+            若目录存在但读取失败，通常是磁盘未挂载、磁盘格式不受支持或缺少完全磁盘访问权限。
+            """
+        }
+
         let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted])
         return String(data: data, encoding: .utf8) ?? "{}"
     }
@@ -764,6 +1254,99 @@ enum AgentToolCenter {
         return "命令退出码 \(status)。\n\(clipped)"
     }
 
+    // MARK: - 应用与网址
+
+    private static func openApplication(_ rawName: String) throws -> String {
+        let name = ComputerControl.canonicalAppName(rawName)
+        let result = runProcess("/usr/bin/open", arguments: ["-a", name])
+        if result.status == 0 {
+            return "已打开 \(name)。"
+        }
+        if let appURL = ComputerControl.findApp(named: name) ?? spotlightApp(named: name) {
+            let fallback = runProcess("/usr/bin/open", arguments: [appURL.path])
+            if fallback.status == 0 {
+                return "已打开 \(appURL.deletingPathExtension().lastPathComponent)。"
+            }
+            throw AgentToolError.invalidArgument(fallback.output.isEmpty ? "无法打开应用 \(name)" : fallback.output)
+        }
+        throw AgentToolError.notFound("\(name)；已尝试 /Applications、系统应用目录和 Spotlight 应用索引")
+    }
+
+    /// 常见目录找不到时，让 Spotlight 按应用包名和本地化显示名再找一次（例如“微信”对应 WeChat.app）。
+    private static func spotlightApp(named rawName: String) -> URL? {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name.count >= 2 else { return nil }
+        let safe = name.replacingOccurrences(of: "'", with: "")
+            .replacingOccurrences(of: "\"", with: "")
+        let predicate = """
+        kMDItemContentType == 'com.apple.application-bundle' && \
+        (kMDItemFSName == '*\(safe)*'cd || kMDItemDisplayName == '*\(safe)*'cd)
+        """
+        let result = runProcess("/usr/bin/mdfind", arguments: [predicate], timeout: 10)
+        for line in result.output.split(separator: "\n", omittingEmptySubsequences: true) {
+            let path = String(line).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard path.hasSuffix(".app"),
+                  FileManager.default.fileExists(atPath: path) else { continue }
+            return URL(fileURLWithPath: path)
+        }
+        return nil
+    }
+
+    private static func openURL(_ url: URL) -> String {
+        if NSWorkspace.shared.open(url) {
+            return "已在默认浏览器打开 \(url.absoluteString)。"
+        }
+        return "系统拒绝打开网址：\(url.absoluteString)"
+    }
+
+    private static func runProcess(_ path: String,
+                                   arguments: [String],
+                                   timeout: TimeInterval = 30) -> (status: Int32, output: String, timedOut: Bool) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+
+        let lock = NSLock()
+        var output = Data()
+        pipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            guard !chunk.isEmpty else { return }
+            lock.lock()
+            output.append(chunk)
+            lock.unlock()
+        }
+
+        do {
+            try process.run()
+        } catch {
+            pipe.fileHandleForReading.readabilityHandler = nil
+            return (-1, error.localizedDescription, false)
+        }
+
+        let deadline = Date().addingTimeInterval(timeout)
+        while process.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+
+        var timedOut = false
+        if process.isRunning {
+            timedOut = true
+            process.terminate()
+            Thread.sleep(forTimeInterval: 0.5)
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        }
+        process.waitUntilExit()
+        pipe.fileHandleForReading.readabilityHandler = nil
+
+        lock.lock()
+        let text = String(data: output, encoding: .utf8) ?? ""
+        lock.unlock()
+        return (process.terminationStatus, text, timedOut)
+    }
+
     // MARK: - 系统状态
 
     private static func sysctlString(_ name: String) -> String? {
@@ -794,6 +1377,7 @@ enum AgentToolCenter {
 
 enum AgentToolError: LocalizedError {
     case missingArgument(String)
+    case invalidArgument(String)
     case unknownTool(String)
     case pathDenied(String)
     case notFound(String)
@@ -816,6 +1400,7 @@ enum AgentToolError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .missingArgument(let name): return "缺少参数：\(name)"
+        case .invalidArgument(let message): return message
         case .unknownTool(let id): return "没有这个内置工具：\(id)"
         case .pathDenied(let p): return p
         case .notFound(let p): return "路径不存在：\(p)"

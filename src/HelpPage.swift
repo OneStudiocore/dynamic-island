@@ -114,7 +114,7 @@ final class HelpCenter: ObservableObject {
 
     private var sectionTitles: [String: String] {
         var out: [String: String] = [:]
-        for s in SettingsSection.allCases { out[s.rawValue] = s.title }
+        for s in SettingsSection.sidebarCases { out[s.rawValue] = s.sidebarTitle }
         return out
     }
 
@@ -126,7 +126,7 @@ final class HelpCenter: ObservableObject {
         规则：
         1. 用户问某个功能在哪、怎么用：回答不超过三句，直接说在哪一页、点哪个开关；如果对应某个设置页，在最后单独一行输出 [OPEN:raw]，raw 用上面括号前的英文，只输出一个。
         2. 用户其实在描述故障（崩溃、卡顿、没反应、报错、某个功能坏了）：不要猜位置，先在回答开头单独输出一行 [DIAG]，再用两句话说明你打算怎么查。
-        3. 不要编造不存在的功能；不确定就说到「精细调节」页里找。
+        3. 不要编造不存在的功能；不确定就说到「外观与调节」页里找。
         """
     }
 
@@ -176,7 +176,7 @@ final class HelpCenter: ObservableObject {
 
         do {
             var acc = ""
-            try await LlamaService.chat(baseURL: endpoint, model: Self.modelName,
+            _ = try await LlamaService.chat(baseURL: endpoint, model: Self.modelName,
                                         messages: history,
                                         numCtx: byRule ? 8192 : 4096,
                                         temperature: byRule ? 0.35 : 0.3,
@@ -255,7 +255,7 @@ final class HelpCenter: ObservableObject {
 
     private func scheduleOpen(_ raw: String) {
         guard let sec = SettingsSection(rawValue: raw) else { return }
-        lastOpenedTitle = sec.title
+        lastOpenedTitle = sec.sidebarTitle
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_800_000_000)
             // 用户可能已经手动切走，或这 1.8 秒里又问了别的
@@ -293,6 +293,29 @@ final class HelpCenter: ObservableObject {
         """
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    /// 导出本地诊断文件夹（体检文本 + 端点探测 + 白名单配置 + 审计尾部），并在 Finder 中定位。
+    /// 只请求本机模型健康路径；失败时弹本地提示，不改变既有体检状态。
+    func exportDiagnostics() {
+        Task { @MainActor in
+            let health = await EndpointProbe.probeConfigured()
+            do {
+                let url = try DiagnosticExporter.writeBundle(
+                    version: UpdateChecker.currentVersion,
+                    reportText: reportText,
+                    health: health
+                )
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = L("诊断包导出失败")
+                alert.informativeText = error.localizedDescription
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: L("好"))
+                alert.runModal()
+            }
+        }
     }
 }
 
@@ -528,8 +551,6 @@ struct HelpPage: View {
     @ObservedObject private var pull = ModelPullService.shared
     @ObservedObject private var installer = ModelInstaller.shared
 
-    private let blue = Color(red: 0.04, green: 0.52, blue: 1.0)
-
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
@@ -545,6 +566,7 @@ struct HelpPage: View {
         .onReceive(ModelInstaller.shared.$finished) { done in
             if done { Task { await center.prepare() } }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: 顶栏：标题 + 模型状态
@@ -574,12 +596,13 @@ struct HelpPage: View {
                 } label: {
                     Text(center.modelState == .offline ? L("重连") : L("下载模型"))
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.9))
+                        .foregroundColor(Tokens.Control.onAccent)
                         .padding(.horizontal, 10)
-                        .frame(height: 22)
-                        .background(Capsule().fill(blue.opacity(0.85)))
+                        .frame(height: 24)
+                        .background(RoundedRectangle(cornerRadius: Tokens.R.field, style: .continuous)
+                            .fill(Color.white.opacity(0.92)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(IslandPressStyle(scale: 0.97))
             }
             if center.modelState == .pulling {
                 Text(installer.progress > 0 ? "\(Int(installer.progress * 100))%" : installer.status)
@@ -611,12 +634,14 @@ struct HelpPage: View {
             Text(title)
                 .font(.system(size: 10.5, weight: on ? .semibold : .medium))
                 .foregroundColor(.white.opacity(on ? 0.92 : 0.45))
-                .padding(.horizontal, 9)
-                .frame(height: 22)
-                .background(Capsule().fill(Color.white.opacity(on ? 0.14 : 0.04)))
-                .overlay(Capsule().strokeBorder(Color.white.opacity(on ? 0.10 : 0), lineWidth: 0.6))
+                .padding(.horizontal, 10)
+                .frame(height: 24)
+                .background(RoundedRectangle(cornerRadius: Tokens.R.field, style: .continuous)
+                    .fill(on ? Tokens.Control.fillActive : Tokens.Control.fill))
+                .overlay(RoundedRectangle(cornerRadius: Tokens.R.field, style: .continuous)
+                    .strokeBorder(on ? Tokens.S.strokeStrong : Tokens.S.stroke, lineWidth: 0.7))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(IslandPressStyle(scale: 0.97))
     }
 
     private var dotColor: Color {
@@ -674,8 +699,13 @@ struct HelpPage: View {
             Divider().overlay(Color.white.opacity(0.07))
             inputRow
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: 468)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.035)))
+        .background(RoundedRectangle(cornerRadius: Tokens.R.card, style: .continuous).fill(Tokens.S.card))
+        .overlay(
+            RoundedRectangle(cornerRadius: Tokens.R.card, style: .continuous)
+                .strokeBorder(Tokens.S.stroke, lineWidth: 0.7)
+        )
     }
 
     private var introCopy: (title: String, desc: String, examples: [String]) {
@@ -733,12 +763,15 @@ struct HelpPage: View {
                                 .font(.system(size: 9))
                                 .foregroundColor(.white.opacity(0.3))
                         }
-                        .padding(.horizontal, 9)
-                        .frame(height: 28)
-                        .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.05)))
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(RoundedRectangle(cornerRadius: Tokens.R.field, style: .continuous)
+                            .fill(Tokens.Control.fill))
+                        .overlay(RoundedRectangle(cornerRadius: Tokens.R.field, style: .continuous)
+                            .strokeBorder(Tokens.S.stroke, lineWidth: 0.7))
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(IslandPressStyle(scale: 0.98))
                 }
             }
             .padding(.top, 2)
@@ -762,8 +795,10 @@ struct HelpPage: View {
                             .allowsHitTesting(false)
                     }
                 }
-                .background(Capsule().fill(Tokens.S.sunken))
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
+                .background(RoundedRectangle(cornerRadius: Tokens.R.field, style: .continuous)
+                    .fill(Tokens.S.sunken))
+                .overlay(RoundedRectangle(cornerRadius: Tokens.R.field, style: .continuous)
+                    .strokeBorder(Tokens.S.stroke, lineWidth: 0.7))
                 .onSubmit { submit() }
 
             if center.busy {
@@ -778,11 +813,11 @@ struct HelpPage: View {
                 Button(action: submit) {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(.white.opacity(center.draft.isEmpty ? 0.35 : 1))
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(center.draft.isEmpty ? Color(white: 0.18) : blue))
+                        .foregroundColor(center.draft.isEmpty ? Color.white.opacity(Tokens.A.faint) : Tokens.Control.onAccent)
+                        .frame(width: 28, height: 28)
+                        .background(Circle().fill(center.draft.isEmpty ? Tokens.Control.fill : Color.white))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(IslandPressStyle(scale: 0.92))
                 .disabled(center.draft.isEmpty)
                 .accessibilityLabel(L("发送"))
             }
@@ -812,9 +847,12 @@ struct HelpPage: View {
                     .font(.system(size: 11.5))
                     .foregroundColor(.white.opacity(0.92))
                     .lineSpacing(2)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(blue.opacity(0.20)))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(RoundedRectangle(cornerRadius: Tokens.R.card, style: .continuous)
+                        .fill(Color.white.opacity(0.16)))
+                    .overlay(RoundedRectangle(cornerRadius: Tokens.R.card, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.7))
                     .fixedSize(horizontal: false, vertical: true)
             }
         } else if b.role == "note" {
@@ -845,12 +883,12 @@ struct HelpPage: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.right.circle.fill").font(.system(size: 9))
-                            Text(L("打开「") + sec.title + L("」"))
+                            Text(L("打开「") + sec.sidebarTitle + L("」"))
                                 .font(.system(size: 10.5, weight: .medium))
                         }
-                        .foregroundColor(blue)
+                        .foregroundColor(.white.opacity(Tokens.A.secondary))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(IslandPressStyle(scale: 0.98))
                 }
 
                 if b.showChecks && !center.checks.isEmpty {
@@ -887,6 +925,7 @@ struct HelpPage: View {
                 smallAction(L("重启灵动岛")) { center.restartApp() }
                 smallAction(L("打开崩溃日志")) { center.openLogFolder() }
                 smallAction(L("复制报告")) { center.copyReport() }
+                smallAction(L("导出诊断包")) { center.exportDiagnostics() }
             }
             .padding(.top, 3)
         }

@@ -4,6 +4,10 @@
 
 macOS 顶部那颗胶囊：鼠标靠近就张开，里面装着天气、番茄钟、应用启动台、文件暂存、音乐、剪贴板、待办、笔记，还有一个能直连本机 Ollama 和 13 家云端大模型的 AI 面板——包括用本机 ComfyUI 出图和改图。暂存文件还能直接进文件工作台压成 ZIP、转成 MP4 / MP3 / AAC / PNG / JPG；第一次配置时，向导会按本机内存推荐能跑的模型，小内存机器直接给云端出路。
 
+**v1.7.1 稳定版**：延续 1.7.0 的自动化配方、URL Scheme/CLI 与「自动化配方中心」；本版把音乐波形改为 Core Animation 渲染、音量改为 CoreAudio 事件监听、快捷键补齐 `⌥ 空格`，并加固刘海/多屏几何、全屏检测合并与暂存持久化，展开与空闲时的周期性开销更低。
+
+**v1.7.0 新增自动化配方与 URL/CLI 入口**：下载、桌面等文件夹可先预览按类型/月份整理的移动方案，确认后执行；重名自动编号、执行前备份、保存完整映射并支持一键撤销。配方中心还提供压缩/转换文件、总结/翻译剪贴板等快捷入口；`dynamicisland://` 深链和 `Tools/island` 命令可打开面板、填入草稿、定位配方或拉起文件选择，但不会绕过预览和审批自动改文件。
+
 **v1.6.0 新增可在本机干活的 Agent**：经审批后可列目录、读文件、写入/移动/删除/批量改名和执行本地命令；支持「本会话始终允许同类操作」，删除、覆盖、移动和改名前自动备份，并在 Agent 操作中心查看授权、审计记录、备份批次和一键恢复。另含权限与运行环境体检、三分钟安全体验流程，以及文件工作台拖拽产出、动画流畅度和资源占用优化。
 
 原生 AppKit + SwiftUI，没有 Xcode 工程，`swiftc` 直接编成 `.app`。玻璃用 macOS 26 官方的 `glassEffect(_:in:)`，不是画出来的假模糊。
@@ -62,6 +66,8 @@ brew install --cask ./Casks/dynamicisland.rb   # 本地 cask 文件
 | 启动台 | 扫全盘已装 App，中文名、实时搜索、整行吸附不错位 |
 | 文件暂存 | 真拖拽（`NSDraggingDestination`），逐行拖出、点击定位、落盘保存 |
 | 文件工作台 | 暂存文件压缩 ZIP，图片 / 视频 / 音频格式转换（PNG·JPG·MP4·MP3·AAC），源槽拖入、真实进度、产出槽与隔空投送 |
+| 自动化配方 | 文件夹按类型/月份预览整理，重名避让、执行前备份、移动清单、审计与一键撤销；附带压缩转换和剪贴板快捷动作 |
+| URL / CLI | `dynamicisland://`、`lingdongdao://` 与 `Tools/island` 支持打开面板/中心、填入 AI 草稿、定位配方和拉起快捷操作；外部链接不自动执行写操作 |
 | 音乐 | Apple Music / QuickTime：真实封面、曲名、作者、播放控制与可用进度；不支持的服务保持空态 |
 | 计时 | 1/5/10/25 分钟环形进度，收起态常驻倒计时胶囊，到点响铃 |
 | 剪贴板 | 复制即记录、去重、可配保留条数、点条目回填 |
@@ -116,18 +122,18 @@ cd dynamic-island
 open 灵动岛.app
 ```
 
-只需要 Command Line Tools，不需要 Xcode.app。打 DMG：`./Tools/make-dmg.sh 1.6.0`，会打印 sha256；有证书时带上 `SIGN_IDENTITY` / `NOTARY_PROFILE` 走签名与公证。
+只需要 Command Line Tools，不需要 Xcode.app。打 DMG：`./Tools/make-dmg.sh 1.7.0`，会打印 sha256；有证书时带上 `SIGN_IDENTITY` / `NOTARY_PROFILE` 走签名与公证。
 
 CI 在 macOS 26 上跑同一套测试再出包；打 `v*` tag 会自动发 Release（`.github/workflows/release.yml`）。
 
 ## 目录
 
-仓库共 **214 个受版本控制的文件**，其中 **112 个 Swift 源文件 + 1 个测试文件**。
+当前 `src/` 下有 **116 个 Swift 文件**，另有 1 个逻辑测试入口和若干 `Tools/` 辅助脚本；Git 已跟踪文件数以提交时为准。
 
 ```
-src/                 112 个 Swift：AppKit 宿主 + SwiftUI 面板 + 服务层
-  src/Services/       46 个服务（AI、Agent、备份审计、出图、下载、语音、MCP、记忆、审批…）
-  src/Core/           10 个纯逻辑（路径守卫、审批文案、SSE、版本比较…）
+src/                 116 个 Swift：AppKit 宿主 + SwiftUI 面板 + 服务层
+  src/Services/       47 个服务（AI、Agent、配方、备份审计、出图、下载、语音、MCP、记忆、审批…）
+  src/Core/           12 个纯逻辑（路径守卫、配方规划、URL 路由、审批文案、SSE、版本比较…）
   src/Pet/            8 个（桌宠渲染与交互）
   src/Welcome/        8 个（开箱向导、安装流程卡片）
 Tests/                1 个 Swift 文件，逻辑测试入口（swiftc 直接编，不依赖 XCTest）
@@ -156,6 +162,6 @@ MIT，见 [LICENSE](LICENSE)。品牌图标归各厂商所有，仅用于界面�
 
 ## English
 
-A native macOS Dynamic Island: hover to expand, with weather, Pomodoro, app launcher, file shelf, music, clipboard, todos, notes, and an AI panel that talks to local Ollama, 13 cloud providers, and a local ComfyUI for image generation and editing (FLUX 3 Klein / Qwen 2.1 Turbo / Mage-Flow Turbo). The file workbench zips stashed files, converts images, video and audio (PNG/JPG/MP4/MP3/AAC), and lets finished files be dragged back to Finder, Desktop, or external drives. v1.6 also adds an approval-gated local Agent for file organization, batch renaming, backups, audit history, and one-click restore, plus permission diagnostics and guided safe samples.
+A native macOS Dynamic Island: hover to expand, with weather, Pomodoro, app launcher, file shelf, music, clipboard, todos, notes, and an AI panel that talks to local Ollama, 13 cloud providers, and a local ComfyUI for image generation and editing (FLUX 3 Klein / Qwen 2.1 Turbo / Mage-Flow Turbo). The file workbench zips stashed files, converts images, video and audio (PNG/JPG/MP4/MP3/AAC), and lets finished files be dragged back to Finder, Desktop, or external drives. The in-development v1.7 adds preview-first folder recipes with collision handling, backups, move manifests and undo, quick compress/convert and clipboard AI actions, plus safe `dynamicisland://` URLs and a `Tools/island` CLI for navigation and drafts. v1.6 adds an approval-gated local Agent for file organization, batch renaming, backups, audit history, and one-click restore, plus permission diagnostics and guided safe samples.
 
 Built with AppKit + SwiftUI and macOS 26's native `glassEffect` — no Electron, no Xcode project, no background daemon. Updates are fully automatic: a multi-route, multi-threaded downloader picks whichever mirror actually delivers bytes, verifies size + sha256 + the disk image itself, then swaps and relaunches the app. Requires macOS 26+. MIT licensed.

@@ -208,12 +208,15 @@ struct AgentCenterView: View {
     private let s: CGFloat
     private let accent: Color
 
-    init(scale: CGFloat, accent: Color) {
+    init(scale: CGFloat, accent: Color = .white) {
         self.s = scale
-        self.accent = accent
+        // 自动化中心使用中性灰白配色；保留外部参数仅为兼容现有调用。
+        self.accent = .white
     }
 
     private let knownCategories: [(id: String, title: String, detail: String)] = [
+        ("app.open", "打开应用与网页", "启动 App、打开网址；登录、支付和最终保存仍由你接管"),
+        ("gui.control", "连续界面操控", "虚拟鼠标、键盘、滚动和快捷键；敏感输入节点会停下"),
         ("file.write", "写入与覆盖", "新建文件、改写内容、覆盖已有文件"),
         ("file.organize", "移动与整理", "移动、批量改名、整理文件位置"),
         ("file.delete", "删除文件", "删除前优先进入废纸篓并保留快照"),
@@ -256,7 +259,7 @@ struct AgentCenterView: View {
     private var grantSection: some View {
         sectionCard(title: "本会话授权", symbol: "checkmark.shield.fill") {
             if grants.grantedList.isEmpty {
-                emptyHint("还没有长期授权。写入、整理、删除和命令执行都会逐次询问。")
+                emptyHint("当前没有自动放行类别。打开应用、界面操控、写入、整理、删除和命令执行都会逐次询问。")
             } else {
                 VStack(spacing: 5 * s) {
                     ForEach(grants.grantedList, id: \.self) { category in
@@ -266,7 +269,7 @@ struct AgentCenterView: View {
             }
 
             HStack(spacing: 6 * s) {
-                Text("新建/清空对话或重启 App 后自动撤销。")
+                Text("低风险类别默认放行；手动撤销后本次运行不再自动执行。删除、命令和文件整理仍会询问。")
                     .font(.system(size: 7 * s))
                     .foregroundColor(.white.opacity(0.32))
                 Spacer(minLength: 0)
@@ -428,8 +431,7 @@ struct AgentCenterView: View {
 
             Text(item.result)
                 .font(.system(size: 6.8 * s))
-                .foregroundColor(item.isFailed ? Color(red: 1, green: 0.58, blue: 0.52)
-                                  : .white.opacity(0.36))
+                .foregroundColor(.white.opacity(item.isFailed ? 0.62 : 0.36))
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -450,13 +452,13 @@ struct AgentCenterView: View {
         .padding(7 * s)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8 * s, style: .continuous)
-            .fill(Color.white.opacity(0.035)))
+            .fill(Tokens.S.card))
     }
 
     private func approvalBadge(_ item: AgentAuditItem) -> some View {
-        let color: Color = item.isRejected
-            ? Color(red: 1, green: 0.55, blue: 0.50)
-            : (item.approval.contains("本会话") ? accent : Color(red: 0.48, green: 0.78, blue: 1))
+        let color: Color = item.approval.contains("本会话")
+            ? Color.white.opacity(0.82)
+            : Color.white.opacity(item.isRejected ? 0.62 : 0.48)
         return Text(item.approval.isEmpty ? "记录" : item.approval)
             .font(.system(size: 6.4 * s, weight: .semibold))
             .foregroundColor(color.opacity(0.9))
@@ -486,9 +488,9 @@ struct AgentCenterView: View {
         .padding(9 * s)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 10 * s, style: .continuous)
-            .fill(Color.white.opacity(0.035)))
+            .fill(Tokens.S.card))
         .overlay(RoundedRectangle(cornerRadius: 10 * s, style: .continuous)
-            .stroke(Color.white.opacity(0.06), lineWidth: 0.6 * s))
+            .stroke(Tokens.S.stroke, lineWidth: 0.7 * s))
     }
 
     private func emptyHint(_ text: String) -> some View {
@@ -504,16 +506,11 @@ struct AgentCenterView: View {
                              action: @escaping () -> Void) -> some View {
         Button(role: role, action: action) {
             Text(title)
-                .font(.system(size: 7 * s, weight: .semibold))
-                .foregroundColor(role == .destructive
-                                  ? Color(red: 1, green: 0.58, blue: 0.54)
-                                  : .white.opacity(0.72))
-                .padding(.horizontal, 7 * s)
-                .frame(height: 20 * s)
-                .background(Capsule().fill(Color.white.opacity(0.075)))
-                .overlay(Capsule().stroke(Color.white.opacity(0.08), lineWidth: 0.5 * s))
+                .font(.system(size: 7.4 * s, weight: .semibold))
+                .padding(.horizontal, 8 * s)
+                .frame(height: 21 * s)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(IslandCapsuleButtonStyle(destructive: role == .destructive))
     }
 
     private func toolName(_ raw: String) -> String {

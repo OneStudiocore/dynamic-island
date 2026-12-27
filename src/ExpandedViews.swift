@@ -104,7 +104,7 @@ struct ExpandedView: View {
             if !model.codingMode && model.panel == .chat {
                 chatResizeHandle
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    .padding(.bottom, 2 * s)
+                    .padding(.bottom, PanelMetrics.chatResizeHandleBottomPad * s)
             }
 
             if model.headerMenu != .none {
@@ -849,6 +849,8 @@ private struct AIRailAction: View {
     let scale: CGFloat
     var tint: Color = .white
     var badge = false
+    var active = false
+    var trailingSymbol: String? = nil
     let action: () -> Void
 
     @ObservedObject private var hover = HoverState.shared
@@ -862,16 +864,21 @@ private struct AIRailAction: View {
                     .font(.system(size: 9 * scale, weight: .semibold))
                     .frame(width: 14 * scale)
                 Text(title)
-                    .font(.system(size: 9.5 * scale, weight: .medium))
+                    .font(.system(size: 9.5 * scale, weight: active ? .semibold : .medium))
                     .lineLimit(1)
                 Spacer(minLength: 0)
+                if let trailingSymbol {
+                    Image(systemName: trailingSymbol)
+                        .font(.system(size: 6.5 * scale, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.38))
+                }
             }
-            .foregroundColor(tint.opacity(hot ? 0.96 : 0.64))
+            .foregroundColor(tint.opacity(active ? 0.96 : (hot ? 0.9 : 0.64)))
             .padding(.horizontal, 7 * scale)
             .frame(height: 23 * scale)
             .background(
                 RoundedRectangle(cornerRadius: 7 * scale, style: .continuous)
-                    .fill(Color.white.opacity(hot ? 0.07 : 0))
+                    .fill(Color.white.opacity(active ? 0.11 : (hot ? 0.07 : 0)))
             )
             .overlay(alignment: .topTrailing) {
                 if badge {
@@ -892,6 +899,8 @@ private struct AIRailAction: View {
 /// AI 侧栏自己的两个小状态（@State 在这个工程里拿不到宏，沿用 ObservableObject）
 final class AirSidebarState: ObservableObject {
     @Published var sortDesc = true
+    @Published var automationOpen = false
+    @Published var controlOpen = false
     @Published var moreOpen = false
 
     /// 列表右侧的相对时间：1 分钟 / 20 天 / 1 个月 这种
@@ -917,7 +926,15 @@ struct LlamaPanel: View {
     @ObservedObject private var hover = HoverState.shared
     @ObservedObject private var speech = SpeechService.shared
     @ObservedObject private var ane = ANEModelStore.shared
+    @ObservedObject private var mcpHub = MCPHub.shared
+    @ObservedObject private var tasks: TaskEngine
     @StateObject private var railState = AirSidebarState()
+
+    init(model: IslandModel, dictation: DictationService) {
+        self.model = model
+        self.dictation = dictation
+        _tasks = ObservedObject(wrappedValue: model.taskEngine)
+    }
 
     /// 流式 token 很高频，滚动跟随最多 10Hz，避免每个字都启动一次滚动动画。
     private static var lastStreamFollow: TimeInterval = 0
@@ -1022,7 +1039,7 @@ struct LlamaPanel: View {
             }
 
             if model.showTaskShelf {
-                TaskShelf(engine: model.taskEngine, s: s, accent: model.effectiveAccent) {
+                TaskShelf(engine: model.taskEngine, s: s, accent: .white) {
                     withAnimation(IslandModel.quick) { model.showTaskShelf = false }
                 }
                 .transition(.opacity)
@@ -1068,38 +1085,6 @@ struct LlamaPanel: View {
 
     // MARK: 工作扩展页
 
-    private struct HubItem: Identifiable {
-        let id: String
-        let symbol: String
-        let title: String
-        let subtitle: String
-        let tag: String
-        let action: String
-    }
-
-    private var hubItems: [HubItem] {
-        [
-            HubItem(id: "files", symbol: "tray.full", title: L("资料库"),
-                    subtitle: L("文件与知识，随时引用"), tag: L("内置"), action: L("打开")),
-            HubItem(id: "scheduled", symbol: "clock.badge.checkmark", title: L("定时任务"),
-                    subtitle: L("按时间自动执行"), tag: L("内置"), action: L("打开")),
-            HubItem(id: "image", symbol: "photo.on.rectangle.angled", title: L("图片生成"),
-                    subtitle: L("文生图与参考图改图"), tag: L("技能"), action: L("打开")),
-            HubItem(id: "coding", symbol: "chevron.left.forwardslash.chevron.right", title: L("代码控制台"),
-                    subtitle: L("项目、终端与编码代理"), tag: L("技能"), action: L("打开")),
-            HubItem(id: "external", symbol: "terminal", title: L("外部会话"),
-                    subtitle: L("Claude / Codex / Gemini / DSH 等"), tag: L("终端"), action: L("打开")),
-            HubItem(id: "feishu", symbol: "square.grid.2x2", title: L("飞书"),
-                    subtitle: L("文档、消息、日历"), tag: L("连接器"), action: L("配置")),
-            HubItem(id: "github", symbol: "cat", title: L("GitHub"),
-                    subtitle: L("仓库、Issue、PR"), tag: L("连接器"), action: L("配置")),
-            HubItem(id: "analyst", symbol: "chart.xyaxis.line", title: L("数据分析师"),
-                    subtitle: L("拆数据、写结论"), tag: L("伙伴"), action: L("招募")),
-            HubItem(id: "writer", symbol: "text.alignleft", title: L("撰稿人"),
-                    subtitle: L("长文、文案与润色"), tag: L("伙伴"), action: L("招募"))
-        ]
-    }
-
     @ViewBuilder
     private func workHubView(_ mode: WorkHubMode) -> some View {
         VStack(alignment: .leading, spacing: 8 * s) {
@@ -1130,9 +1115,11 @@ struct LlamaPanel: View {
             case .skills: skillStore
             case .scheduled: scheduleStore
             case .external: externalSessionsView
-            case .agent: AgentCenterView(scale: s, accent: model.effectiveAccent)
+            case .agent: AgentCenterView(scale: s, accent: .white)
             case .health: EnvironmentHealthView(model: model, scale: s, accent: model.effectiveAccent)
             case .samples: GuidedSamplesView(model: model, scale: s, accent: model.effectiveAccent)
+            case .recipes: RecipeCenterView(model: model, scale: s, accent: .white)
+            case .visionPilot: VisionPilotView(model: model, scale: s)
             }
         }
         .padding(10 * s)
@@ -1155,17 +1142,21 @@ struct LlamaPanel: View {
         case .agent: return L("Agent 操作中心")
         case .health: return L("权限与运行体检")
         case .samples: return L("三分钟体验")
+        case .recipes: return L("自动化配方")
+        case .visionPilot: return L("本地视觉操控")
         }
     }
 
     private func hubSubtitle(_ mode: WorkHubMode) -> String {
         switch mode {
-        case .skills: return L("把资料库、定时任务和外部服务接进来")
-        case .scheduled: return L("让灵动岛按时间自己干活")
-        case .external: return L("接着本机终端里没干完的活")
-        case .agent: return L("授权、备份恢复与操作审计都留在本机")
-        case .health: return L("系统权限、本地模型和磁盘状态一次查清")
-        case .samples: return L("用安全示例试一遍框选、工作台和 Agent")
+        case .skills: return L("管理内置能力、本地扩展和 MCP 配置")
+        case .scheduled: return L("查看任务、运行记录和待确认操作")
+        case .external: return L("打开本机终端或编辑器里的项目")
+        case .agent: return L("授权、备份和操作记录")
+        case .health: return L("权限、本地模型和磁盘状态")
+        case .samples: return L("框选、工作台和 Agent 的安全示例")
+        case .recipes: return L("执行前预览，文件移动保留备份和撤销记录")
+        case .visionPilot: return L("MiniCPM-V 看屏，鼠标键盘操作仍需批准")
         }
     }
 
@@ -1186,10 +1177,10 @@ struct LlamaPanel: View {
                         Text(L("重扫"))
                             .font(.system(size: 7 * s, weight: .semibold))
                     }
-                    .foregroundColor(model.effectiveAccent.opacity(0.85))
+                    .foregroundColor(.white.opacity(0.72))
                     .padding(.horizontal, 6 * s)
                     .frame(height: 19 * s)
-                    .background(Capsule().fill(model.effectiveAccent.opacity(0.10)))
+                    .background(Capsule().fill(Color.white.opacity(0.08)))
                 }
                 .buttonStyle(.plain)
             }
@@ -1277,7 +1268,7 @@ struct LlamaPanel: View {
                     .foregroundColor(.white)
                     .padding(.horizontal, 6 * s)
                     .frame(height: 18 * s)
-                    .background(Capsule().fill(model.effectiveAccent.opacity(0.55)))
+                    .background(Capsule().fill(Color.white.opacity(0.18)))
             }
             .buttonStyle(.plain)
         }
@@ -1291,73 +1282,194 @@ struct LlamaPanel: View {
 
     private var skillStore: some View {
         ScrollView {
-            LazyVGrid(
-                columns: [GridItem(.flexible(), spacing: 6 * s),
-                          GridItem(.flexible(), spacing: 6 * s)],
-                spacing: 6 * s
-            ) {
-                ForEach(hubItems) { item in
-                    hubCard(item)
+            VStack(alignment: .leading, spacing: 9 * s) {
+                hubSectionTitle("自动化")
+                VStack(spacing: 5 * s) {
+                    hubNavigationRow(symbol: "clock",
+                                     title: "定时任务",
+                                     detail: tasks.tasks.isEmpty ? "还没有任务" : "\(tasks.tasks.count) 个任务",
+                                     key: "skills-scheduled") {
+                        openHubItem("scheduled")
+                    }
+                    hubNavigationRow(symbol: "wand.and.stars",
+                                     title: "快捷配方",
+                                     detail: "整理、压缩、转换和剪贴板动作",
+                                     key: "skills-recipes") {
+                        withAnimation(IslandModel.quick) { model.workHubMode = .recipes }
+                    }
+                    hubNavigationRow(symbol: "checkmark.shield",
+                                     title: "Agent 操作",
+                                     detail: "授权、备份和审计记录",
+                                     key: "skills-agent") {
+                        withAnimation(IslandModel.quick) { model.workHubMode = .agent }
+                    }
+                }
+
+                hubSectionTitle("扩展与配置")
+                VStack(spacing: 5 * s) {
+                    extensionConfigRow
+                    mcpConfigRow
+                }
+
+                hubSectionTitle("其他能力")
+                VStack(spacing: 5 * s) {
+                    hubNavigationRow(symbol: "tray.full",
+                                     title: "文件工作台",
+                                     detail: "暂存、压缩、转换和拖出文件",
+                                     key: "skills-files") {
+                        openHubItem("files")
+                    }
+                    hubNavigationRow(symbol: "terminal",
+                                     title: "外部会话",
+                                     detail: "打开终端或编辑器里的项目",
+                                     key: "skills-external") {
+                        openHubItem("external")
+                    }
+                    hubNavigationRow(symbol: "chevron.left.forwardslash.chevron.right",
+                                     title: "代码控制台",
+                                     detail: "项目、终端和编码代理",
+                                     key: "skills-coding") {
+                        openHubItem("coding")
+                    }
                 }
             }
             .padding(.trailing, 2 * s)
+            .padding(.bottom, 4 * s)
         }
         .frame(maxHeight: .infinity)
     }
 
-    private func hubCard(_ item: HubItem) -> some View {
-        let key = "hub-" + item.id
-        let hot = hover.key == key
-        return Button {
-            openHubItem(item.id)
-        } label: {
-            HStack(spacing: 6 * s) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 6 * s, style: .continuous)
-                        .fill(Color.white.opacity(hot ? 0.09 : 0.055))
-                    Image(systemName: item.symbol)
-                        .font(.system(size: 9 * s, weight: .medium))
-                        .foregroundColor(.white.opacity(hot ? 0.9 : 0.62))
-                }
-                .frame(width: 24 * s, height: 24 * s)
+    private func hubSectionTitle(_ text: String) -> some View {
+        Text(L(text))
+            .font(.system(size: 7.5 * s, weight: .semibold))
+            .foregroundColor(.white.opacity(0.38))
+            .padding(.leading, 2 * s)
+    }
 
-                VStack(alignment: .leading, spacing: 1 * s) {
-                    HStack(spacing: 3 * s) {
-                        Text(item.title)
-                            .font(.system(size: 9 * s, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.86))
-                            .lineLimit(1)
-                        Text(item.tag)
-                            .font(.system(size: 5.8 * s, weight: .semibold))
-                            .foregroundColor(model.effectiveAccent.opacity(0.78))
-                            .padding(.horizontal, 3 * s)
-                            .padding(.vertical, 1 * s)
-                            .background(Capsule().fill(model.effectiveAccent.opacity(0.10)))
-                    }
-                    Text(item.subtitle)
-                        .font(.system(size: 7 * s))
-                        .foregroundColor(.white.opacity(0.30))
+    private func hubNavigationRow(symbol: String,
+                                  title: String,
+                                  detail: String,
+                                  key: String,
+                                  action: @escaping () -> Void) -> some View {
+        let hot = hover.key == key
+        return Button(action: action) {
+            HStack(spacing: 7 * s) {
+                Image(systemName: symbol)
+                    .font(.system(size: 9.5 * s, weight: .medium))
+                    .foregroundColor(.white.opacity(hot ? 0.88 : 0.62))
+                    .frame(width: 18 * s)
+                VStack(alignment: .leading, spacing: 2 * s) {
+                    Text(L(title))
+                        .font(.system(size: 8.8 * s, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.88))
+                    Text(L(detail))
+                        .font(.system(size: 7.1 * s))
+                        .foregroundColor(.white.opacity(0.40))
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                Text(item.action)
-                    .font(.system(size: 6.5 * s, weight: .medium))
-                    .foregroundColor(.white.opacity(hot ? 0.55 : 0.24))
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 6.5 * s, weight: .semibold))
+                    .foregroundColor(.white.opacity(hot ? 0.58 : 0.30))
             }
-            .padding(.horizontal, 6 * s)
-            .frame(height: 46 * s)
-            .background(
-                RoundedRectangle(cornerRadius: 7 * s, style: .continuous)
-                    .fill(Color.white.opacity(hot ? 0.065 : 0.032))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7 * s, style: .continuous)
-                    .stroke(Color.white.opacity(hot ? 0.10 : 0.045), lineWidth: 0.5 * s)
-            )
+            .padding(.horizontal, 8 * s)
+            .frame(height: 38 * s)
+            .background(RoundedRectangle(cornerRadius: 8 * s, style: .continuous)
+                .fill(Color.white.opacity(hot ? 0.065 : 0.035)))
+            .overlay(RoundedRectangle(cornerRadius: 8 * s, style: .continuous)
+                .stroke(Color.white.opacity(hot ? 0.11 : 0.055), lineWidth: 0.6 * s))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .hoverBoost(key, scale: 1, lift: 0, glow: 0)
+    }
+
+    private var extensionConfigRow: some View {
+        let enabledCount = model.extensions.filter {
+            !model.disabledExtensions.contains($0.id) && $0.problem == nil
+        }.count
+        let status: String = {
+            if !model.extensionsOn { return "总开关已关闭" }
+            if model.extensions.isEmpty { return "未安装本地扩展" }
+            let problemCount = model.extensions.filter { $0.problem != nil }.count
+            return problemCount == 0 ? "\(enabledCount)/\(model.extensions.count) 个已启用"
+                                     : "\(problemCount) 个扩展需要检查"
+        }()
+        return hubConfigRow(symbol: "puzzlepiece.extension",
+                            title: "本地扩展",
+                            detail: status,
+                            primaryTitle: "扩展文件夹") {
+            model.openExtensionsFolder()
+        } secondaryAction: {
+            hubSmallButton("设置") {
+                model.openSettings(section: .general, anchor: "g.ext")
+            }
+        }
+    }
+
+    private var mcpConfigRow: some View {
+        let status: String = {
+            if !mcpHub.enabled { return "未启用；可先打开配置查看示例" }
+            if mcpHub.loading { return "正在连接 MCP 服务" }
+            if let error = mcpHub.lastError { return error }
+            return mcpHub.tools.isEmpty ? "已启用，尚未配置服务" : "\(mcpHub.tools.count) 个工具可用"
+        }()
+        return hubConfigRow(symbol: "app.connected.to.app.below.fill",
+                            title: "MCP 工具",
+                            detail: status,
+                            primaryTitle: "mcp.json") {
+            mcpHub.openConfigFolder()
+        } secondaryAction: {
+            hubSmallButton("设置") {
+                model.openSettings(section: .enhance, anchor: "ai.mcp")
+            }
+        }
+    }
+
+    private func hubConfigRow<Accessory: View>(symbol: String,
+                                               title: String,
+                                               detail: String,
+                                               primaryTitle: String,
+                                               primaryAction: @escaping () -> Void,
+                                               @ViewBuilder secondaryAction: () -> Accessory) -> some View {
+        HStack(spacing: 7 * s) {
+            Image(systemName: symbol)
+                .font(.system(size: 9.5 * s, weight: .medium))
+                .foregroundColor(.white.opacity(0.62))
+                .frame(width: 18 * s)
+            VStack(alignment: .leading, spacing: 2 * s) {
+                Text(L(title))
+                    .font(.system(size: 8.8 * s, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.88))
+                Text(L(detail))
+                    .font(.system(size: 7.1 * s))
+                    .foregroundColor(.white.opacity(0.40))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            Spacer(minLength: 4 * s)
+            hubSmallButton(primaryTitle, action: primaryAction)
+            secondaryAction()
+        }
+        .padding(.horizontal, 8 * s)
+        .frame(minHeight: 38 * s)
+        .background(RoundedRectangle(cornerRadius: 8 * s, style: .continuous)
+            .fill(Color.white.opacity(0.035)))
+        .overlay(RoundedRectangle(cornerRadius: 8 * s, style: .continuous)
+            .stroke(Color.white.opacity(0.055), lineWidth: 0.6 * s))
+    }
+
+    private func hubSmallButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(L(title))
+                .font(.system(size: 7.4 * s, weight: .semibold))
+                .foregroundColor(.white.opacity(0.82))
+                .padding(.horizontal, 7 * s)
+                .frame(height: 21 * s)
+                .background(Capsule().fill(Color.white.opacity(0.11)))
+                .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 0.6 * s))
+        }
+        .buttonStyle(.plain)
     }
 
     private func openHubItem(_ id: String) {
@@ -1394,101 +1506,148 @@ struct LlamaPanel: View {
         }
     }
 
-    private var scheduleTemplates: [(String, String, String)] {
-        [
-            (L("每日新闻速递"), L("每天 08:00"), L("整理昨天的行业热点，给我 5 条摘要。")),
-            (L("工作周报"), L("每周五 18:00"), L("汇总本周完成事项，生成一份工作周报。")),
-            (L("竞品动态"), L("每天 09:00"), L("跟踪竞品更新，列出最重要的变化。")),
-            (L("每日单词"), L("每天 07:30"), L("推送 10 个单词和例句，难度保持稳定。"))
-        ]
-    }
+    private let scheduleExamples = [
+        "每天 09:00 整理下载文件夹",
+        "每 30 分钟列出下载文件夹",
+        "每天 18:00 列出下载文件夹的文件"
+    ]
 
     private var scheduleStore: some View {
-        VStack(alignment: .leading, spacing: 7 * s) {
-            HStack {
-                Text(L("推荐模板"))
-                    .font(.system(size: 7.5 * s, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.30))
-                Spacer()
-                Button {
-                    model.workHubMode = nil
-                    model.chatDraft = L("帮我创建一个定时任务：每天 9 点，")
-                } label: {
-                    HStack(spacing: 3 * s) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 7 * s, weight: .bold))
-                        Text(L("新建"))
-                            .font(.system(size: 7 * s, weight: .semibold))
-                    }
-                    .foregroundColor(model.effectiveAccent.opacity(0.85))
-                    .padding(.horizontal, 6 * s)
-                    .frame(height: 19 * s)
-                    .background(Capsule().fill(model.effectiveAccent.opacity(0.10)))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8 * s) {
+                HStack(spacing: 6 * s) {
+                    Text(L(tasks.tasks.isEmpty
+                          ? "还没有定时任务"
+                          : "\(tasks.tasks.count) 个任务，\(tasks.tasks.filter(\.enabled).count) 个启用"))
+                        .font(.system(size: 7.6 * s, weight: .medium))
+                        .foregroundColor(.white.opacity(0.42))
+                    Spacer(minLength: 0)
+                    hubSmallButton("新建") { openTaskShelf(.compose) }
+                    hubSmallButton("完整面板") { openTaskShelf(.list) }
                 }
-                .buttonStyle(.plain)
-            }
 
-            LazyVGrid(
-                columns: [GridItem(.flexible(), spacing: 6 * s),
-                          GridItem(.flexible(), spacing: 6 * s)],
-                spacing: 6 * s
-            ) {
-                ForEach(Array(scheduleTemplates.enumerated()), id: \.offset) { entry in
-                    let item = entry.element
+                if !tasks.pending.isEmpty {
                     Button {
-                        model.workHubMode = nil
-                        model.chatDraft = L("帮我创建一个定时任务：") + item.1 + "，" + item.2
+                        openTaskShelf(.asks)
                     } label: {
-                        VStack(alignment: .leading, spacing: 3 * s) {
-                            Text(item.0)
+                        HStack(spacing: 6 * s) {
+                            Image(systemName: "exclamationmark.bubble")
                                 .font(.system(size: 9 * s, weight: .semibold))
-                                .foregroundColor(.white.opacity(0.82))
-                            Text(item.1)
-                                .font(.system(size: 7 * s, weight: .medium, design: .monospaced))
-                                .foregroundColor(model.effectiveAccent.opacity(0.66))
+                            Text(L("\(tasks.pending.count) 个操作等待确认"))
+                                .font(.system(size: 8 * s, weight: .semibold))
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 6.5 * s, weight: .semibold))
                         }
-                        .padding(.horizontal, 7 * s)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .frame(height: 44 * s)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7 * s, style: .continuous)
-                                .fill(Color.white.opacity(0.035))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7 * s, style: .continuous)
-                                .stroke(Color.white.opacity(0.05), lineWidth: 0.5 * s)
-                        )
-                        .contentShape(Rectangle())
+                        .foregroundColor(Color(red: 1, green: 0.76, blue: 0.42))
+                        .padding(.horizontal, 8 * s)
+                        .frame(height: 30 * s)
+                        .background(RoundedRectangle(cornerRadius: 8 * s)
+                            .fill(Color(red: 1, green: 0.72, blue: 0.36).opacity(0.10)))
                     }
                     .buttonStyle(.plain)
                 }
-            }
 
-            HStack {
-                Text(L("我的定时任务"))
-                    .font(.system(size: 7.5 * s, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.30))
-                Spacer()
-            }
-            .padding(.top, 2 * s)
+                if tasks.tasks.isEmpty {
+                    VStack(alignment: .leading, spacing: 7 * s) {
+                        HStack(spacing: 7 * s) {
+                            Image(systemName: "clock")
+                                .font(.system(size: 12 * s, weight: .regular))
+                                .foregroundColor(.white.opacity(0.34))
+                            VStack(alignment: .leading, spacing: 2 * s) {
+                                Text(L("用一句话创建本机任务"))
+                                    .font(.system(size: 8.8 * s, weight: .semibold))
+                                    .foregroundColor(.white.opacity(0.84))
+                                Text(L("整理、列文件等操作会经过规则检查和授权；不确定时会先问你。"))
+                                    .font(.system(size: 7.1 * s))
+                                    .foregroundColor(.white.opacity(0.40))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
 
-            HStack(spacing: 6 * s) {
-                Image(systemName: "clock")
-                    .font(.system(size: 10 * s, weight: .light))
-                    .foregroundColor(.white.opacity(0.20))
-                Text(L("还没有定时任务，点上面的模板开始"))
-                    .font(.system(size: 8 * s))
-                    .foregroundColor(.white.opacity(0.28))
+                        VStack(spacing: 5 * s) {
+                            ForEach(scheduleExamples, id: \.self) { phrase in
+                                Button {
+                                    openTaskShelf(.compose, draft: phrase)
+                                } label: {
+                                    HStack {
+                                        Text(phrase)
+                                            .font(.system(size: 7.6 * s))
+                                            .foregroundColor(.white.opacity(0.72))
+                                            .lineLimit(1)
+                                        Spacer(minLength: 0)
+                                        Image(systemName: "arrow.up.left")
+                                            .font(.system(size: 6.5 * s, weight: .semibold))
+                                            .foregroundColor(.white.opacity(0.32))
+                                    }
+                                    .padding(.horizontal, 8 * s)
+                                    .frame(height: 27 * s)
+                                    .background(RoundedRectangle(cornerRadius: 7 * s)
+                                        .fill(Color.white.opacity(0.04)))
+                                    .overlay(RoundedRectangle(cornerRadius: 7 * s)
+                                        .stroke(Color.white.opacity(0.055), lineWidth: 0.6 * s))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(9 * s)
+                    .background(RoundedRectangle(cornerRadius: 9 * s)
+                        .fill(Color.white.opacity(0.032)))
+                    .overlay(RoundedRectangle(cornerRadius: 9 * s)
+                        .stroke(Color.white.opacity(0.055), lineWidth: 0.6 * s))
+                } else {
+                    VStack(spacing: 5 * s) {
+                        ForEach(tasks.tasks.prefix(5)) { task in
+                            HStack(spacing: 7 * s) {
+                                VStack(alignment: .leading, spacing: 2 * s) {
+                                    Text(task.title)
+                                        .font(.system(size: 8.4 * s, weight: .semibold))
+                                        .foregroundColor(task.enabled ? .white.opacity(0.86) : .white.opacity(0.42))
+                                        .lineLimit(1)
+                                    Text(task.triggerText)
+                                        .font(.system(size: 7 * s, design: .monospaced))
+                                        .foregroundColor(.white.opacity(task.enabled ? 0.52 : 0.28))
+                                }
+                                Spacer(minLength: 4 * s)
+                                Toggle("", isOn: Binding(
+                                    get: { task.enabled },
+                                    set: { _ in tasks.toggle(task.id) }
+                                ))
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.mini)
+                                .tint(.white.opacity(0.72))
+                            }
+                            .padding(.horizontal, 8 * s)
+                            .frame(minHeight: 34 * s)
+                            .background(RoundedRectangle(cornerRadius: 8 * s)
+                                .fill(Color.white.opacity(task.enabled ? 0.038 : 0.022)))
+                        }
+                    }
+
+                    if tasks.tasks.count > 5 {
+                        hubSmallButton("查看全部 \(tasks.tasks.count) 个任务") {
+                            openTaskShelf(.list)
+                        }
+                    }
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 8 * s)
-            .frame(height: 30 * s)
-            .background(
-                RoundedRectangle(cornerRadius: 7 * s, style: .continuous)
-                    .fill(Color.white.opacity(0.022))
-            )
+            .padding(.trailing, 2 * s)
+            .padding(.bottom, 4 * s)
         }
         .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func openTaskShelf(_ tab: ShelfTab, draft: String? = nil) {
+        if let draft {
+            tasks.draft = draft
+        }
+        tasks.shelfTab = tab
+        model.workHubMode = nil
+        withAnimation(IslandModel.quick) {
+            model.showTaskShelf = true
+        }
     }
 
     // MARK: 左右侧栏
@@ -1583,24 +1742,86 @@ struct LlamaPanel: View {
         .padding(.bottom, 2 * s)
     }
 
-    /// 三个入口：插件 / 自动化任务 / 更多（更多里再放工作台、资料库、设置）
+    /// 主导航只保留高频分组；低频入口收进「更多」，避免 AI 侧栏堆满按钮。
     private var sidebarNav: some View {
-        VStack(spacing: 0) {
-            AIRailAction(symbol: "puzzlepiece.extension", title: L("插件"), scale: s) {
+        let automationActive = model.workHubMode == .scheduled || model.workHubMode == .recipes
+        let controlActive = model.workHubMode == .agent || model.workHubMode == .visionPilot
+        let automationExpanded = railState.automationOpen || automationActive
+        let controlExpanded = railState.controlOpen || controlActive
+
+        return VStack(spacing: 0) {
+            AIRailAction(symbol: "puzzlepiece.extension",
+                         title: L("插件"),
+                         scale: s,
+                         active: model.workHubMode == .skills) {
                 withAnimation(IslandModel.quick) { model.workHubMode = .skills }
             }
-            AIRailAction(symbol: "clock", title: L("自动化任务"), scale: s) {
-                withAnimation(IslandModel.quick) { model.workHubMode = .scheduled }
+
+            AIRailAction(symbol: "bolt",
+                         title: L("自动化"),
+                         scale: s,
+                         active: automationActive,
+                         trailingSymbol: automationExpanded ? "chevron.down" : "chevron.right") {
+                withAnimation(IslandModel.quick) { railState.automationOpen.toggle() }
             }
-            AIRailAction(symbol: "checkmark.shield", title: L("Agent 操作"), scale: s) {
-                withAnimation(IslandModel.quick) { model.workHubMode = .agent }
+            if automationExpanded {
+                VStack(spacing: 0) {
+                    AIRailAction(symbol: "clock",
+                                 title: L("定时任务"),
+                                 scale: s,
+                                 active: model.workHubMode == .scheduled) {
+                        withAnimation(IslandModel.quick) { model.workHubMode = .scheduled }
+                    }
+                    AIRailAction(symbol: "wand.and.stars",
+                                 title: L("快捷配方"),
+                                 scale: s,
+                                 active: model.workHubMode == .recipes) {
+                        withAnimation(IslandModel.quick) { model.workHubMode = .recipes }
+                    }
+                }
+                .padding(.leading, 9 * s)
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
-            AIRailAction(symbol: "ellipsis.circle", title: L("更多"), scale: s) {
+
+            AIRailAction(symbol: "cursorarrow",
+                         title: L("电脑操控"),
+                         scale: s,
+                         active: controlActive,
+                         trailingSymbol: controlExpanded ? "chevron.down" : "chevron.right") {
+                withAnimation(IslandModel.quick) { railState.controlOpen.toggle() }
+            }
+            if controlExpanded {
+                VStack(spacing: 0) {
+                    AIRailAction(symbol: "checkmark.shield",
+                                 title: L("Agent 操作"),
+                                 scale: s,
+                                 active: model.workHubMode == .agent) {
+                        withAnimation(IslandModel.quick) { model.workHubMode = .agent }
+                    }
+                    AIRailAction(symbol: "eye",
+                                 title: L("视觉操控"),
+                                 scale: s,
+                                 active: model.workHubMode == .visionPilot || model.voicePilotActive) {
+                        model.enterVoicePilot()
+                    }
+                }
+                .padding(.leading, 9 * s)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            AIRailAction(symbol: "ellipsis.circle",
+                         title: L("更多"),
+                         scale: s,
+                         active: model.workHubMode == .samples || model.workHubMode == .health,
+                         trailingSymbol: railState.moreOpen ? "chevron.down" : "chevron.right") {
                 withAnimation(IslandModel.quick) { railState.moreOpen.toggle() }
             }
             if railState.moreOpen {
                 VStack(spacing: 0) {
-                    AIRailAction(symbol: "sparkles.rectangle.stack", title: L("三分钟体验"), scale: s) {
+                    AIRailAction(symbol: "sparkles.rectangle.stack",
+                                 title: L("三分钟体验"),
+                                 scale: s,
+                                 active: model.workHubMode == .samples) {
                         withAnimation(IslandModel.quick) { model.workHubMode = .samples }
                     }
                     AIRailAction(symbol: "square.grid.2x2", title: L("工作台"), scale: s) {
@@ -1609,7 +1830,10 @@ struct LlamaPanel: View {
                     AIRailAction(symbol: "tray.full", title: L("资料库"), scale: s) {
                         model.panel = .files
                     }
-                    AIRailAction(symbol: "stethoscope", title: L("权限体检"), scale: s) {
+                    AIRailAction(symbol: "stethoscope",
+                                 title: L("权限体检"),
+                                 scale: s,
+                                 active: model.workHubMode == .health) {
                         withAnimation(IslandModel.quick) { model.workHubMode = .health }
                     }
                     AIRailAction(symbol: "gearshape", title: L("设置"), scale: s) {
@@ -3050,9 +3274,13 @@ struct LlamaPanel: View {
     private var conversation: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 5 * s) {
-                    ForEach(model.chatTurns) { turn in
-                        bubble(turn).id(turn.id)
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(model.chatTurns.enumerated()), id: \.element.id) { index, turn in
+                        let previousRole = index > 0 ? model.chatTurns[index - 1].role : nil
+                        let nextRole = index + 1 < model.chatTurns.count ? model.chatTurns[index + 1].role : nil
+                        bubble(turn, isGroupEnd: nextRole != turn.role)
+                            .padding(.top, index == 0 ? 0 : (previousRole == turn.role ? 2 * s : 9 * s))
+                            .id(turn.id)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -3138,10 +3366,12 @@ struct LlamaPanel: View {
     }
 
     @ViewBuilder
-    private func bubble(_ turn: IslandModel.ChatTurn) -> some View {
+    private func bubble(_ turn: IslandModel.ChatTurn, isGroupEnd: Bool) -> some View {
+        let bubbleRadius = 15 * s
+        let groupedCornerRadius = 5 * s
         if turn.role == "user" {
             HStack {
-                Spacer(minLength: 34 * s)
+                Spacer(minLength: 38 * s)
                 VStack(alignment: .trailing, spacing: 3 * s) {
                     if !turn.images.isEmpty {
                         HStack(spacing: 3 * s) {
@@ -3161,39 +3391,71 @@ struct LlamaPanel: View {
                     }
                     Text(turn.text)
                         .font(.system(size: 11.5 * s))
-                        .foregroundColor(.white.opacity(0.92))
-                        .padding(.horizontal, 9 * s)
-                        .padding(.vertical, 5 * s)
+                        .foregroundColor(Color.black.opacity(0.88))
+                        .padding(.horizontal, 10 * s)
+                        .padding(.vertical, 6.5 * s)
                         .background(
-                            RoundedRectangle(cornerRadius: Tokens.R.card * s, style: .continuous)
-                                .fill(model.effectiveAccent.opacity(0.20))
+                            UnevenRoundedRectangle(
+                                topLeadingRadius: bubbleRadius,
+                                bottomLeadingRadius: bubbleRadius,
+                                bottomTrailingRadius: isGroupEnd ? groupedCornerRadius : bubbleRadius,
+                                topTrailingRadius: bubbleRadius,
+                                style: .continuous
+                            )
+                            .fill(Color.white)
                         )
                 }
             }
         } else {
-            HStack(alignment: .top) {
-                Text(turn.text.isEmpty ? AttributedString(thinkingTail(turn.thought)) : richText(turn.text))
-                    .font(.system(size: turn.text.isEmpty ? 10.5 * s : 11.5 * s))
-                    .foregroundColor(turn.text.isEmpty ? .white.opacity(0.34) : .white.opacity(0.80))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                Spacer(minLength: 0)
-            }
-            if turn.failed, model.chatCanRetry, turn.id == model.chatTurns.last?.id {
-                Button { model.retryLast() } label: {
-                    HStack(spacing: 3 * s) {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 8.5 * s, weight: .semibold))
-                        Text(L("重试"))
-                            .font(.system(size: 9.5 * s, weight: .medium))
+            HStack(alignment: .top, spacing: 0) {
+                VStack(alignment: .leading, spacing: 6 * s) {
+                    Text(turn.text.isEmpty ? AttributedString(thinkingTail(turn.thought)) : richText(turn.text))
+                        .font(.system(size: turn.text.isEmpty ? 10.5 * s : 11.5 * s))
+                        .foregroundColor(turn.text.isEmpty ? .white.opacity(0.46) : .white.opacity(0.86))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+
+                    if turn.failed, model.chatCanRetry, turn.id == model.chatTurns.last?.id {
+                        Button { model.retryLast() } label: {
+                            HStack(spacing: 3 * s) {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 8.5 * s, weight: .semibold))
+                                Text(L("重试"))
+                                    .font(.system(size: 9.5 * s, weight: .medium))
+                            }
+                            .foregroundColor(.white.opacity(0.72))
+                            .padding(.horizontal, 8 * s)
+                            .padding(.vertical, 3.5 * s)
+                            .background(Capsule().fill(Color.white.opacity(0.10)))
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 1 * s)
                     }
-                    .foregroundColor(.white.opacity(0.72))
-                    .padding(.horizontal, 8 * s)
-                    .padding(.vertical, 3.5 * s)
-                    .background(Capsule().fill(Color.white.opacity(0.10)))
                 }
-                .buttonStyle(.plain)
-                .padding(.top, 1 * s)
+                .padding(.horizontal, 10 * s)
+                .padding(.vertical, 7.5 * s)
+                .background(
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: bubbleRadius,
+                        bottomLeadingRadius: isGroupEnd ? groupedCornerRadius : bubbleRadius,
+                        bottomTrailingRadius: bubbleRadius,
+                        topTrailingRadius: bubbleRadius,
+                        style: .continuous
+                    )
+                    .fill(Color(white: turn.failed ? 0.145 : 0.105))
+                )
+                .overlay(
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: bubbleRadius,
+                        bottomLeadingRadius: isGroupEnd ? groupedCornerRadius : bubbleRadius,
+                        bottomTrailingRadius: bubbleRadius,
+                        topTrailingRadius: bubbleRadius,
+                        style: .continuous
+                    )
+                    .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.6)
+                )
+
+                Spacer(minLength: 30 * s)
             }
         }
     }
@@ -3427,7 +3689,7 @@ struct LlamaPanel: View {
             HStack(spacing: 5 * s) {
                 Image(systemName: "questionmark.bubble.fill")
                     .font(.system(size: 10 * s, weight: .semibold))
-                    .foregroundColor(model.effectiveAccent)
+                    .foregroundColor(.white.opacity(0.72))
                 Text(L(question.title))
                     .font(.system(size: 10 * s, weight: .semibold))
                     .foregroundColor(.white.opacity(0.82))
@@ -3464,7 +3726,7 @@ struct LlamaPanel: View {
                                     .padding(.horizontal, 8 * s)
                                     .frame(height: 21 * s)
                                     .background(Capsule().fill(Color.white.opacity(0.09)))
-                                    .overlay(Capsule().strokeBorder(model.effectiveAccent.opacity(0.28),
+                                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.16),
                                                                     lineWidth: 0.6))
                                     .foregroundColor(.white.opacity(0.88))
                             }
@@ -3481,34 +3743,36 @@ struct LlamaPanel: View {
         .padding(.horizontal, 10 * s)
         .padding(.vertical, 8 * s)
         .background(RoundedRectangle(cornerRadius: 12 * s, style: .continuous)
-            .fill(Color.white.opacity(0.055)))
+            .fill(Color(white: 0.115)))
         .overlay(RoundedRectangle(cornerRadius: 12 * s, style: .continuous)
-            .strokeBorder(model.effectiveAccent.opacity(0.18), lineWidth: 0.6))
+            .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6))
         .transition(.opacity.combined(with: .move(edge: .bottom)))
     }
 
     private var approvalBar: some View {
         VStack(alignment: .leading, spacing: 7 * s) {
             HStack(spacing: 5 * s) {
-                Image(systemName: "hand.raised.fill")
+                Image(systemName: hasIrreversibleStep ? "exclamationmark.octagon.fill" : "hand.raised.fill")
                     .font(.system(size: 9 * s, weight: .semibold))
-                    .foregroundColor(model.effectiveAccent.opacity(0.9))
+                    .foregroundColor(.white.opacity(0.86))
                 Text(L("要我动手？"))
                     .font(.system(size: 9.5 * s, weight: .semibold))
                     .foregroundColor(.white.opacity(0.55))
                 if hasIrreversibleStep {
                     Text(L("不可逆"))
                         .font(.system(size: 8.5 * s, weight: .bold))
-                        .foregroundColor(Color(red: 1.0, green: 0.52, blue: 0.42))
+                        .foregroundColor(.white)
                         .padding(.horizontal, 5 * s)
                         .frame(height: 15 * s)
-                        .background(Capsule().fill(Color(red: 1.0, green: 0.32, blue: 0.24).opacity(0.16)))
+                        .background(Capsule().fill(Color.white.opacity(0.16)))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.5))
                 }
                 Spacer(minLength: 0)
                 if model.approvalBriefLoading && model.approvalBrief == nil {
                     ProgressView()
                         .controlSize(.mini)
                         .scaleEffect(0.55)
+                        .tint(.white.opacity(0.72))
                         .frame(width: 12 * s, height: 12 * s)
                 }
             }
@@ -3575,26 +3839,26 @@ struct LlamaPanel: View {
                     model.approveFromIsland()
                 } label: {
                     Text(L("批准一次"))
-                        .font(.system(size: 10 * s, weight: .semibold))
-                        .foregroundColor(.white)
+                        .font(.system(size: 10 * s, weight: .bold))
+                        .foregroundColor(.black)
                         .frame(width: 58 * s, height: 22 * s)
-                        .background(Capsule().fill(model.effectiveAccent))
+                        .background(Capsule().fill(Color.white))
                 }
                 .buttonStyle(.plain)
-                .hoverBoost("approval-ok", scale: 1.04, lift: 0, glow: 0.35)
+                .hoverBoost("approval-ok", scale: 1.03, lift: 0, glow: 0.12)
 
                 Button {
                     model.approveFromIsland(remember: true)
                 } label: {
                     Text(L("本会话允许"))
                         .font(.system(size: 9.5 * s, weight: .semibold))
-                        .foregroundColor(model.effectiveAccent)
+                        .foregroundColor(.white.opacity(0.88))
                         .frame(width: 70 * s, height: 22 * s)
-                        .background(Capsule().fill(model.effectiveAccent.opacity(0.14)))
-                        .overlay(Capsule().strokeBorder(model.effectiveAccent.opacity(0.34), lineWidth: 0.6))
+                        .background(Capsule().fill(Color.white.opacity(0.10)))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.6))
                 }
                 .buttonStyle(.plain)
-                .hoverBoost("approval-always", scale: 1.03, lift: 0, glow: 0.25)
+                .hoverBoost("approval-always", scale: 1.02, lift: 0, glow: 0.08)
 
                 Spacer(minLength: 0)
             }
@@ -3602,9 +3866,9 @@ struct LlamaPanel: View {
         .padding(.horizontal, 10 * s)
         .padding(.vertical, 8 * s)
         .background(RoundedRectangle(cornerRadius: 12 * s, style: .continuous)
-            .fill(Color.white.opacity(0.055)))
+            .fill(Color(white: 0.115)))
         .overlay(RoundedRectangle(cornerRadius: 12 * s, style: .continuous)
-            .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6))
+            .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
         .transition(.opacity.combined(with: .move(edge: .bottom)))
     }
 
@@ -3769,7 +4033,6 @@ struct LlamaPanel: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(model.videoMode ? L("停止出片") : (model.imageMode ? L("停止出图") : L("停止生成")))
-                .keyboardShortcut(.escape, modifiers: [])
             } else {
                 Button {
                     if model.videoMode { model.sendVideoPrompt() } else if model.imageMode { model.sendImagePrompt() } else { model.sendChat() }

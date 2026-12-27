@@ -9,6 +9,18 @@ enum WindowGeometry {
         min(max(screenWidth / 1728.0, 0.85), 1.7)
     }
 
+    /// 岛体外框距屏幕上沿的距离。
+    /// 仿刘海贴顶形态固定为 0；悬浮形态的收起态和展开态必须使用同一个锚点，
+    /// 否则展开瞬间外框会额外向下跳一截，形变动画也无法从收起胶囊连续长开。
+    static func outerTopInset(
+        attachedToTop: Bool,
+        userTopInset: Double,
+        compactScale: Double
+    ) -> Double {
+        guard !attachedToTop else { return 0 }
+        return max(0, userTopInset * compactScale)
+    }
+
     /// 窗口必须装下最大的展开面板（三栏代码控制台），否则内容会左右溢出被裁。
     /// 留 28pt 横向呼吸、24pt 纵向（含 topInset 与底部余量）。
     static func desiredSize(
@@ -49,5 +61,52 @@ enum WindowGeometry {
             || abs(target.h - current.h) > 0.5
             || abs(target.x - current.x) > 0.5
             || abs(target.y - current.y) > 0.5
+    }
+
+    /// 【对标 DynamicNotchKit + NotchIsland】刘海宽度由系统辅助区驱动，未知机型再降级。
+    /// 输入保持纯数值，便于覆盖无刘海、多屏、异常 Auxiliary Area 和缩放分辨率测试。
+    static func notchWidth(
+        screenWidth: Double,
+        safeAreaTop: Double,
+        auxiliaryGap: Double?,
+        profileWidth: Double?
+    ) -> Double {
+        guard screenWidth.isFinite, screenWidth > 0,
+              safeAreaTop.isFinite, safeAreaTop > 0.5 else { return 0 }
+        if let auxiliaryGap, auxiliaryGap.isFinite, auxiliaryGap >= 40 {
+            return min(auxiliaryGap, screenWidth)
+        }
+        if let profileWidth, profileWidth.isFinite, profileWidth >= 40 {
+            return min(profileWidth, screenWidth)
+        }
+        return max(0, screenWidth * 0.122)
+    }
+
+    /// 【自研优化】visibleFrame 能直接确认全屏时，不再复制系统窗口列表。
+    static func visibleFrameIndicatesFullScreen(
+        screenMaxY: Double,
+        visibleMaxY: Double,
+        visibleHeight: Double
+    ) -> Bool {
+        guard screenMaxY.isFinite, visibleMaxY.isFinite,
+              visibleHeight.isFinite, visibleHeight > 0 else { return false }
+        return abs(visibleMaxY - screenMaxY) < 2
+    }
+
+    /// 同时兼容 CGWindowList 返回点坐标或像素坐标的历史系统行为。
+    static func windowMatchesScreen(
+        width: Double,
+        height: Double,
+        screenWidth: Double,
+        screenHeight: Double,
+        backingScale: Double
+    ) -> Bool {
+        let values = [width, height, screenWidth, screenHeight, backingScale]
+        guard values.allSatisfy({ $0.isFinite }),
+              width > 0, height > 0, screenWidth > 0, screenHeight > 0, backingScale > 0 else { return false }
+        let pointMatch = abs(width - screenWidth) < 2 && abs(height - screenHeight) < 2
+        let pixelMatch = abs(width - screenWidth * backingScale) < 2
+            && abs(height - screenHeight * backingScale) < 2
+        return pointMatch || pixelMatch
     }
 }

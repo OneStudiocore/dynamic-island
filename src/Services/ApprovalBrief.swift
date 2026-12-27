@@ -69,7 +69,7 @@ enum ApprovalBrief {
                     ChatMessage("system", system),
                     ChatMessage("user", payload(steps, request: request))
                 ],
-                numCtx: 1024,
+                numCtx: LlamaService.unifiedNumCtx,
                 temperature: 0.1,
                 maxTokens: 48,
                 timeout: 9

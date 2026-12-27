@@ -210,8 +210,7 @@ final class OllamaInstaller: ObservableObject {
     }
 
     nonisolated private static func volumes() -> [String] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: "/Volumes")) ?? []
-        return names.filter { !$0.hasPrefix(".") }.map { "/Volumes/" + $0 }
+        AppLocations.mountedVolumeNames().map { "/Volumes/" + $0 }
     }
 
     /// 优先挑已经有 Ollama 的那块盘；都没有就挑剩余空间最大的盘

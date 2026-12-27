@@ -63,31 +63,159 @@ struct CameraLens: View {
 
 // MARK: - 律动条
 
+/// 【对标 Veylit / src/Design.swift（MIT）】循环波形交给 Core Animation 渲染进程。
+/// 原实现用 50Hz TimelineView 重建整棵 SwiftUI 小节；现在只在播放状态或颜色改变时更新。
+/// 外观仍保留本项目的圆角、纵向渐变与尺寸，不照搬竞品视觉。
 struct Equalizer: View {
     var playing: Bool
     var color: Color
     var scale: CGFloat
     var bars: Int = 4
+    var reduceMotion: Bool = false
+
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+
+    private var designWidth: CGFloat {
+        let count = max(0, bars)
+        guard count > 0 else { return 0 }
+        // 普通条 2pt，第二条 2.4pt，条间距 1.8pt；与旧版总宽度一致。
+        return (CGFloat(count) * 2.0 + (count > 1 ? 0.4 : 0)
+                + CGFloat(max(0, count - 1)) * 1.8) * scale
+    }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 50.0, paused: !playing)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
-            HStack(alignment: .center, spacing: 1.8 * scale) {
-                ForEach(0..<bars, id: \.self) { i in
-                    // 低频慢、高频快，四根条各自呼吸，像 iPhone 的播放波形
-                    let speed = 2.0 + Double(i) * 0.55
-                    let phase = t * speed + Double(i) * 1.15
-                    let wave = 0.5 + 0.5 * sin(phase)
-                    let h = playing ? (0.18 + 0.82 * wave) : (0.14 + 0.10 * Double(i % 3))
-                    Capsule()
-                        .fill(LinearGradient(colors: [color.opacity(playing ? 0.95 : 0.45),
-                                                      color.opacity(playing ? 0.55 : 0.28)],
-                                             startPoint: .bottom,
-                                             endPoint: .top))
-                        .frame(width: (i == 1 ? 2.4 : 2.0) * scale, height: (3.5 + 11.5 * h) * scale)
-                }
+        EqualizerLayerRepresentable(
+            playing: playing && !systemReduceMotion && !reduceMotion,
+            color: color,
+            bars: bars
+        )
+        .frame(width: designWidth, height: 16 * scale)
+        .accessibilityLabel(playing ? L("播放中") : L("已暂停"))
+    }
+}
+
+private struct EqualizerLayerRepresentable: NSViewRepresentable {
+    var playing: Bool
+    var color: Color
+    var bars: Int
+
+    func makeNSView(context: Context) -> EqualizerLayerView {
+        EqualizerLayerView(bars: bars)
+    }
+
+    func updateNSView(_ view: EqualizerLayerView, context: Context) {
+        view.update(playing: playing, color: NSColor(color), bars: bars)
+    }
+}
+
+private final class EqualizerLayerView: NSView {
+    private var barLayers: [CAGradientLayer] = []
+    private var animating = false
+    private var renderedPlaying: Bool?
+    private var color = NSColor.clear
+
+    init(bars: Int) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        rebuildLayers(count: bars)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override var isFlipped: Bool { true }
+
+    private func rebuildLayers(count: Int) {
+        let target = min(max(count, 0), 16) // 防御异常配置，避免无限创建 CALayer。
+        guard target != barLayers.count else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        barLayers.forEach { $0.removeFromSuperlayer() }
+        barLayers = (0..<target).map { _ in
+            let bar = CAGradientLayer()
+            bar.startPoint = CGPoint(x: 0.5, y: 0)
+            bar.endPoint = CGPoint(x: 0.5, y: 1)
+            bar.transform = CATransform3DMakeScale(1, 0.3, 1)
+            layer?.addSublayer(bar)
+            return bar
+        }
+        CATransaction.commit()
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let count = barLayers.count
+        guard count > 0, bounds.width > 0, bounds.height > 0 else { return }
+        let totalUnits = CGFloat(count) * 2.0 + (count > 1 ? 0.4 : 0)
+            + CGFloat(max(0, count - 1)) * 1.8
+        let unit = bounds.width / max(totalUnits, 0.001)
+        var x: CGFloat = 0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (index, bar) in barLayers.enumerated() {
+            let width = (index == 1 ? 2.4 : 2.0) * unit
+            bar.bounds = CGRect(x: 0, y: 0, width: width, height: bounds.height)
+            bar.position = CGPoint(x: x + width / 2, y: bounds.midY)
+            bar.cornerRadius = width / 2
+            x += width + (index + 1 < count ? 1.8 * unit : 0)
+        }
+        CATransaction.commit()
+    }
+
+    func update(playing: Bool, color newColor: NSColor, bars: Int) {
+        rebuildLayers(count: bars)
+        if newColor != color || renderedPlaying != playing {
+            color = newColor
+            renderedPlaying = playing
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for bar in barLayers {
+                bar.colors = [
+                    newColor.withAlphaComponent(playing ? 0.95 : 0.45).cgColor,
+                    newColor.withAlphaComponent(playing ? 0.55 : 0.28).cgColor
+                ]
             }
-            .frame(height: 16 * scale)
+            CATransaction.commit()
+        }
+
+        guard playing != animating else { return }
+        animating = playing
+        let patterns: [[CGFloat]] = [
+            [0.35, 1.0, 0.5, 0.85, 0.35],
+            [0.6, 0.3, 0.95, 0.45, 0.6],
+            [0.3, 0.75, 0.4, 1.0, 0.3],
+            [0.8, 0.45, 0.7, 0.3, 0.8]
+        ]
+        for (index, bar) in barLayers.enumerated() {
+            if playing {
+                bar.removeAnimation(forKey: "settle")
+                let animation = CAKeyframeAnimation(keyPath: "transform.scale.y")
+                animation.values = patterns[index % patterns.count]
+                animation.keyTimes = [0, 0.25, 0.5, 0.75, 1]
+                animation.calculationMode = .cubic
+                animation.duration = 0.95 + Double(index) * 0.18
+                animation.repeatCount = .infinity
+                animation.beginTime = CACurrentMediaTime() - Double(index) * 0.21
+                bar.add(animation, forKey: "wave")
+            } else {
+                // 从当前画面值平滑落回静止高度，避免暂停时跳变。
+                let current = bar.presentation()?.transform.m22 ?? 0.3
+                bar.removeAnimation(forKey: "wave")
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                bar.transform = CATransform3DMakeScale(1, 0.3, 1)
+                CATransaction.commit()
+                let settle = CABasicAnimation(keyPath: "transform.scale.y")
+                settle.fromValue = current
+                settle.toValue = 0.3
+                settle.duration = 0.2
+                settle.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                bar.add(settle, forKey: "settle")
+            }
         }
     }
 }
@@ -365,13 +493,13 @@ struct PillTag: View {
 
 /// 无状态宏依赖的按压反馈样式（当前环境未安装 SwiftUI 宏插件，不能用 @State）
 struct IslandPressStyle: ButtonStyle {
-    var scale: CGFloat = 0.9
+    var scale: CGFloat = 0.96
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? scale : 1)
-            .opacity(configuration.isPressed ? 0.82 : 1)
-            .animation(.spring(response: 0.22, dampingFraction: 0.7), value: configuration.isPressed)
+            .opacity(configuration.isPressed ? 0.86 : 1)
+            .animation(Tokens.Motion.press, value: configuration.isPressed)
     }
 }
 
@@ -424,8 +552,16 @@ struct IslandCardChrome: ViewModifier {
         return content
             .background(shape.fill(fill ?? Tokens.S.floating))
             .clipShape(shape)
-            .overlay(shape.strokeBorder(Color.white.opacity(0.06), lineWidth: 0.7))
-            .shadow(color: .black.opacity(0.28), radius: 14 * scale, y: 5 * scale)
+            .overlay(
+                shape.stroke(
+                    LinearGradient(colors: [Color.white.opacity(0.10),
+                                             Color.white.opacity(0.045)],
+                                    startPoint: .top,
+                                    endPoint: .bottom),
+                    lineWidth: 0.7
+                )
+            )
+            .shadow(color: .black.opacity(0.30), radius: 16 * scale, y: 6 * scale)
     }
 }
 

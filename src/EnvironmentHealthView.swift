@@ -91,7 +91,7 @@ final class EnvironmentHealthStore: ObservableObject {
 
         Task {
             let endpoint = UserDefaults.standard.string(forKey: "llamaEndpoint")
-                ?? "http://127.0.0.1:11434"
+                ?? AppEndpoints.ollamaDefault
             let result = await Self.ping(base: endpoint, path: "/api/tags", service: "Ollama")
             ollamaOK = result.ok
             ollamaDetail = result.detail
@@ -99,7 +99,7 @@ final class EnvironmentHealthStore: ObservableObject {
 
         Task {
             let endpoint = UserDefaults.standard.string(forKey: "imggen.endpoint")
-                ?? "http://127.0.0.1:8188"
+                ?? AppEndpoints.comfyUIDefault
             let result = await Self.ping(base: endpoint, path: "/system_stats", service: "ComfyUI")
             comfyOK = result.ok
             comfyDetail = result.detail

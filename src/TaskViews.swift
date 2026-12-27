@@ -102,7 +102,7 @@ struct TaskShelf: View {
                     Image(systemName: "bubble.left")
                         .font(.system(size: 9.5 * s, weight: .semibold))
                         .foregroundColor(engine.pendingAskCount > 0
-                                         ? Color(red: 0.62, green: 0.72, blue: 1.0).opacity(0.95)
+                                         ? Color.white.opacity(0.82)
                                          : .white.opacity(0.38))
                         .frame(width: 20 * s, height: 18 * s)
 
@@ -185,7 +185,7 @@ struct TaskShelf: View {
 
     // MARK: 问豆包
 
-    private var askTint: Color { Color(red: 0.62, green: 0.72, blue: 1.0) }
+    private var askTint: Color { Color.white.opacity(0.72) }
 
     /// 列表页顶上那条提醒：它卡住了，正等着问
     private func askNotice(count: Int, latest: AskItem) -> some View {
@@ -386,15 +386,15 @@ struct TaskShelf: View {
             Text(L("动作按风险分三层"))
                 .font(.system(size: 8 * s, weight: .semibold))
                 .foregroundColor(.white.opacity(0.35))
-            legendRow(L("读"), Color(red: 0.30, green: 0.80, blue: 0.62), "列目录、读文件、读剪贴板 —— 授权单内自动执行")
-            legendRow(L("写"), Color(red: 1.0, green: 0.68, blue: 0.28), "移动文件、打开 App —— 只按单子里的范围执行")
-            legendRow(L("删"), Color(red: 1.0, green: 0.42, blue: 0.40), "删除、脚本、shell —— 永不自动，一律挂起等人")
+            legendRow(L("读"), Color.white.opacity(0.42), "列目录、读文件、读剪贴板 —— 授权单内自动执行")
+            legendRow(L("写"), Color.white.opacity(0.66), "移动文件、打开 App —— 只按单子里的范围执行")
+            legendRow(L("删"), Color.white.opacity(0.92), "删除、脚本、shell、鼠标键盘 —— 永不自动，一律挂起等人")
         }
         .padding(7 * s)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 9 * s, style: .continuous)
-                .fill(Color.white.opacity(0.035))
+                .fill(Tokens.S.card)
         )
     }
 
@@ -538,9 +538,9 @@ struct TaskShelf: View {
     private func stepChip(_ step: TaskStep) -> some View {
         let color: Color
         switch step.risk {
-        case .read: color = Color(red: 0.30, green: 0.80, blue: 0.62)
-        case .write: color = Color(red: 1.0, green: 0.68, blue: 0.28)
-        case .destructive: color = Color(red: 1.0, green: 0.40, blue: 0.38)
+        case .read: color = Color.white.opacity(0.42)
+        case .write: color = Color.white.opacity(0.68)
+        case .destructive: color = Color.white.opacity(0.92)
         }
         let detail = step.arg ?? step.path.map { ($0 as NSString).lastPathComponent } ?? ""
         return Text(detail.isEmpty ? step.tool : "\(step.tool) · \(detail)")
@@ -655,9 +655,9 @@ struct TaskShelf: View {
             }
             if judged.needsAsk {
                 HStack(alignment: .top, spacing: 3 * s) {
-                    Text("⚠︎")
-                        .font(.system(size: 8 * s))
-                        .foregroundColor(Color(red: 1.0, green: 0.68, blue: 0.28))
+                    Text("!")
+                        .font(.system(size: 8 * s, weight: .bold))
+                        .foregroundColor(.white.opacity(0.82))
                     Text("这句拆不干净（\((judged.refusals + judged.doubts).joined(separator: "；"))），按下签发会挂到「问豆包」等你定。")
                         .font(.system(size: 8 * s))
                         .foregroundColor(.white.opacity(0.48))
@@ -666,14 +666,14 @@ struct TaskShelf: View {
             } else {
                 Text(L("这句拆得清，签发即按单执行"))
                     .font(.system(size: 8 * s))
-                    .foregroundColor(Color(red: 0.30, green: 0.80, blue: 0.62).opacity(0.75))
+                    .foregroundColor(.white.opacity(0.52))
             }
         }
         .padding(6 * s)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 8 * s, style: .continuous)
-                .fill(Color.white.opacity(0.035))
+                .fill(Tokens.S.card)
         )
     }
 
@@ -708,9 +708,9 @@ struct TaskShelf: View {
     private func decisionCard(_ d: PendingDecision) -> some View {
         VStack(alignment: .leading, spacing: 4 * s) {
             HStack(spacing: 4 * s) {
-                Image(systemName: "exclamationmark.triangle.fill")
+                Image(systemName: "exclamationmark.octagon.fill")
                     .font(.system(size: 9 * s))
-                    .foregroundColor(Color(red: 1.0, green: 0.62, blue: 0.25))
+                    .foregroundColor(.white.opacity(0.9))
                 Text(L("越界，已挂起"))
                     .font(.system(size: 9.5 * s, weight: .semibold))
                     .foregroundColor(.white.opacity(0.9))
@@ -725,32 +725,35 @@ struct TaskShelf: View {
                 .lineLimit(2)
 
             HStack(spacing: 5 * s) {
-                decisionButton(L("跳过这次"), tint: Color.white.opacity(0.35)) { engine.skipOnce(d) }
-                decisionButton(L("本次允许"), tint: Color(red: 1.0, green: 0.68, blue: 0.28)) { engine.approveOnce(d) }
-                decisionButton(L("停掉任务"), tint: Color(red: 1.0, green: 0.42, blue: 0.4)) { engine.stopTask(d) }
+                decisionButton(L("跳过这次"), tint: Color.white.opacity(0.48)) { engine.skipOnce(d) }
+                decisionButton(L("本次允许"), tint: .white, filled: true) { engine.approveOnce(d) }
+                decisionButton(L("停掉任务"), tint: Color.white.opacity(0.72)) { engine.stopTask(d) }
             }
         }
         .padding(7 * s)
         .background(
             RoundedRectangle(cornerRadius: 9 * s, style: .continuous)
-                .fill(Color(red: 0.22, green: 0.14, blue: 0.06).opacity(0.55))
+                .fill(Color(white: 0.12))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 9 * s, style: .continuous)
-                .strokeBorder(Color(red: 1.0, green: 0.62, blue: 0.25).opacity(0.35), lineWidth: 0.7)
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7)
                 .allowsHitTesting(false)
         )
     }
 
-    private func decisionButton(_ title: String, tint: Color, action: @escaping () -> Void) -> some View {
+    private func decisionButton(_ title: String,
+                                tint: Color,
+                                filled: Bool = false,
+                                action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 8 * s, weight: .semibold))
-                .foregroundColor(tint)
+                .foregroundColor(filled ? .black : tint)
                 .padding(.horizontal, 7 * s)
                 .padding(.vertical, 2.5 * s)
-                .background(Capsule().fill(tint.opacity(0.12)))
-                .overlay(Capsule().strokeBorder(tint.opacity(0.3), lineWidth: 0.6))
+                .background(Capsule().fill(filled ? Color.white : tint.opacity(0.10)))
+                .overlay(Capsule().strokeBorder(filled ? Color.white : tint.opacity(0.22), lineWidth: 0.6))
         }
         .buttonStyle(.plain)
     }

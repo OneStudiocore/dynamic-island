@@ -37,15 +37,22 @@ struct IslandRootView: View {
 
     private func island(geo: IslandGeometry, shape: IslandShape) -> some View {
         ZStack {
-            // 控制台现在也是「上黑下透」的两层背景，底部要露出玻璃和桌面，
-            // 所以玻璃层对所有形态都铺，控制台那份只在边缘带留材质。
-            glassLayer(shape: shape, geo: geo)
+            // 紧凑语音云是透明窗口上的独立云朵和长条，不铺整岛玻璃，避免云朵周围出现灰矩形。
+            if !model.voicePilotActive {
+                // 保持 12 月 20 日已验收的层级：玻璃在黑色渐变下方。
+                // 把 clear glass 盖在展开渐变上，会对底部过渡带二次采样并叠加灰 tint，形成雾面。
+                glassLayer(shape: shape, geo: geo)
+            }
             bodyFill(geo: geo, shape: shape)
             contentLayer(geo: geo)
         }
         .frame(width: geo.size.width, height: geo.size.height)
         .clipShape(shape)
-        .overlay(rim(shape: shape, geo: geo))
+        .overlay {
+            if !model.voicePilotActive {
+                rim(shape: shape, geo: geo)
+            }
+        }
         .overlay(sheen(shape: shape))
         // 收起态阴影更轻更贴，避免小胶囊挂着一团黑影；展开态保留纵深；强度可手动调节
         .shadow(color: .black.opacity((model.codingMode ? 0.22 : (model.morphing ? 0.18 : (model.expanded ? 0.42 : 0.26))) * model.shadowStrength),
@@ -71,7 +78,7 @@ struct IslandRootView: View {
         .accessibilityAddTraits(model.expanded ? AccessibilityTraits() : .isButton)
         .overlay(alignment: .bottomTrailing) {
             // 锁头浮在面板右下角外侧（在 clipShape 之外，不会被圆角裁切）
-            if model.expanded && !model.snapshotHideLock {
+            if model.expanded && !model.voicePilotActive && !model.snapshotHideLock {
                 lockButton
                     .offset(x: model.lockSize * 0.35, y: model.lockSize * 0.15)
             }
@@ -115,7 +122,10 @@ struct IslandRootView: View {
     private func bodyFill(geo: IslandGeometry, shape: IslandShape) -> some View {
         // 形变途中岛体还没长开时用纯黑：否则半截胶囊仍挂着展开态的底部渐变，收起时留一圈灰边
         let narrow = geo.size.width < 330 * s
-        if model.codingMode {
+        if model.voicePilotActive {
+            // 紧凑语音云的实体由内容层里的云朵/状态条分别绘制，外壳不能再铺一整块黑圆角矩形。
+            shape.fill(Color.clear)
+        } else if model.codingMode {
             // 控制台双层：底下这层上半死黑、下半完全透明，中间渐变过渡（和主页同一套方案）；
             // 上面的模块黑卡片各自压在这层上，不动。
             shape.fill(LinearGradient(stops: codingStops, startPoint: .top, endPoint: .bottom))
@@ -209,7 +219,11 @@ struct IslandRootView: View {
                          expanded: model.expanded,
                          // 流式输出/形变期间不复算交互高光：这时面板每帧都有内容变化，
                          // 再让玻璃跟着指针做动态高光，等于让最贵的一层每帧重算。
-                         interactive: !model.morphing && !model.streamingHot)
+                         interactive: !model.morphing && !model.streamingHot,
+                         // 展开态沿用旧版近黑 tint 且不叠加顶部描边高光，避免大面积灰雾；
+                         // 新增的亮度/高光调节只作用于小面积收起胶囊。
+                         tintLuma: model.expanded ? 0 : model.glassTintLuma,
+                         highlight: model.expanded ? 0 : model.glassHighlight)
             .equatable()
             .frame(width: geo.size.width, height: geo.size.height)
             .transaction { $0.animation = nil }
@@ -307,7 +321,11 @@ struct IslandRootView: View {
                 NoticeView(model: model, text: text)
             }
         } else if model.expanded {
-            ExpandedView(model: model, geo: geo)
+            if model.voicePilotActive {
+                VoicePilotCompactView(model: model)
+            } else {
+                ExpandedView(model: model, geo: geo)
+            }
         } else if model.timer.running {
             TimerPill(model: model)
         } else if let np = model.nowPlaying {

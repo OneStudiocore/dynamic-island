@@ -53,6 +53,7 @@ final class SettingsWindowController: NSObject {
         model.settingsVisible = true
         Task { @MainActor in await model.probeLlamaHealth() }
         if let window {
+            constrainToVisibleScreen(window)
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             return
@@ -67,7 +68,7 @@ final class SettingsWindowController: NSObject {
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
         w.isMovableByWindowBackground = true
-        w.backgroundColor = NSColor(red: 0.08, green: 0.085, blue: 0.1, alpha: 1)
+        w.backgroundColor = NSColor(red: 0.075, green: 0.078, blue: 0.086, alpha: 1)
         w.contentView = hosting
         w.minSize = NSSize(width: 700, height: 520)
         w.center()
@@ -75,8 +76,22 @@ final class SettingsWindowController: NSObject {
         w.delegate = self
         window = w
 
+        constrainToVisibleScreen(w)
         NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
+    }
+
+    /// 换显示器、分辨率变化或外接屏拔掉后，记住的窗口原点可能落在屏幕外；每次显示前拉回可见区域。
+    private func constrainToVisibleScreen(_ window: NSWindow) {
+        let visible = window.screen?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        var frame = window.frame
+        frame.size.width = min(frame.width, visible.width)
+        frame.size.height = min(frame.height, visible.height)
+        frame.origin.x = max(visible.minX, min(frame.minX, visible.maxX - frame.width))
+        frame.origin.y = max(visible.minY, min(frame.minY, visible.maxY - frame.height))
+        window.setFrame(frame, display: true)
     }
 
     private func close() {
@@ -133,6 +148,37 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .about: return "arrow.triangle.2.circlepath"
         }
     }
+
+    /// 侧栏实际展示的合并栏目。旧的 tuning/toolbar 仍保留给 URL、搜索和自动化跳转。
+    static let sidebarCases: [SettingsSection] = [
+        .general, .appearance, .tabs, .widgets, .pet,
+        .ai, .cloudAI, .enhance, .storage, .help, .about
+    ]
+
+    /// 旧栏目在侧栏中归属到哪个合并入口。
+    var sidebarSelection: SettingsSection {
+        switch self {
+        case .tuning: return .appearance
+        case .toolbar: return .tabs
+        default: return self
+        }
+    }
+
+    var sidebarTitle: String {
+        switch sidebarSelection {
+        case .appearance: return L("外观与调节")
+        case .tabs: return L("页签与工具栏")
+        default: return title
+        }
+    }
+
+    var sidebarSymbol: String {
+        switch sidebarSelection {
+        case .appearance: return "rectangle.on.rectangle"
+        case .tabs: return "square.grid.2x2"
+        default: return symbol
+        }
+    }
 }
 
 @MainActor
@@ -146,6 +192,13 @@ final class SettingsState: ObservableObject {
             guard section != oldValue else { return }
             UserDefaults.standard.set(section.rawValue, forKey: SettingsState.key)
         }
+    }
+
+    /// 重复点击当前侧栏项时递增，驱动合并设置页回到顶部。
+    @Published var sidebarTopScrollToken = 0
+
+    func requestSidebarTopScroll() {
+        sidebarTopScrollToken += 1
     }
 
     private static var loaded: SettingsSection {
@@ -175,10 +228,11 @@ struct SettingsView: View {
             HStack(spacing: 0) {
                     sidebar
                         .zIndex(20)
-                    Divider().overlay(Color.white.opacity(0.08))
+                    Divider().overlay(Tokens.S.stroke)
                     ScrollViewReader { proxy in
                         ScrollView(.vertical, showsIndicators: false) {
                             content
+                                .frame(maxWidth: .infinity, alignment: .topLeading)
                                 .frame(width: max(0, g.size.width - sidebarWidth - 45), alignment: .topLeading)
                                 .padding(22)
                                 .id("page")
@@ -207,11 +261,40 @@ struct SettingsView: View {
                             }
                             search.jump = nil
                         }
+                        .onChange(of: state.section) { _, newSection in
+                            // 合并页共用同一棵滚动视图；从侧栏进入时主动定位到对应分组，
+                            // 否则 SwiftUI 会保留上一个分组的滚动位置。
+                            let target: String
+                            switch newSection {
+                            case .tuning: target = "t.accent"
+                            case .appearance: target = "a.size"
+                            case .tabs: target = "tabs.list"
+                            case .toolbar: target = "tb.count"
+                            default: target = "page"
+                            }
+                            for delay in [0.08, 0.28] {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                                    withAnimation(.easeOut(duration: 0.22)) {
+                                        proxy.scrollTo(target, anchor: .top)
+                                    }
+                                }
+                            }
+                        }
+                        .onChange(of: state.sidebarTopScrollToken) { _, _ in
+                            for delay in [0.04, 0.18] {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                                    withAnimation(.easeOut(duration: 0.22)) {
+                                        proxy.scrollTo("page", anchor: .top)
+                                    }
+                                }
+                            }
+                        }
                     }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .environment(\.hoverBox, g.frame(in: .global))
-            .background(Tokens.S.sunken)
+            .background(Tokens.S.window)
+            .tint(Tokens.Control.settingsAccent)
             .preferredColorScheme(.dark)
         }
         .onAppear { search.probeModel() }
@@ -258,16 +341,18 @@ struct SettingsView: View {
                       ? L("正在用本机 qwen2.5:0.5b 理解你的说法")
                       : L("本机没连上千问 0.5B，先用关键词匹配"))
         }
-        .padding(.horizontal, 8)
-        .frame(height: 26)
+        .padding(.horizontal, 9)
+        .frame(height: 28)
         .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(Color.white.opacity(0.06))
+            RoundedRectangle(cornerRadius: Tokens.R.field, style: .continuous)
+                .fill(Tokens.Control.fieldFill)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.06), lineWidth: 0.6)
+            RoundedRectangle(cornerRadius: Tokens.R.field, style: .continuous)
+                .strokeBorder(searchFocused ? Color.white.opacity(0.20) : Tokens.Control.fieldStroke,
+                              lineWidth: searchFocused ? 0.9 : 0.7)
         )
+        .animation(Tokens.Motion.selection, value: searchFocused)
     }
 
     private var sidebar: some View {
@@ -304,7 +389,7 @@ struct SettingsView: View {
             .padding(18)
         }
         .frame(width: sidebarWidth)
-        .background(Color.white.opacity(0.02))
+        .background(Tokens.S.sidebar)
     }
 
     /// 输入框里有字：整个菜单列让位给搜索结果
@@ -323,8 +408,8 @@ struct SettingsView: View {
                 Spacer()
                 if search.usedModel {
                     Text(L("千问 2.5 · 0.5B"))
-                        .font(.system(size: 8))
-                        .foregroundColor(Color(red: 0.6, green: 0.84, blue: 1).opacity(0.55))
+                        .font(.system(size: 8, weight: .medium))
+                        .foregroundColor(.white.opacity(Tokens.A.tertiary))
                 }
             }
             .padding(.horizontal, 12)
@@ -355,7 +440,7 @@ struct SettingsView: View {
                                         .font(.system(size: 11, weight: .medium))
                                         .foregroundColor(.white.opacity(0.9))
                                         .lineLimit(1)
-                                    Text(e.section.title)
+                                    Text(e.section.sidebarTitle)
                                         .font(.system(size: 8.5))
                                         .foregroundColor(.white.opacity(0.3))
                                         .lineLimit(1)
@@ -364,8 +449,8 @@ struct SettingsView: View {
                             }
                             .padding(.horizontal, 9)
                             .padding(.vertical, 5)
-                            .background(RoundedRectangle(cornerRadius: Tokens.R.chip)
-                                .fill(Color.white.opacity(hot ? 0.07 : 0)))
+                            .background(RoundedRectangle(cornerRadius: Tokens.R.row, style: .continuous)
+                                .fill(hot ? Tokens.S.cardHover : Color.clear))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -380,18 +465,26 @@ struct SettingsView: View {
     }
 
     private var sectionList: some View {
-        ForEach(SettingsSection.allCases) { sec in
+        ForEach(SettingsSection.sidebarCases) { sec in
             let key = "sec-" + sec.rawValue
                 let hot = hover.key == key
-                let on = state.section == sec
-                Button { state.section = sec } label: {
+                let on = state.section.sidebarSelection == sec
+                Button {
+                    if state.section == sec {
+                        state.requestSidebarTopScroll()
+                    } else {
+                        state.section = sec
+                    }
+                } label: {
                     HStack(spacing: 9) {
-                        Image(systemName: sec.symbol)
+                        Image(systemName: sec.sidebarSymbol)
                             .font(.system(size: 11, weight: .medium))
                             .frame(width: 16, height: 16)
-                            .foregroundColor(.white.opacity(on ? 0.9 : (hot ? 0.85 : 0.4)))
+                            .foregroundColor(on
+                                            ? Tokens.Control.settingsAccent
+                                            : .white.opacity(hot ? 0.85 : 0.4))
                             .scaleEffect(hot ? 1.06 : 1)
-                        Text(sec.title)
+                        Text(sec.sidebarTitle)
                             .font(.system(size: 12, weight: .medium))
                             .foregroundColor(.white.opacity(on ? 0.92 : (hot ? 0.78 : 0.55)))
                         Spacer()
@@ -403,10 +496,14 @@ struct SettingsView: View {
                         }
                     }
                     .padding(.horizontal, 10)
-                    .frame(height: 28)
+                    .frame(height: 30)
                     .background(
-                        RoundedRectangle(cornerRadius: Tokens.R.chip)
-                            .fill(Color.white.opacity(on ? 0.09 : (hot ? 0.055 : 0)))
+                        RoundedRectangle(cornerRadius: Tokens.R.row, style: .continuous)
+                            .fill(on ? Tokens.Control.settingsAccentSoft : (hot ? Tokens.S.cardHover : Color.clear))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Tokens.R.row, style: .continuous)
+                            .strokeBorder(on ? Tokens.Control.settingsAccentStroke : Color.clear, lineWidth: 0.7)
                     )
                     .offset(x: hot && !on ? 2 : 0)
                     .contentShape(Rectangle())
@@ -414,7 +511,7 @@ struct SettingsView: View {
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
                 .hoverBoost(key, scale: 1, lift: 0, glow: 0)
-                .animation(.easeOut(duration: 0.15), value: hot)
+                .animation(Tokens.Motion.selection, value: hot)
                 .padding(.horizontal, 10)
         }
     }
@@ -423,10 +520,8 @@ struct SettingsView: View {
     private var content: some View {
         switch state.section {
         case .general: GeneralPage(model: model)
-        case .tuning: TuningPage(model: model)
-        case .appearance: AppearancePage(model: model)
-        case .tabs: TabsPage(model: model)
-        case .toolbar: ToolbarPage(model: model)
+        case .tuning, .appearance: appearanceAndTuningPage
+        case .tabs, .toolbar: tabsAndToolbarPage
         case .widgets: WidgetsPage(model: model)
         case .pet: PetPage()
         case .ai: AIPage(model: model)
@@ -436,6 +531,24 @@ struct SettingsView: View {
         case .help: HelpPage()
         case .about: SoftwareUpdateView()
         }
+    }
+
+    /// 精细调节与外观尺寸合并为一个滚动页；旧锚点仍在同一棵视图树里。
+    private var appearanceAndTuningPage: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            TuningPage(model: model)
+            AppearancePage(model: model)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 页签与顶部工具栏合并，减少侧栏中过细的同级入口。
+    private var tabsAndToolbarPage: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            TabsPage(model: model)
+            ToolbarPage(model: model)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -448,19 +561,24 @@ struct SettingsCard<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        let card = VStack(alignment: .leading, spacing: 10) {
+        let card = VStack(alignment: .leading, spacing: Tokens.SP.m) {
             if let title {
                 Text(title)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.4))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.white.opacity(Tokens.A.tertiary))
+                    .tracking(0.15)
             }
             content
         }
-        .padding(14)
+        .padding(Tokens.SP.l)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.white.opacity(0.035))
+            RoundedRectangle(cornerRadius: Tokens.R.card, style: .continuous)
+                .fill(Tokens.S.card)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Tokens.R.card, style: .continuous)
+                .strokeBorder(Tokens.S.stroke, lineWidth: 0.7)
         )
 
         if let anchor {
@@ -480,12 +598,12 @@ struct SettingRow<Content: View>: View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(label)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.white.opacity(0.85))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(.white.opacity(Tokens.A.primary))
                 if let hint {
                     Text(hint)
-                        .font(.system(size: 10))
-                        .foregroundColor(.white.opacity(0.4))
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.white.opacity(Tokens.A.tertiary))
                 }
             }
             Spacer(minLength: 12)
@@ -501,14 +619,72 @@ struct ExtensionButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundColor(.white.opacity(0.75))
+                .font(.system(size: 11, weight: .semibold))
                 .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Capsule().fill(Color.white.opacity(0.08)))
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
+                .frame(height: 26)
+        }
+        .buttonStyle(IslandCapsuleButtonStyle())
+    }
+}
+
+struct IslandCapsuleButtonStyle: ButtonStyle {
+    var destructive: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .modifier(IslandCapsuleButtonAppearance(
+                pressed: configuration.isPressed,
+                destructive: destructive
+            ))
+    }
+}
+
+private struct IslandCapsuleButtonAppearance: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovered = false
+    let pressed: Bool
+    let destructive: Bool
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Tokens.R.field, style: .continuous)
+        content
+            .foregroundColor(destructive
+                             ? Color(red: 1, green: 0.62, blue: 0.56)
+                             : Color.white.opacity(Tokens.A.primary))
+            .background(shape.fill(pressed
+                                    ? Tokens.Control.fillActive
+                                    : (hovered ? Tokens.Control.fillHover : Tokens.Control.fill)))
+            .overlay(shape.strokeBorder(Tokens.Control.fieldStroke, lineWidth: 0.7))
+            .opacity(isEnabled ? (pressed ? 0.82 : 1) : 0.38)
+            .scaleEffect(pressed ? 0.985 : 1)
+            .animation(Tokens.Motion.press, value: pressed)
+            .animation(Tokens.Motion.selection, value: hovered)
+            .onHover { hovered = $0 }
+    }
+}
+
+struct SettingsToggle: View {
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Button {
+            isOn.toggle()
+        } label: {
+            ZStack(alignment: isOn ? .trailing : .leading) {
+                Capsule()
+                    .fill(isOn ? Tokens.Control.settingsAccent : Color.white.opacity(0.16))
+                Capsule()
+                    .strokeBorder(isOn ? Color.clear : Color.white.opacity(0.12), lineWidth: 0.7)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 16, height: 16)
+                    .padding(3)
+                    .shadow(color: .black.opacity(0.35), radius: 2, x: 0, y: 1)
+            }
+            .frame(width: 38, height: 22)
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled()
     }
 }
 
@@ -522,20 +698,75 @@ struct ToggleRow: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(label)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.white.opacity(0.85))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(.white.opacity(Tokens.A.primary))
                 Spacer()
-                Toggle("", isOn: Binding(get: { isOn }, set: { onChange($0) }))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .tint(Color(red: 0.36, green: 0.66, blue: 1.0))
+                SettingsToggle(isOn: Binding(get: { isOn }, set: { onChange($0) }))
             }
             if let hint {
                 Text(hint)
-                    .font(.system(size: 10))
-                    .foregroundColor(.white.opacity(0.35))
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.white.opacity(Tokens.A.tertiary))
                     .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+struct SettingsSlider: View {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+
+    private var fraction: Double {
+        let span = range.upperBound - range.lowerBound
+        guard span > 0 else { return 0 }
+        return min(1, max(0, (value - range.lowerBound) / span))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let thumb: CGFloat = 18
+            let available = max(1, geo.size.width - thumb)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.14))
+                    .frame(height: 6)
+                Capsule()
+                    .fill(LinearGradient(colors: [Tokens.Control.settingsAccent.opacity(0.78),
+                                                  Tokens.Control.settingsAccent],
+                                         startPoint: .leading,
+                                         endPoint: .trailing))
+                    .frame(width: max(0, thumb / 2 + fraction * available), height: 6)
+                Circle()
+                    .fill(Color.white)
+                    .strokeBorder(Color.black.opacity(0.38), lineWidth: 1.2)
+                    .frame(width: thumb, height: thumb)
+                    .shadow(color: .black.opacity(0.40), radius: 3, x: 0, y: 1)
+                    .offset(x: fraction * available)
+            }
+            .frame(height: 22)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        let raw = (drag.location.x - thumb / 2) / available
+                        let clamped = min(1, max(0, raw))
+                        value = range.lowerBound + clamped * (range.upperBound - range.lowerBound)
+                    }
+            )
+        }
+        .frame(height: 22)
+        .accessibilityElement()
+        .accessibilityValue(String(format: "%.2f", value))
+        .accessibilityAdjustableAction { direction in
+            let step = (range.upperBound - range.lowerBound) / 20
+            switch direction {
+            case .increment:
+                value = min(range.upperBound, value + step)
+            case .decrement:
+                value = max(range.lowerBound, value - step)
+            @unknown default:
+                break
             }
         }
     }
@@ -555,20 +786,18 @@ struct SliderRow: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(label)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.white.opacity(0.85))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(.white.opacity(Tokens.A.primary))
                 Spacer()
                 Text(String(format: format, percent ? value * 100 : value))
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .foregroundColor(.white.opacity(0.55))
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundColor(.white.opacity(0.84))
             }
-            Slider(value: Binding(get: { value }, set: { onChange($0) }), in: range)
-                .controlSize(.small)
-                .tint(Color(red: 0.36, green: 0.66, blue: 1.0))
+            SettingsSlider(value: Binding(get: { value }, set: { onChange($0) }), range: range)
             if let hint {
                 Text(hint)
-                    .font(.system(size: 10))
-                    .foregroundColor(.white.opacity(0.35))
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.white.opacity(Tokens.A.tertiary))
             }
         }
     }
@@ -587,7 +816,7 @@ struct TuningPage: View {
             clipPomoCard
             soundUnitCard
         }
-        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: 强调色
@@ -926,14 +1155,10 @@ struct GeneralPage: View {
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 8)
-                            Toggle("", isOn: Binding(
+                            SettingsToggle(isOn: Binding(
                                 get: { !model.disabledExtensions.contains(ext.id) },
                                 set: { model.setExtension(ext.id, enabled: $0) }
                             ))
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .controlSize(.mini)
-                            .tint(Color(red: 0.36, green: 0.66, blue: 1.0))
                             .disabled(!model.extensionsOn || ext.problem != nil)
                             .opacity(ext.problem == nil ? 1 : 0.4)
                         }
@@ -1040,7 +1265,7 @@ struct AppearancePage: View {
 
             SettingsCard(title: L("收起态（非展开）"), anchor: "a.collapsed") {
                 VStack(spacing: 12) {
-                    SliderRow(label: L("距屏幕顶部"), hint: L("小胶囊离屏幕上沿的距离"),
+                    SliderRow(label: L("距屏幕顶部"), hint: L("悬浮形态下收起和展开共用的顶部距离；仿刘海贴顶时为 0"),
                               value: model.compactTopInset, range: 0...24, format: "%.0f pt") { v in
                         model.compactTopInset = v
                         model.saveSettings()
@@ -1063,13 +1288,7 @@ struct AppearancePage: View {
                 }
             }
 
-            SettingsCard(title: L("液态玻璃"), anchor: "a.glass") {
-                SliderRow(label: L("玻璃浓度"), hint: L("官方 glassEffect 的 tint：越大越压暗、越像深色玻璃；越小越清透"),
-                          value: model.glassStrength, range: 0.0...0.6, format: "%.2f") { v in
-                    model.glassStrength = v
-                    model.saveSettings()
-                }
-            }
+            GlassTunerCard(model: model)
 
             SettingsCard(title: L("当前尺寸"), anchor: "a.reset") {
                 HStack(spacing: 8) {
@@ -1083,6 +1302,8 @@ struct AppearancePage: View {
                         model.cornerRadius = 24
                         model.compactRatio = 0.80
                         model.glassStrength = 0.30
+                        model.glassTintLuma = 0.14
+                        model.glassHighlight = 0.18
                         model.compactTopInset = 5
                         model.compactWidth = 180
                         model.compactHeight = 36
@@ -1245,13 +1466,10 @@ struct TabsPage: View {
                                 .foregroundColor(.white.opacity(hot ? 0.55 : 0.35))
                         }
                         Spacer()
-                        Toggle("", isOn: Binding(
+                        SettingsToggle(isOn: Binding(
                             get: { !model.hiddenTabs.contains(p.rawValue) },
                             set: { model.toggleTab(p, visible: $0) }
                         ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
                     }
                     .padding(.vertical, 4)
                     .padding(.horizontal, 7)
@@ -1472,6 +1690,42 @@ struct AIPage: View {
                     }
                     .font(.system(size: 11))
                 }
+            }
+
+            SettingsCard(title: L("视觉操控专用端点"), anchor: "ai.vision") {
+                SettingRow(label: L("接口地址"), hint: L("留空就沿用上面的本机后端")) {
+                    TextField("http://127.0.0.1:8099", text: Binding(
+                        get: { model.guiEndpoint }, set: { model.saveGuiEndpoint($0) }
+                    ))
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundColor(.white)
+                    .frame(width: 240)
+                    .padding(6)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.07)))
+                }
+
+                SettingRow(label: L("模型名"), hint: L("填服务端 /v1/models 列出的 id")) {
+                    TextField("models/MiniCPM-V-4.7-1B", text: Binding(
+                        get: { model.guiModel }, set: { model.saveGuiModel($0) }
+                    ))
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundColor(.white)
+                    .frame(width: 240)
+                    .padding(6)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.07)))
+                }
+
+                SettingRow(label: L("当前状态"), hint: model.guiEndpointActive ? L("已接管视觉操控") : L("未配置，跟着本机后端走")) {
+                    Circle()
+                        .fill(model.guiEndpointActive ? Color.green : Color.white.opacity(0.24))
+                        .frame(width: 8, height: 8)
+                }
+
+                Text(L("只对「视觉操控」发起的操控任务生效；日常对话和识图仍走上面的 Ollama，两边互不抢占"))
+                    .font(.system(size: 9.5))
+                    .foregroundColor(.white.opacity(0.3))
             }
 
             ANEAccelCard(model: model)
@@ -1928,7 +2182,7 @@ struct CloudAIPage: View {
                                     Image(systemName: added ? "checkmark.circle.fill" : "plus.circle.fill")
                                         .font(.system(size: 15))
                                         .foregroundColor(added ? .white.opacity(0.35)
-                                                              : Color(red: 0.36, green: 0.66, blue: 1.0))
+                                                              : Tokens.Control.accent)
                                 }
                                 .padding(10)
                                 .frame(maxWidth: .infinity)
@@ -1967,7 +2221,7 @@ struct CloudAIPage: View {
                     }
                 }
         }
-        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func sourceRow(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
@@ -1975,7 +2229,7 @@ struct CloudAIPage: View {
             HStack(spacing: 8) {
                 Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
                     .font(.system(size: 12))
-                    .foregroundColor(isSelected ? Color(red: 0.36, green: 0.66, blue: 1.0) : .white.opacity(0.4))
+                    .foregroundColor(isSelected ? Tokens.Control.accent : .white.opacity(0.4))
                 Text(title)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.white.opacity(0.85))
@@ -2011,9 +2265,7 @@ private struct CloudProviderCard: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundColor(.white)
                 Spacer()
-                Toggle("", isOn: bindBool(\.enabled))
-                    .labelsHidden().toggleStyle(.switch).controlSize(.mini)
-                    .tint(Color(red: 0.36, green: 0.66, blue: 1.0))
+                SettingsToggle(isOn: bindBool(\.enabled))
                 Button {
                     model.removeProvider(provider.id)
                 } label: {
@@ -2077,10 +2329,10 @@ private struct CloudProviderCard: View {
                             Image(systemName: "arrow.up.right")
                                 .font(.system(size: 8, weight: .bold))
                         }
-                        .foregroundColor(Color(red: 0.36, green: 0.66, blue: 1.0))
+                        .foregroundColor(Tokens.Control.accent)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .background(Capsule().fill(Color(red: 0.36, green: 0.66, blue: 1.0).opacity(0.12)))
+                        .background(Capsule().fill(Tokens.Control.accent.opacity(0.12)))
                     }
                     .buttonStyle(.plain)
                     .help(preset.keyURL)
