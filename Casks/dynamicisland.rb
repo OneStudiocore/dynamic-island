@@ -1,6 +1,6 @@
 cask "dynamicisland" do
-  version "1.6.0"
-  sha256 "097a10a784555c5b8cf4b4d7ba5224f49e56a60b722cf9a41e3fa781e32ebe51"
+  version "1.7.1"
+  sha256 "da3d2e12ca05680d03e1cb0cd9143dda3671cef830d3eceb29ff12bdadd318b3"
 
   url "https://github.com/OneStudiocore/dynamic-island/releases/download/v#{version}/DynamicIsland-#{version}.dmg"
   name "灵动岛"
