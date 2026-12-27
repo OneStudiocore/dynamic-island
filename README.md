@@ -1,5 +1,9 @@
 # 灵动岛 · Dynamic Island for Mac
 
+**简体中文** | [English](README.en.md)
+
+**原生 Swift + SwiftUI 实现的 macOS 灵动岛，不是 Electron 套壳；AI 面板可接智谱 GLM、本机 Ollama，也可接其他云端模型。**
+
 [![Build](https://github.com/OneStudiocore/dynamic-island/actions/workflows/build.yml/badge.svg)](https://github.com/OneStudiocore/dynamic-island/actions/workflows/build.yml) [![Release](https://img.shields.io/github/v/release/OneStudiocore/dynamic-island?label=release&color=black)](https://github.com/OneStudiocore/dynamic-island/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](LICENSE) [![macOS 26+](https://img.shields.io/badge/macOS-26%2B-black.svg)](#安装)
 
 macOS 顶部那颗胶囊：鼠标靠近就张开，里面装着天气、番茄钟、应用启动台、文件暂存、音乐、剪贴板、待办、笔记，还有一个能直连本机 Ollama 和 13 家云端大模型的 AI 面板——包括用本机 ComfyUI 出图和改图。暂存文件还能直接进文件工作台压成 ZIP、转成 MP4 / MP3 / AAC / PNG / JPG；第一次配置时，向导会按本机内存推荐能跑的模型，小内存机器直接给云端出路。
@@ -38,13 +42,19 @@ macOS 顶部那颗胶囊：鼠标靠近就张开，里面装着天气、番茄�
 xattr -dr com.apple.quarantine "/Applications/灵动岛.app"
 ```
 
-或者用 Homebrew：
+或者用 Homebrew（当前仓库内 Cask）：
 
 ```bash
-brew install --cask ./Casks/dynamicisland.rb   # 本地 cask 文件
+brew install --cask ./Casks/dynamicisland.rb
 ```
 
-不签名、不联网校验、不装后台服务，删掉 App 就干净了。
+Cask 的 `postflight` 会尝试自动清除 `com.apple.quarantine`。如果首次启动仍被 Gatekeeper 拦下，再手动执行：
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/灵动岛.app"
+```
+
+应用为 ad-hoc 签名、未做 Apple 公证；不装后台服务，删掉 App 即可移除主体。
 
 ### 支持范围
 
@@ -53,7 +63,8 @@ brew install --cask ./Casks/dynamicisland.rb   # 本地 cask 文件
 | 系统 | **仅 macOS 26+**（`glassEffect` 等液态玻璃 API 的门槛），没有旧系统降级分支 |
 | 芯片 | Apple Silicon 实测；**Intel 未测**，不保证能启动 |
 | 平台 | 只有 macOS，**没有 Windows / Linux / iOS 版本** |
-| 签名 | ad-hoc，未公证；首次启动要手动去 quarantine，或 `brew install` 后按 caveats 执行 |
+| 签名 | ad-hoc 签名、**未公证**；Cask 会尝试自动清除 quarantine，DMG 手动安装时可能需要执行 `xattr` |
+| 维护 | 目前由**单人维护**，issue、PR、机型与系统版本兼容验证的响应能力有限 |
 | 更新 | 应用内「检查更新…」下载、校验、替换、重开全自动；下载走多线路多线程，慢线自动剔除 |
 
 更细的用法、排障和隐私说明见 [docs/usage.md](docs/usage.md)、[docs/faq.md](docs/faq.md)、[docs/privacy.md](docs/privacy.md)。
@@ -146,8 +157,11 @@ build.sh              SwiftPM / swiftc 编译 + 签名 → .app
 
 ## 已知限制
 
-- 只支持 macOS 26+，Intel 未测，无跨平台版本。
-- 未做代码签名与公证（仓库有签名 / 公证脚本和 cask，但要自己的 Developer ID 证书）。
+- **仅支持 macOS 26+**：使用 `glassEffect` 等新系统 API，没有旧系统降级分支。
+- **未做 Apple 公证**：当前为 ad-hoc 签名；首次启动可能需要清除 quarantine，Homebrew Cask 已尝试在安装后自动处理。
+- **Intel 未测**：主要在 Apple Silicon 机型上开发和验证，不保证 Intel Mac 能正常启动或获得同等性能。
+- **单人维护**：版本节奏、issue 响应和兼容测试覆盖有限；可复现的 issue、日志、测试和 PR 更有帮助。
+- 无 Windows / Linux / iOS 版本。
 - 自动化测试覆盖纯逻辑分支；UI、动画、真实 MCP 服务与模型实际识图效果仍需在目标机器上验收。
 - 外部会话只识别有本地会话目录的 CLI；没留记录的代理不会出现在列表里。
 - 出图依赖本机 ComfyUI 与对应权重，权重不进仓库；权重名硬编码在 `ImageGenService`。
@@ -157,11 +171,3 @@ build.sh              SwiftPM / swiftc 编译 + 签名 → .app
 ## 许可证
 
 MIT，见 [LICENSE](LICENSE)。品牌图标归各厂商所有，仅用于界面内的服务识别。
-
----
-
-## English
-
-A native macOS Dynamic Island: hover to expand, with weather, Pomodoro, app launcher, file shelf, music, clipboard, todos, notes, and an AI panel that talks to local Ollama, 13 cloud providers, and a local ComfyUI for image generation and editing (FLUX 3 Klein / Qwen 2.1 Turbo / Mage-Flow Turbo). The file workbench zips stashed files, converts images, video and audio (PNG/JPG/MP4/MP3/AAC), and lets finished files be dragged back to Finder, Desktop, or external drives. The in-development v1.7 adds preview-first folder recipes with collision handling, backups, move manifests and undo, quick compress/convert and clipboard AI actions, plus safe `dynamicisland://` URLs and a `Tools/island` CLI for navigation and drafts. v1.6 adds an approval-gated local Agent for file organization, batch renaming, backups, audit history, and one-click restore, plus permission diagnostics and guided safe samples.
-
-Built with AppKit + SwiftUI and macOS 26's native `glassEffect` — no Electron, no Xcode project, no background daemon. Updates are fully automatic: a multi-route, multi-threaded downloader picks whichever mirror actually delivers bytes, verifies size + sha256 + the disk image itself, then swaps and relaunches the app. Requires macOS 26+. MIT licensed.

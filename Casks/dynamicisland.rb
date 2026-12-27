@@ -4,7 +4,7 @@ cask "dynamicisland" do
 
   url "https://github.com/OneStudiocore/dynamic-island/releases/download/v#{version}/DynamicIsland-#{version}.dmg"
   name "灵动岛"
-  desc "macOS 顶部灵动岛：天气、番茄钟、文件工作台、剪贴板、本地 AI Agent 与压缩转换工具"
+  desc "Native Swift macOS Dynamic Island with AI chat, files, automation and approval-gated Agent tools"
   homepage "https://github.com/OneStudiocore/dynamic-island"
 
   livecheck do
@@ -16,12 +16,26 @@ cask "dynamicisland" do
 
   app "灵动岛.app"
 
+  # The release is ad-hoc signed and not notarized. Remove the downloaded-app
+  # quarantine attribute after moving the bundle into the Cask app directory.
+  # `|| true` keeps installation successful when xattr has nothing to remove.
+  postflight do
+    app_path = "#{appdir}/灵动岛.app"
+    system_command "/bin/sh",
+                   args: [
+                     "-c",
+                     "/usr/bin/xattr -dr com.apple.quarantine \"$1\" 2>/dev/null || true",
+                     "dynamicisland-postflight",
+                     app_path
+                   ]
+  end
+
   caveats <<~EOS
-    灵动岛目前没有 Apple 开发者签名，首次启动可能被 Gatekeeper 拦下。
-    装好后执行一次即可：
+    灵动岛目前为 ad-hoc 签名、未经过 Apple 公证。Cask 已尝试自动清除 quarantine；
+    如果首次启动仍被 Gatekeeper 拦截，可手动执行：
 
       xattr -dr com.apple.quarantine "#{appdir}/灵动岛.app"
 
-    要求 macOS 26+，按 Apple Silicon 优化，Intel 未测。
+    要求 macOS 26+，主要在 Apple Silicon 上测试，Intel 未测。
   EOS
 end
