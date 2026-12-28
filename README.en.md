@@ -96,6 +96,10 @@ Please read these before reporting an issue:
 - File tools and shell commands are gated by approval and path/security checks, but you should still review every command and file path before approving.
 - See [docs/privacy.md](docs/privacy.md) for more detail.
 
+### On-screen control LoRA
+
+The on-screen control agent runs a self-trained LoRA on top of MiniCPM-V-4.7-1B (41 MB, candidate-index coordinates). Weights and model card live in [Releases · model-gui-lora-mix7bb](https://github.com/OneStudiocore/dynamic-island/releases/tag/model-gui-lora-mix7bb); drop the adapter folder into the local model directory and pick it under Local AI → Vision Control. Training loss is not task success rate — we only report what we measured on device.
+
 ## Build from source
 
 ```bash

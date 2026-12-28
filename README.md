@@ -111,6 +111,8 @@ xattr -dr com.apple.quarantine "/Applications/灵动岛.app"
 
 出图不是干等一根进度条：采样进度来自 ComfyUI 的 ws 帧，画面是一团随进度显影的粒子；收尾可选「单图超分」或「生成式超分」（低 denoise 重绘 + Real-ESRGAN 4×）。
 
+**视觉操控 LoRA**：岛里的屏幕操控 Agent 用的是自训 LoRA，基座 MiniCPM-V-4.7-1B，41 MB，坐标走候选编号方案。权重与模型卡在 [Releases · model-gui-lora-mix7bb](https://github.com/OneStudiocore/dynamic-island/releases/tag/model-gui-lora-mix7bb)，放进本地模型目录后在「本地 AI → 视觉操控」里选中即可。训练 loss 与真机成功率不是一回事，我们只按实测记录说事。
+
 ### 交互细节
 
 - 悬停展开、移出收起；尺寸、圆角、距顶和内容缩放使用统一动画曲线，动画速度与「减弱动态效果」设置全局生效。
